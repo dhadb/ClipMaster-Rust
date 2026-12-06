@@ -1,0 +1,118 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog'
+import type {
+  BatchUpdateItemPatch,
+  ClipboardItem,
+  ClipboardItemDraft,
+  CopyOptions,
+  CreateItemResult,
+  DeleteItemsResult,
+  HotkeyStatus,
+  ImageCacheCleanupResult,
+  ImageInfoPayload,
+  ImportHistoryResult,
+  LegacyImportOptions,
+  LegacyImportResult,
+  LegacyInspectResult,
+  PrivacyState,
+  Settings,
+  StorageHealth,
+  UpdateItemPatch,
+  ViewMode,
+} from '../types/clipboard'
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+export const clipmasterAPI = {
+  getHistory: () => invoke<ClipboardItem[]>('get_history'),
+  getSettings: () => invoke<Settings>('get_settings'),
+  getPrivacyState: () => invoke<PrivacyState>('get_privacy_state'),
+  getAppVersion: () => invoke<string>('get_app_version'),
+  getStorageHealth: () => invoke<StorageHealth>('get_storage_health'),
+  getHotkeyStatus: () => invoke<HotkeyStatus>('get_hotkey_status'),
+
+  updateSettings: (patch: Partial<Settings>) => invoke<Settings>('update_settings', { patch }),
+  applyHotkeyPreset: (preset: 'coexistence' | 'standard') =>
+    invoke<[Settings, HotkeyStatus]>('apply_hotkey_preset', { preset }),
+
+  copyToClipboard: (itemId?: string, rawText?: string, options?: CopyOptions) =>
+    invoke<ClipboardItem[]>('copy_to_clipboard', {
+      itemId: itemId ?? null,
+      rawText: rawText ?? null,
+      options: options ?? null,
+    }),
+
+  createItem: (draft: ClipboardItemDraft) => invoke<CreateItemResult>('create_item', { draft }),
+  updateItem: (id: string, patch: UpdateItemPatch) => invoke<ClipboardItem[]>('update_item', { id, patch }),
+  updateItemTags: (id: string, tags: string[]) => invoke<ClipboardItem[]>('update_item_tags', { id, tags }),
+  togglePin: (id: string) => invoke<ClipboardItem[]>('toggle_pin', { id }),
+  toggleFavorite: (id: string) => invoke<ClipboardItem[]>('toggle_favorite', { id }),
+  batchUpdateItems: (ids: string[], patch: BatchUpdateItemPatch) =>
+    invoke<ClipboardItem[]>('batch_update_items', { ids, patch }),
+  deleteItem: (id: string) => invoke<ClipboardItem[]>('delete_item', { id }),
+  deleteItems: (ids: string[]) => invoke<DeleteItemsResult>('delete_items', { ids }),
+  restoreItems: (items: ClipboardItem[]) => invoke<ClipboardItem[]>('restore_items', { items }),
+  clearHistory: () => invoke<ClipboardItem[]>('clear_history'),
+  clearAllHistory: () => invoke<ClipboardItem[]>('clear_all_history'),
+
+  exportBackupJson: () => invoke<string>('export_backup_json'),
+  importHistory: (payload: unknown, mode: 'merge' | 'replace' = 'merge') =>
+    invoke<ImportHistoryResult>('import_history', { payload, mode }),
+
+  pauseMonitoring: (mode: 'timed' | 'until-resume' | 'current-application', minutes?: number) =>
+    invoke<PrivacyState>('pause_monitoring', { mode, minutes: minutes ?? null }),
+  resumeMonitoring: () => invoke<PrivacyState>('resume_monitoring'),
+
+  getImageDataUrl: (imagePath: string, size: 'thumb' | 'detail' = 'thumb') =>
+    invoke<string | null>('get_image_data_url', { imagePath, size }),
+  getImageInfo: (imagePath: string) => invoke<ImageInfoPayload | null>('get_image_info', { imagePath }),
+  saveImageAs: async (imagePath: string): Promise<boolean> => {
+    const destPath = await saveDialog({
+      defaultPath: 'clipmaster-image.png',
+      filters: [{ name: 'PNG Image', extensions: ['png'] }],
+    })
+    if (!destPath) return false
+    return invoke<boolean>('save_image_as', { imagePath, destPath })
+  },
+  cleanupImageCache: () => invoke<ImageCacheCleanupResult>('cleanup_image_cache'),
+
+  inspectLegacyElectronData: () => invoke<LegacyInspectResult>('inspect_legacy_electron_data'),
+  importLegacyElectronData: (options?: LegacyImportOptions) =>
+    invoke<LegacyImportResult>('import_legacy_electron_data', { options: options ?? null }),
+
+  openExternalUrl: (url: string) => invoke<boolean>('open_external_url', { url }),
+  showFileInFolder: (filePath: string) => invoke<boolean>('show_file_in_folder', { filePath }),
+
+  setWindowMode: (mode: ViewMode) => invoke<void>('set_window_mode', { mode }),
+  minimizeWindow: () => invoke<void>('minimize_window'),
+  closeWindow: () => invoke<void>('close_window'),
+  toggleMaximize: () => invoke<void>('toggle_maximize'),
+  startDragging: () => getCurrentWindow().startDragging(),
+
+  pickJsonFile: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      multiple: false,
+      filters: [{ name: 'ClipMaster Backup JSON', extensions: ['json'] }],
+    })
+    return typeof selected === 'string' ? selected : null
+  },
+
+  onHistoryUpdated: (cb: (history: ClipboardItem[]) => void): Promise<UnlistenFn> =>
+    listen<ClipboardItem[]>('history-updated', (e) => cb(e.payload)),
+  onSettingsUpdated: (cb: (settings: Settings) => void): Promise<UnlistenFn> =>
+    listen<Settings>('settings-updated', (e) => cb(e.payload)),
+  onPrivacyUpdated: (cb: (state: PrivacyState) => void): Promise<UnlistenFn> =>
+    listen<PrivacyState>('privacy-updated', (e) => cb(e.payload)),
+  onStorageHealthChanged: (cb: (health: StorageHealth) => void): Promise<UnlistenFn> =>
+    listen<StorageHealth>('storage-health-changed', (e) => cb(e.payload)),
+  onHotkeyStatusChanged: (cb: (status: HotkeyStatus) => void): Promise<UnlistenFn> =>
+    listen<HotkeyStatus>('hotkey-status-changed', (e) => cb(e.payload)),
+  onFocusSearch: (cb: () => void): Promise<UnlistenFn> => listen<void>('focus-search', () => cb()),
+  onShowSettings: (cb: () => void): Promise<UnlistenFn> => listen<void>('show-settings', () => cb()),
+  onWindowMode: (cb: (mode: ViewMode) => void): Promise<UnlistenFn> =>
+    listen<ViewMode>('window-mode', (e) => cb(e.payload)),
+}

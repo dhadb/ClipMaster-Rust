@@ -1,0 +1,504 @@
+use crate::models::{ClipboardItem, Settings};
+use crate::storage::crypto::AppCipher;
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+pub struct Database {
+    conn: Connection,
+    db_path: PathBuf,
+    cipher: AppCipher,
+}
+
+pub fn compute_dedupe_hash(item: &ClipboardItem) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(item.item_type.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(item.content.as_bytes());
+    hasher.update(b"\0");
+    if let Some(html) = &item.html {
+        hasher.update(html.as_bytes());
+    }
+    hasher.update(b"\0");
+    if let Some(rtf) = &item.rtf {
+        hasher.update(rtf.as_bytes());
+    }
+    hasher.update(b"\0");
+    if let Some(files) = &item.files {
+        for f in files {
+            hasher.update(f.as_bytes());
+            hasher.update(b"\0");
+        }
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+impl Database {
+    pub fn open(db_path: &Path, cipher: AppCipher) -> Result<Self, String> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create database directory: {e}"))?;
+        }
+        let conn = Connection::open(db_path)
+            .map_err(|e| format!("Failed to open SQLite database: {e}"))?;
+
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = FULL;
+            PRAGMA foreign_keys = ON;
+            PRAGMA busy_timeout = 5000;
+
+            CREATE TABLE IF NOT EXISTS items (
+                id TEXT PRIMARY KEY,
+                dedupe_hash TEXT NOT NULL,
+                item_type TEXT NOT NULL,
+                content_enc BLOB NOT NULL,
+                html_enc BLOB,
+                rtf_enc BLOB,
+                files_enc BLOB,
+                image_path TEXT,
+                timestamp INTEGER NOT NULL,
+                first_timestamp INTEGER NOT NULL,
+                copy_count INTEGER NOT NULL DEFAULT 1,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                favorited INTEGER NOT NULL DEFAULT 0,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                copy_timestamps_json TEXT NOT NULL DEFAULT '[]',
+                workspace TEXT,
+                workspace_manual INTEGER NOT NULL DEFAULT 0,
+                source_application TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_items_timestamp ON items(timestamp DESC);
+            CREATE INDEX IF NOT EXISTS idx_items_dedupe ON items(dedupe_hash);
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value_enc BLOB NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            ",
+        )
+        .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
+
+        Ok(Self {
+            conn,
+            db_path: db_path.to_path_buf(),
+            cipher,
+        })
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    pub fn db_size_bytes(&self) -> u64 {
+        std::fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0)
+    }
+
+    pub fn load_all_items(&self) -> Result<Vec<ClipboardItem>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
+                        timestamp, first_timestamp, copy_count, pinned, favorited,
+                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application
+                 FROM items
+                 ORDER BY timestamp DESC",
+            )
+            .map_err(|e| format!("Failed to prepare load_all_items: {e}"))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let item_type: String = row.get(1)?;
+                let content_enc: Vec<u8> = row.get(2)?;
+                let html_enc: Option<Vec<u8>> = row.get(3)?;
+                let rtf_enc: Option<Vec<u8>> = row.get(4)?;
+                let files_enc: Option<Vec<u8>> = row.get(5)?;
+                let image_path: Option<String> = row.get(6)?;
+                let timestamp: i64 = row.get(7)?;
+                let first_timestamp: i64 = row.get(8)?;
+                let copy_count: i64 = row.get(9)?;
+                let pinned: i64 = row.get(10)?;
+                let favorited: i64 = row.get(11)?;
+                let tags_json: String = row.get(12)?;
+                let copy_timestamps_json: String = row.get(13)?;
+                let workspace: Option<String> = row.get(14)?;
+                let workspace_manual: i64 = row.get(15)?;
+                let source_application: Option<String> = row.get(16)?;
+                Ok((
+                    id,
+                    item_type,
+                    content_enc,
+                    html_enc,
+                    rtf_enc,
+                    files_enc,
+                    image_path,
+                    timestamp,
+                    first_timestamp,
+                    copy_count,
+                    pinned,
+                    favorited,
+                    tags_json,
+                    copy_timestamps_json,
+                    workspace,
+                    workspace_manual,
+                    source_application,
+                ))
+            })
+            .map_err(|e| format!("Failed to query items: {e}"))?;
+
+        let mut items = Vec::new();
+        for row_res in rows {
+            let (
+                id,
+                item_type,
+                content_enc,
+                html_enc,
+                rtf_enc,
+                files_enc,
+                image_path,
+                timestamp,
+                first_timestamp,
+                copy_count,
+                pinned,
+                favorited,
+                tags_json,
+                copy_timestamps_json,
+                workspace,
+                workspace_manual,
+                source_application,
+            ) = match row_res {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+
+            let Ok(content) = self.cipher.decrypt_string(&content_enc) else {
+                continue;
+            };
+            let html = html_enc.and_then(|b| self.cipher.decrypt_string(&b).ok());
+            let rtf = rtf_enc.and_then(|b| self.cipher.decrypt_string(&b).ok());
+            let files: Option<Vec<String>> = files_enc
+                .and_then(|b| self.cipher.decrypt_string(&b).ok())
+                .and_then(|s| serde_json::from_str(&s).ok());
+            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            let copy_timestamps: Vec<i64> =
+                serde_json::from_str(&copy_timestamps_json).unwrap_or_else(|_| vec![timestamp]);
+
+            items.push(ClipboardItem {
+                id,
+                content,
+                html,
+                rtf,
+                item_type,
+                timestamp,
+                pinned: pinned != 0,
+                favorited: favorited != 0,
+                copy_count: copy_count.max(1),
+                first_timestamp: if first_timestamp > 0 {
+                    first_timestamp
+                } else {
+                    timestamp
+                },
+                copy_timestamps,
+                workspace,
+                workspace_manual: workspace_manual != 0,
+                source_application,
+                image_path,
+                files,
+                tags,
+            });
+        }
+
+        Ok(items)
+    }
+
+    pub fn upsert_item(&self, item: &ClipboardItem) -> Result<(), String> {
+        let dedupe_hash = compute_dedupe_hash(item);
+        let content_enc = self.cipher.encrypt_string(&item.content)?;
+        let html_enc = match &item.html {
+            Some(h) if !h.is_empty() => Some(self.cipher.encrypt_string(h)?),
+            _ => None,
+        };
+        let rtf_enc = match &item.rtf {
+            Some(r) if !r.is_empty() => Some(self.cipher.encrypt_string(r)?),
+            _ => None,
+        };
+        let files_enc = match &item.files {
+            Some(f) if !f.is_empty() => {
+                let json = serde_json::to_string(f).unwrap_or_default();
+                Some(self.cipher.encrypt_string(&json)?)
+            }
+            _ => None,
+        };
+        let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
+        let copy_ts_json =
+            serde_json::to_string(&item.copy_timestamps).unwrap_or_else(|_| "[]".to_string());
+
+        self.conn
+            .execute(
+                "INSERT INTO items (
+                    id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
+                    timestamp, first_timestamp, copy_count, pinned, favorited,
+                    tags_json, copy_timestamps_json, workspace, workspace_manual, source_application
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                ON CONFLICT(id) DO UPDATE SET
+                    dedupe_hash = excluded.dedupe_hash,
+                    item_type = excluded.item_type,
+                    content_enc = excluded.content_enc,
+                    html_enc = excluded.html_enc,
+                    rtf_enc = excluded.rtf_enc,
+                    files_enc = excluded.files_enc,
+                    image_path = excluded.image_path,
+                    timestamp = excluded.timestamp,
+                    first_timestamp = excluded.first_timestamp,
+                    copy_count = excluded.copy_count,
+                    pinned = excluded.pinned,
+                    favorited = excluded.favorited,
+                    tags_json = excluded.tags_json,
+                    copy_timestamps_json = excluded.copy_timestamps_json,
+                    workspace = excluded.workspace,
+                    workspace_manual = excluded.workspace_manual,
+                    source_application = excluded.source_application",
+                params![
+                    item.id,
+                    dedupe_hash,
+                    item.item_type,
+                    content_enc,
+                    html_enc,
+                    rtf_enc,
+                    files_enc,
+                    item.image_path,
+                    item.timestamp,
+                    item.first_timestamp,
+                    item.copy_count,
+                    if item.pinned { 1i64 } else { 0i64 },
+                    if item.favorited { 1i64 } else { 0i64 },
+                    tags_json,
+                    copy_ts_json,
+                    item.workspace,
+                    if item.workspace_manual { 1i64 } else { 0i64 },
+                    item.source_application,
+                ],
+            )
+            .map_err(|e| format!("Failed to upsert item: {e}"))?;
+        Ok(())
+    }
+
+    pub fn replace_all_items(&mut self, items: &[ClipboardItem]) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("Failed to begin transaction: {e}"))?;
+        tx.execute("DELETE FROM items", [])
+            .map_err(|e| format!("Failed to clear items table: {e}"))?;
+
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO items (
+                        id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
+                        timestamp, first_timestamp, copy_count, pinned, favorited,
+                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                )
+                .map_err(|e| format!("Failed to prepare batch insert: {e}"))?;
+
+            for item in items {
+                let dedupe_hash = compute_dedupe_hash(item);
+                let content_enc = self.cipher.encrypt_string(&item.content)?;
+                let html_enc = match &item.html {
+                    Some(h) if !h.is_empty() => Some(self.cipher.encrypt_string(h)?),
+                    _ => None,
+                };
+                let rtf_enc = match &item.rtf {
+                    Some(r) if !r.is_empty() => Some(self.cipher.encrypt_string(r)?),
+                    _ => None,
+                };
+                let files_enc = match &item.files {
+                    Some(f) if !f.is_empty() => {
+                        let json = serde_json::to_string(f).unwrap_or_default();
+                        Some(self.cipher.encrypt_string(&json)?)
+                    }
+                    _ => None,
+                };
+                let tags_json =
+                    serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
+                let copy_ts_json = serde_json::to_string(&item.copy_timestamps)
+                    .unwrap_or_else(|_| "[]".to_string());
+
+                stmt.execute(params![
+                    item.id,
+                    dedupe_hash,
+                    item.item_type,
+                    content_enc,
+                    html_enc,
+                    rtf_enc,
+                    files_enc,
+                    item.image_path,
+                    item.timestamp,
+                    item.first_timestamp,
+                    item.copy_count,
+                    if item.pinned { 1i64 } else { 0i64 },
+                    if item.favorited { 1i64 } else { 0i64 },
+                    tags_json,
+                    copy_ts_json,
+                    item.workspace,
+                    if item.workspace_manual { 1i64 } else { 0i64 },
+                    item.source_application,
+                ])
+                .map_err(|e| format!("Failed to insert item in transaction: {e}"))?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit replace_all_items: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_items_by_ids(&mut self, ids: &[String]) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("Failed to begin delete transaction: {e}"))?;
+        {
+            let mut stmt = tx
+                .prepare("DELETE FROM items WHERE id = ?1")
+                .map_err(|e| format!("Failed to prepare delete: {e}"))?;
+            for id in ids {
+                let _ = stmt.execute(params![id]);
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit delete transaction: {e}"))?;
+        Ok(())
+    }
+
+    pub fn load_settings(&self) -> Settings {
+        let blob: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT value_enc FROM settings WHERE key = 'app_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+
+        let Some(enc) = blob else {
+            return Settings::default();
+        };
+        let Ok(json_str) = self.cipher.decrypt_string(&enc) else {
+            return Settings::default();
+        };
+        serde_json::from_str::<Settings>(&json_str)
+            .map(Settings::sanitize)
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
+        let json = serde_json::to_string(settings)
+            .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+        let enc = self.cipher.encrypt_string(&json)?;
+        self.conn
+            .execute(
+                "INSERT INTO settings (key, value_enc) VALUES ('app_settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_enc = excluded.value_enc",
+                params![enc],
+            )
+            .map_err(|e| format!("Failed to save settings: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_meta(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(|e| format!("Failed to set meta {key}: {e}"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_wal_encrypted_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("cm-db-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("clipmaster.db");
+        let cipher = AppCipher::from_raw_key([0x55u8; 32]);
+
+        let db = Database::open(&db_path, cipher.clone()).unwrap();
+        let item = ClipboardItem {
+            id: "id-1".to_string(),
+            content: "secret clipboard text 123".to_string(),
+            html: Some("<b>secret</b>".to_string()),
+            rtf: None,
+            item_type: "text".to_string(),
+            timestamp: 1700000000000,
+            pinned: true,
+            favorited: false,
+            copy_count: 3,
+            first_timestamp: 1699999999000,
+            copy_timestamps: vec![1700000000000],
+            workspace: Some("VS Code".to_string()),
+            workspace_manual: false,
+            source_application: Some("Code".to_string()),
+            image_path: None,
+            files: None,
+            tags: vec!["dev".to_string()],
+        };
+        db.upsert_item(&item).unwrap();
+
+        let loaded = db.load_all_items().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].content, "secret clipboard text 123");
+        assert_eq!(loaded[0].tags, vec!["dev"]);
+        assert!(loaded[0].pinned);
+
+        // Verify plaintext does not appear raw inside SQLite database file
+        drop(db);
+        let raw_db = std::fs::read(&db_path).unwrap();
+        assert!(!raw_db
+            .windows(b"secret clipboard text 123".len())
+            .any(|w| w == b"secret clipboard text 123"));
+
+        let mut db2 = Database::open(&db_path, cipher).unwrap();
+        let settings = Settings {
+            theme: "ocean".to_string(),
+            ..Settings::default()
+        };
+        db2.save_settings(&settings).unwrap();
+        assert_eq!(db2.load_settings().theme, "ocean");
+        db2.delete_items_by_ids(&["id-1".to_string()]).unwrap();
+        assert!(db2.load_all_items().unwrap().is_empty());
+
+        drop(db2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

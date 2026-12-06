@@ -1,0 +1,329 @@
+use crate::models::{
+    ImageCacheCleanupResult, ImageInfoPayload, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_IMAGE_PIXELS,
+    MAX_THUMBNAIL_BYTES, THUMBNAIL_EDGE,
+};
+use crate::storage::crypto::AppCipher;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use image::imageops::FilterType;
+use image::{GenericImageView, ImageFormat};
+use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub struct SavedImage {
+    pub path: String,
+    pub hash: String,
+}
+
+#[derive(Clone)]
+pub struct ImagePipeline {
+    images_dir: PathBuf,
+    cipher: AppCipher,
+    pending_deletes: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+impl ImagePipeline {
+    pub fn new(images_dir: PathBuf, cipher: AppCipher) -> Result<Self, String> {
+        std::fs::create_dir_all(&images_dir)
+            .map_err(|e| format!("Failed to create images directory: {e}"))?;
+        Ok(Self {
+            images_dir,
+            cipher,
+            pending_deletes: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    pub fn images_dir(&self) -> &Path {
+        &self.images_dir
+    }
+
+    pub fn resolve_safe_path(&self, image_path: &str) -> Option<PathBuf> {
+        let candidate = PathBuf::from(image_path);
+        let canonical_root = std::fs::canonicalize(&self.images_dir)
+            .unwrap_or_else(|_| self.images_dir.clone());
+        let resolved = if candidate.exists() {
+            std::fs::canonicalize(&candidate).ok()?
+        } else {
+            let file_name = candidate.file_name()?;
+            canonical_root.join(file_name)
+        };
+        if resolved.starts_with(&canonical_root) {
+            Some(resolved)
+        } else {
+            None
+        }
+    }
+
+    fn thumbnail_path(image_path: &Path) -> PathBuf {
+        let stem = image_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("img");
+        image_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!("{stem}.thumb.jpg"))
+    }
+
+    fn write_encrypted_file(&self, path: &Path, plain_bytes: &[u8]) -> Result<(), String> {
+        let enc = self.cipher.encrypt(plain_bytes)?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &enc).map_err(|e| format!("Failed to write image tmp: {e}"))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit image file: {e}"))?;
+        Ok(())
+    }
+
+    pub fn read_image_bytes(&self, image_path: &str) -> Option<Vec<u8>> {
+        let resolved = self.resolve_safe_path(image_path)?;
+        let raw = std::fs::read(&resolved).ok()?;
+        if raw.len() >= 5 && &raw[..5] == b"CMRS1" {
+            self.cipher.decrypt(&raw).ok()
+        } else {
+            Some(raw)
+        }
+    }
+
+    fn ensure_thumbnail(&self, image_path: &Path) -> Option<PathBuf> {
+        let thumb_path = Self::thumbnail_path(image_path);
+        if thumb_path.exists() {
+            return Some(thumb_path);
+        }
+        let plain = self.read_image_bytes(&image_path.to_string_lossy())?;
+        let img = image::load_from_memory(&plain).ok()?;
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let max_side = w.max(h);
+        let resized = if max_side > THUMBNAIL_EDGE {
+            let scale = THUMBNAIL_EDGE as f64 / max_side as f64;
+            let nw = ((w as f64 * scale).round() as u32).max(1);
+            let nh = ((h as f64 * scale).round() as u32).max(1);
+            img.resize(nw, nh, FilterType::Triangle)
+        } else {
+            img
+        };
+        let mut jpeg_buf = Vec::new();
+        let rgb = resized.to_rgb8();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_buf, 78);
+        encoder.encode_image(&rgb).ok()?;
+        if jpeg_buf.len() > MAX_THUMBNAIL_BYTES {
+            return None;
+        }
+        let _ = self.write_encrypted_file(&thumb_path, &jpeg_buf);
+        Some(thumb_path)
+    }
+
+    /// Constrain, hash, encrypt, and persist PNG bytes into ClipMaster Rust's isolated `images/` dir.
+    pub fn import_raw_image_bytes(&self, raw_bytes: &[u8]) -> Result<SavedImage, String> {
+        let mut img = image::load_from_memory(raw_bytes)
+            .map_err(|e| format!("Invalid image data: {e}"))?;
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 {
+            return Err("Empty image dimensions".to_string());
+        }
+
+        // Constrain max edge and pixel count
+        let pixels = (w as u64) * (h as u64);
+        let mut scale = 1.0f64;
+        if w.max(h) > MAX_IMAGE_EDGE {
+            scale = scale.min(MAX_IMAGE_EDGE as f64 / w.max(h) as f64);
+        }
+        if pixels > MAX_IMAGE_PIXELS {
+            scale = scale.min((MAX_IMAGE_PIXELS as f64 / pixels as f64).sqrt());
+        }
+        if scale < 1.0 {
+            let nw = ((w as f64 * scale).round() as u32).max(1);
+            let nh = ((h as f64 * scale).round() as u32).max(1);
+            img = img.resize(nw, nh, FilterType::Triangle);
+        }
+
+        let mut png_bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .map_err(|e| format!("PNG encode failed: {e}"))?;
+
+        for _ in 0..3 {
+            if png_bytes.len() <= MAX_IMAGE_BYTES {
+                break;
+            }
+            let (cw, ch) = img.dimensions();
+            img = img.resize(
+                ((cw as f64 * 0.72).round() as u32).max(1),
+                ((ch as f64 * 0.72).round() as u32).max(1),
+                FilterType::Triangle,
+            );
+            png_bytes.clear();
+            img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+                .map_err(|e| format!("PNG resize encode failed: {e}"))?;
+        }
+        if png_bytes.len() > MAX_IMAGE_BYTES {
+            return Err("Image exceeds maximum byte limit".to_string());
+        }
+
+        let mut hasher = Sha256::new();
+        hasher.update(&png_bytes);
+        let hash = format!("{:x}", hasher.finalize())[..24].to_string();
+
+        let target = self.images_dir.join(format!("{hash}.png"));
+        if !target.exists() {
+            self.write_encrypted_file(&target, &png_bytes)?;
+        }
+        let _ = self.ensure_thumbnail(&target);
+        Ok(SavedImage {
+            path: target.to_string_lossy().into_owned(),
+            hash,
+        })
+    }
+
+    pub fn get_data_url(&self, image_path: &str, size: &str) -> Option<String> {
+        let resolved = self.resolve_safe_path(image_path)?;
+        if !resolved.exists() {
+            return None;
+        }
+        let target = if size == "thumb" {
+            self.ensure_thumbnail(&resolved)?
+        } else {
+            resolved
+        };
+        let bytes = self.read_image_bytes(&target.to_string_lossy())?;
+        let max_bytes = if size == "thumb" {
+            MAX_THUMBNAIL_BYTES
+        } else {
+            MAX_IMAGE_BYTES
+        };
+        if bytes.len() > max_bytes {
+            return None;
+        }
+        let mime = if target
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("jpg"))
+            .unwrap_or(false)
+        {
+            "image/jpeg"
+        } else {
+            "image/png"
+        };
+        Some(format!("data:{mime};base64,{}", BASE64.encode(&bytes)))
+    }
+
+    pub fn get_image_info(&self, image_path: &str) -> Option<ImageInfoPayload> {
+        let resolved = self.resolve_safe_path(image_path)?;
+        let meta = std::fs::metadata(&resolved).ok()?;
+        let bytes = self.read_image_bytes(&resolved.to_string_lossy())?;
+        let img = image::load_from_memory(&bytes).ok()?;
+        let (width, height) = img.dimensions();
+        Some(ImageInfoPayload {
+            bytes: meta.len(),
+            width,
+            height,
+        })
+    }
+
+    pub fn schedule_delete(&self, image_path: Option<&str>, delay_ms: u64) {
+        let Some(p) = image_path else {
+            return;
+        };
+        if delay_ms == 0 {
+            self.delete_now(p);
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_millis(delay_ms);
+        self.pending_deletes
+            .lock()
+            .insert(p.to_string(), deadline);
+    }
+
+    pub fn cancel_delete(&self, image_path: Option<&str>) {
+        if let Some(p) = image_path {
+            self.pending_deletes.lock().remove(p);
+        }
+    }
+
+    pub fn flush_expired_deletes(&self, active_paths: &HashSet<String>) {
+        let now = Instant::now();
+        let expired: Vec<String> = {
+            let mut guard = self.pending_deletes.lock();
+            let keys: Vec<String> = guard
+                .iter()
+                .filter(|(_, &deadline)| now >= deadline)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in &keys {
+                guard.remove(k);
+            }
+            keys
+        };
+        for path in expired {
+            if !active_paths.contains(&path) {
+                self.delete_now(&path);
+            }
+        }
+    }
+
+    pub fn delete_now(&self, image_path: &str) {
+        let Some(resolved) = self.resolve_safe_path(image_path) else {
+            return;
+        };
+        let _ = std::fs::remove_file(&resolved);
+        let thumb = Self::thumbnail_path(&resolved);
+        let _ = std::fs::remove_file(thumb);
+    }
+
+    pub fn cleanup_unused(&self, active_paths: &HashSet<String>) -> ImageCacheCleanupResult {
+        let mut used = HashSet::new();
+        for p in active_paths {
+            if let Some(resolved) = self.resolve_safe_path(p) {
+                used.insert(resolved.clone());
+                used.insert(Self::thumbnail_path(&resolved));
+            }
+        }
+        let mut deleted = 0usize;
+        let mut bytes = 0u64;
+        if let Ok(entries) = std::fs::read_dir(&self.images_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let canonical = std::fs::canonicalize(&path).unwrap_or(path.clone());
+                if used.contains(&canonical) {
+                    continue;
+                }
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    bytes += meta.len();
+                }
+                if std::fs::remove_file(&path).is_ok() {
+                    deleted += 1;
+                }
+            }
+        }
+        ImageCacheCleanupResult { deleted, bytes }
+    }
+
+    pub fn stats(&self) -> (usize, u64) {
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        if let Ok(entries) = std::fs::read_dir(&self.images_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Ok(meta) = entry.metadata() {
+                        bytes += meta.len();
+                    }
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if name.ends_with(".png") {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        (count, bytes)
+    }
+}

@@ -1,0 +1,204 @@
+export const clipboardTypes = [
+  'text',
+  'link',
+  'email',
+  'color',
+  'number',
+  'code',
+  'long-text',
+  'json',
+  'markdown',
+  'file-path',
+  'file-list',
+  'phone',
+  'image',
+] as const
+
+export type ClipboardType = (typeof clipboardTypes)[number]
+export type ViewMode = 'quick' | 'library'
+export type ActiveTab = 'history' | 'favorites' | 'collections' | 'stats' | 'settings'
+export type SortMode = 'newest' | 'oldest' | 'most-used'
+export type TimeFilter = 'all' | 'today' | 'week'
+export type ThemeSetting = 'dark' | 'light' | 'graphite' | 'forest' | 'rose' | 'ocean' | 'high-contrast' | 'auto'
+export type ResolvedTheme = Exclude<ThemeSetting, 'auto'>
+export type AccentSetting = 'theme' | 'violet' | 'teal' | 'blue' | 'rose' | 'amber'
+export type LanguageSetting = 'system' | 'zh-CN' | 'en-US'
+
+export interface ClipboardItem {
+  id: string
+  content: string
+  html?: string
+  rtf?: string
+  type: ClipboardType
+  timestamp: number
+  pinned: boolean
+  favorited: boolean
+  copyCount: number
+  firstTimestamp: number
+  copyTimestamps?: number[]
+  workspace?: string
+  workspaceManual?: boolean
+  sourceApplication?: string
+  imagePath?: string
+  files?: string[]
+  tags?: string[]
+}
+
+export interface SavedFilter {
+  id: string
+  label: string
+  query: string
+  filterType: string | null
+  timeFilter: TimeFilter
+  sortMode: SortMode
+}
+
+export interface SensitiveContentRules {
+  credentials: boolean
+  paymentCards: boolean
+  identityNumbers: boolean
+}
+
+export interface Settings {
+  maxHistory: number
+  hotkey: string
+  searchHotkey: string
+  clearHotkey: string
+  autoStart: boolean
+  minimizeToTray: boolean
+  theme: ThemeSetting
+  accentColor: AccentSetting
+  language: LanguageSetting
+  opacity: number
+  fontSize: number
+  windowWidth: number
+  windowHeight: number
+  showPreview: boolean
+  listDensity: 'compact' | 'normal' | 'comfortable'
+  copyOnSelect: boolean
+  recordImages: boolean
+  soundEnabled: boolean
+  ignoreSensitive: boolean
+  sensitiveRules: SensitiveContentRules
+  blockedApplications: string[]
+  ignoredPatterns: string[]
+  hideAfterCopy: boolean
+  quickPaste: boolean
+  recentSearches: string[]
+  savedFilters: SavedFilter[]
+  autoDeleteDays: number
+  verificationCodeTtlMinutes: number
+  autoCheckUpdates: boolean
+  vibrancyEnabled: boolean
+}
+
+export interface PrivacyState {
+  paused: boolean
+  pauseUntil: number
+  pauseMode: 'timed' | 'until-resume' | 'application' | null
+  protectedToday: number
+  pausedWorkspace?: string
+}
+
+export interface StorageHealth {
+  encryption: 'encrypted' | 'plain'
+  dbPath: string
+  dbSizeBytes: number
+  imagesCount: number
+  imagesSizeBytes: number
+  recoveredFromBackup: boolean
+  loadFailed: boolean
+  trimmedOnSave: number
+  lastError: string | null
+}
+
+export interface LegacyInspectResult {
+  found: boolean
+  legacyDir: string
+  dataFileExists: boolean
+  encrypted: boolean
+  totalItems: number
+  favoriteItems: number
+  pinnedItems: number
+  imageItems: number
+  imageFilesCount: number
+  alreadyMigratedAt: number | null
+  error: string | null
+}
+
+export interface LegacyImportOptions {
+  importHistory: boolean
+  importImages: boolean
+  importSettings: boolean
+}
+
+export interface LegacyImportResult {
+  history: ClipboardItem[]
+  settings: Settings
+  importedItems: number
+  importedImages: number
+  skippedImages: number
+  migratedAt: number
+}
+
+export interface HotkeyStatus {
+  hotkey: string
+  hotkeyActive: boolean
+  searchHotkey: string
+  searchHotkeyActive: boolean
+  clearHotkey: string
+  clearHotkeyActive: boolean
+  isCoexistenceMode: boolean
+  conflictMessage: string | null
+}
+
+export interface ImageInfoPayload {
+  bytes: number
+  width: number
+  height: number
+}
+
+export interface ImageCacheCleanupResult {
+  deleted: number
+  bytes: number
+}
+
+export interface CreateItemResult {
+  history: ClipboardItem[]
+  itemId: string | null
+  created: boolean
+}
+
+export interface DeleteItemsResult {
+  history: ClipboardItem[]
+  deleted: ClipboardItem[]
+}
+
+export interface ImportHistoryResult {
+  history: ClipboardItem[]
+  imported: number
+}
+
+export interface ClipboardItemDraft {
+  content: string
+  tags?: string[]
+  pinned?: boolean
+  favorited?: boolean
+}
+
+export interface UpdateItemPatch {
+  content?: string
+  tags?: string[]
+  workspace?: string
+}
+
+export interface BatchUpdateItemPatch {
+  pinned?: boolean
+  favorited?: boolean
+  addTags?: string[]
+}
+
+export interface CopyOptions {
+  pasteAfterCopy?: boolean
+  plainTextOnly?: boolean
+}

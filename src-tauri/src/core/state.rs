@@ -1,0 +1,1021 @@
+use crate::core::classifier::{classify_content, retain_history_items};
+use crate::core::image_pipeline::ImagePipeline;
+use crate::core::privacy::{
+    compile_ignored_regexes, is_sensitive_content, local_date_key, matches_blocked_application,
+};
+use crate::models::{
+    normalize_tags, normalize_workspace, BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft,
+    CreateItemResult, DataSecurityStatus, DeleteItemsResult, HotkeyStatus, ImageCacheCleanupResult,
+    ImportHistoryResult, LegacyImportOptions, LegacyImportResult, LegacyInspectResult,
+    PrivacyState, Settings, StorageHealth, UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
+};
+use crate::storage::backup::{create_text_metadata_backup, parse_import_payload};
+use crate::storage::crypto::AppCipher;
+use crate::storage::db::{compute_dedupe_hash, Database};
+use crate::storage::legacy_migrator::{default_legacy_dir, inspect_legacy_dir, migrate_legacy_dir};
+use crate::win32::clipboard_monitor::{
+    current_sequence_number, read_clipboard_snapshot, write_clipboard_image, write_clipboard_text,
+};
+use crate::win32::foreground::{ForegroundTarget, ForegroundTracker};
+use parking_lot::{Mutex, RwLock};
+use regex::Regex;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct PrivacyRuntime {
+    pub pause_mode: Option<String>,
+    pub pause_until: i64,
+    pub paused_workspace: Option<String>,
+    pub paused_application_key: Option<String>,
+    pub protected_date: String,
+    pub protected_today: u64,
+}
+
+impl Default for PrivacyRuntime {
+    fn default() -> Self {
+        Self {
+            pause_mode: None,
+            pause_until: 0,
+            paused_workspace: None,
+            paused_application_key: None,
+            protected_date: local_date_key(),
+            protected_today: 0,
+        }
+    }
+}
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub db: Mutex<Database>,
+    pub images: ImagePipeline,
+    pub foreground: ForegroundTracker,
+    pub history: RwLock<Vec<ClipboardItem>>,
+    pub settings: RwLock<Settings>,
+    pub ignored_regexes: RwLock<Vec<Regex>>,
+    pub privacy: RwLock<PrivacyRuntime>,
+    pub hotkey_status: RwLock<HotkeyStatus>,
+    pub view_mode: RwLock<String>,
+    pub last_error: RwLock<Option<String>>,
+    pub dpapi_active: bool,
+    last_self_seq: AtomicU32,
+    last_clipboard_seq: AtomicU32,
+    last_format_hash: Mutex<String>,
+    last_image_hash: Mutex<String>,
+}
+
+pub fn isolated_rust_data_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ClipMaster-Rust")
+}
+
+fn format_hash(content: &str, html: Option<&str>, rtf: Option<&str>) -> String {
+    let mut h = Sha256::new();
+    h.update(content.as_bytes());
+    h.update(b"\0");
+    if let Some(s) = html {
+        h.update(s.as_bytes());
+    }
+    h.update(b"\0");
+    if let Some(s) = rtf {
+        h.update(s.as_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
+fn record_item_copy(item: &mut ClipboardItem, now: i64) {
+    item.timestamp = now;
+    item.copy_count = item.copy_count.max(1) + 1;
+    let mut ts = item.copy_timestamps.clone();
+    ts.push(now);
+    ts.sort_by(|a, b| b.cmp(a));
+    ts.dedup();
+    ts.truncate(MAX_COPY_TIMESTAMPS);
+    item.copy_timestamps = ts;
+}
+
+pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
+    let mut sorted = items;
+    sorted.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+
+    let mut map: HashMap<String, ClipboardItem> = HashMap::new();
+    for item in sorted {
+        let key = compute_dedupe_hash(&item);
+        if let Some(existing) = map.get_mut(&key) {
+            existing.pinned = existing.pinned || item.pinned;
+            existing.favorited = existing.favorited || item.favorited;
+            existing.copy_count = existing.copy_count.max(item.copy_count).max(1);
+            existing.first_timestamp = existing.first_timestamp.min(item.first_timestamp);
+            if existing.image_path.is_none() && item.image_path.is_some() {
+                existing.image_path = item.image_path;
+            }
+            let mut merged_tags = existing.tags.clone();
+            merged_tags.extend(item.tags);
+            existing.tags = normalize_tags(&merged_tags);
+
+            let mut merged_ts = existing.copy_timestamps.clone();
+            merged_ts.extend(item.copy_timestamps);
+            merged_ts.sort_by(|a, b| b.cmp(a));
+            merged_ts.dedup();
+            merged_ts.truncate(MAX_COPY_TIMESTAMPS);
+            existing.copy_timestamps = merged_ts;
+
+            if existing.workspace.is_none() || (!existing.workspace_manual && item.workspace_manual)
+            {
+                existing.workspace = item.workspace;
+                existing.workspace_manual = item.workspace_manual;
+            }
+            if existing.source_application.is_none() && item.source_application.is_some() {
+                existing.source_application = item.source_application;
+            }
+        } else {
+            map.insert(key, item);
+        }
+    }
+
+    let mut out: Vec<ClipboardItem> = map.into_values().collect();
+    out.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.favorited.cmp(&a.favorited))
+            .then_with(|| b.timestamp.cmp(&a.timestamp))
+    });
+    out
+}
+
+impl AppState {
+    pub fn initialize(
+        on_foreground_change: Option<Arc<dyn Fn(&ForegroundTarget) + Send + Sync>>,
+    ) -> Result<Self, String> {
+        let data_dir = isolated_rust_data_dir();
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|e| format!("Failed to create ClipMaster-Rust data dir: {e}"))?;
+
+        let cipher = AppCipher::load_or_create(&data_dir.join("master.key"))?;
+        let dpapi_active = cipher.dpapi_protected;
+        let db = Database::open(&data_dir.join("clipmaster.db"), cipher.clone())?;
+        let images = ImagePipeline::new(data_dir.join("images"), cipher)?;
+
+        let settings = db.load_settings();
+        let ignored_regexes = compile_ignored_regexes(&settings.ignored_patterns);
+        let raw_history = db.load_all_items().unwrap_or_default();
+        let now = chrono::Utc::now().timestamp_millis();
+        let (history, _) = retain_history_items(
+            dedupe_history(raw_history),
+            settings.max_history,
+            settings.auto_delete_days,
+            settings.verification_code_ttl_minutes,
+            now,
+        );
+
+        let today = local_date_key();
+        let saved_date = db.get_meta("protected_date").unwrap_or_else(|| today.clone());
+        let saved_count: u64 = if saved_date == today {
+            db.get_meta("protected_today")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let hotkey_status = HotkeyStatus {
+            hotkey: settings.hotkey.clone(),
+            hotkey_active: false,
+            search_hotkey: settings.search_hotkey.clone(),
+            search_hotkey_active: false,
+            clear_hotkey: settings.clear_hotkey.clone(),
+            clear_hotkey_active: false,
+            is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
+            conflict_message: None,
+        };
+
+        let foreground = ForegroundTracker::start(on_foreground_change);
+
+        // Baseline current clipboard sequence so startup doesn't duplicate already-copied item
+        let init_seq = current_sequence_number();
+
+        Ok(Self {
+            data_dir,
+            db: Mutex::new(db),
+            images,
+            foreground,
+            history: RwLock::new(history),
+            settings: RwLock::new(settings),
+            ignored_regexes: RwLock::new(ignored_regexes),
+            privacy: RwLock::new(PrivacyRuntime {
+                protected_date: today,
+                protected_today: saved_count,
+                ..Default::default()
+            }),
+            hotkey_status: RwLock::new(hotkey_status),
+            view_mode: RwLock::new("library".to_string()),
+            last_error: RwLock::new(None),
+            dpapi_active,
+            last_self_seq: AtomicU32::new(0),
+            last_clipboard_seq: AtomicU32::new(init_seq),
+            last_format_hash: Mutex::new(String::new()),
+            last_image_hash: Mutex::new(String::new()),
+        })
+    }
+
+    pub fn get_history(&self) -> Vec<ClipboardItem> {
+        self.history.read().clone()
+    }
+
+    pub fn get_settings(&self) -> Settings {
+        self.settings.read().clone()
+    }
+
+    pub fn get_privacy_state(&self) -> PrivacyState {
+        self.refresh_daily_counter();
+        let pr = self.privacy.read();
+        let now = chrono::Utc::now().timestamp_millis();
+        let paused = match pr.pause_mode.as_deref() {
+            Some("until-resume") | Some("application") => true,
+            Some("timed") => pr.pause_until > now,
+            _ => false,
+        };
+        PrivacyState {
+            paused,
+            pause_until: pr.pause_until,
+            pause_mode: if paused { pr.pause_mode.clone() } else { None },
+            protected_today: pr.protected_today,
+            paused_workspace: if paused {
+                pr.paused_workspace.clone()
+            } else {
+                None
+            },
+        }
+    }
+
+    pub fn refresh_daily_counter(&self) -> bool {
+        let today = local_date_key();
+        let mut pr = self.privacy.write();
+        if pr.protected_date != today {
+            pr.protected_date = today.clone();
+            pr.protected_today = 0;
+            let db = self.db.lock();
+            let _ = db.set_meta("protected_date", &today);
+            let _ = db.set_meta("protected_today", "0");
+            return true;
+        }
+        false
+    }
+
+    pub fn record_protected_item(&self) -> PrivacyState {
+        self.refresh_daily_counter();
+        {
+            let mut pr = self.privacy.write();
+            pr.protected_today += 1;
+            let db = self.db.lock();
+            let _ = db.set_meta("protected_date", &pr.protected_date);
+            let _ = db.set_meta("protected_today", &pr.protected_today.to_string());
+        }
+        self.get_privacy_state()
+    }
+
+    pub fn pause_monitoring(&self, mode: &str, minutes: Option<i64>) -> PrivacyState {
+        let now = chrono::Utc::now().timestamp_millis();
+        {
+            let mut pr = self.privacy.write();
+            match mode {
+                "until-resume" => {
+                    pr.pause_mode = Some("until-resume".to_string());
+                    pr.pause_until = i64::MAX / 2;
+                    pr.paused_workspace = None;
+                    pr.paused_application_key = None;
+                }
+                "current-application" | "application" => {
+                    if let Some(target) = self.foreground.get_pause_target() {
+                        pr.pause_mode = Some("application".to_string());
+                        pr.pause_until = i64::MAX / 2;
+                        pr.paused_workspace = Some(target.workspace);
+                        pr.paused_application_key = Some(target.application_key);
+                    } else {
+                        pr.pause_mode = Some("until-resume".to_string());
+                        pr.pause_until = i64::MAX / 2;
+                        pr.paused_workspace = None;
+                        pr.paused_application_key = None;
+                    }
+                }
+                _ => {
+                    let mins = minutes.unwrap_or(5).clamp(1, 1440);
+                    pr.pause_mode = Some("timed".to_string());
+                    pr.pause_until = now + mins * 60 * 1000;
+                    pr.paused_workspace = None;
+                    pr.paused_application_key = None;
+                }
+            }
+        }
+        self.get_privacy_state()
+    }
+
+    pub fn resume_monitoring(&self) -> PrivacyState {
+        {
+            let mut pr = self.privacy.write();
+            pr.pause_mode = None;
+            pr.pause_until = 0;
+            pr.paused_workspace = None;
+            pr.paused_application_key = None;
+        }
+        self.get_privacy_state()
+    }
+
+    /// Check timed or application-scoped pause auto-resume. Returns true if resumed.
+    pub fn check_pause_auto_resume(&self, current_target: Option<&ForegroundTarget>) -> bool {
+        let now = chrono::Utc::now().timestamp_millis();
+        let should_resume = {
+            let pr = self.privacy.read();
+            match pr.pause_mode.as_deref() {
+                Some("timed") => pr.pause_until > 0 && pr.pause_until <= now,
+                Some("application") => {
+                    if let Some(target) = current_target {
+                        if let Some(ref paused_key) = pr.paused_application_key {
+                            target.application_key != *paused_key
+                        } else if let Some(ref paused_ws) = pr.paused_workspace {
+                            target.workspace != *paused_ws
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        };
+        if should_resume {
+            self.resume_monitoring();
+            return true;
+        }
+        false
+    }
+
+    fn apply_retention_and_sync(&self, next_items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
+        let settings = self.settings.read().clone();
+        let now = chrono::Utc::now().timestamp_millis();
+        let (retained, removed) = retain_history_items(
+            next_items,
+            settings.max_history,
+            settings.auto_delete_days,
+            settings.verification_code_ttl_minutes,
+            now,
+        );
+
+        let active_images: HashSet<String> = retained
+            .iter()
+            .filter_map(|i| i.image_path.clone())
+            .collect();
+        for item in removed {
+            if let Some(p) = item.image_path {
+                if !active_images.contains(&p) {
+                    self.images.schedule_delete(Some(&p), 0);
+                }
+            }
+        }
+
+        if let Err(err) = self.db.lock().replace_all_items(&retained) {
+            *self.last_error.write() = Some(err);
+        }
+        *self.history.write() = retained.clone();
+        retained
+    }
+
+    /// Handle a native Win32 `WM_CLIPBOARDUPDATE` event.
+    /// Returns `(history_changed, privacy_changed)`.
+    pub fn handle_clipboard_update(&self) -> (bool, bool) {
+        let seq = current_sequence_number();
+        let prev_seq = self.last_clipboard_seq.swap(seq, Ordering::SeqCst);
+        if seq != 0 && seq == prev_seq {
+            return (false, false);
+        }
+        if seq != 0 && seq == self.last_self_seq.load(Ordering::SeqCst) {
+            return (false, false);
+        }
+
+        let settings = self.settings.read().clone();
+        let Ok(snapshot) = read_clipboard_snapshot(settings.record_images) else {
+            return (false, false);
+        };
+
+        let fg = self.foreground.current_external();
+        let privacy_resumed = self.check_pause_auto_resume(fg.as_ref());
+
+        let is_paused = self.get_privacy_state().paused;
+        let text = if snapshot.text.len() <= MAX_TEXT_BYTES {
+            snapshot.text
+        } else {
+            String::new()
+        };
+        let html = snapshot.html.filter(|s| s.len() <= MAX_TEXT_BYTES);
+        let rtf = snapshot.rtf.filter(|s| s.len() <= MAX_TEXT_BYTES);
+        let files = snapshot.files;
+        let fmt_hash = format_hash(&text, html.as_deref(), rtf.as_deref());
+
+        if is_paused {
+            *self.last_format_hash.lock() = fmt_hash;
+            return (false, privacy_resumed);
+        }
+
+        // Check blocked application
+        let source_app = fg.as_ref().map(|t| t.process_name.clone());
+        if matches_blocked_application(&settings.blocked_applications, source_app.as_deref()) {
+            let mut protected = false;
+            if (!text.is_empty() || html.is_some() || rtf.is_some() || !files.is_empty())
+                && *self.last_format_hash.lock() != fmt_hash
+            {
+                *self.last_format_hash.lock() = fmt_hash;
+                protected = true;
+            }
+            if snapshot.image_png.is_some() {
+                protected = true;
+            }
+            if protected {
+                self.record_protected_item();
+                return (false, true);
+            }
+            return (false, privacy_resumed);
+        }
+
+        // Check ignored patterns & sensitive content rules
+        let scan_text = [
+            text.as_str(),
+            html.as_deref().unwrap_or(""),
+            rtf.as_deref().unwrap_or(""),
+        ]
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+
+        if !scan_text.is_empty() && *self.last_format_hash.lock() != fmt_hash {
+            let ignored = self
+                .ignored_regexes
+                .read()
+                .iter()
+                .any(|re| re.is_match(&scan_text));
+            if ignored
+                || (settings.ignore_sensitive
+                    && is_sensitive_content(&scan_text, &settings.sensitive_rules))
+            {
+                *self.last_format_hash.lock() = fmt_hash;
+                self.record_protected_item();
+                return (false, true);
+            }
+        }
+
+        let workspace = fg.as_ref().map(|t| t.workspace.clone());
+        let now = chrono::Utc::now().timestamp_millis();
+
+        // 1. Handle text / rich / file-list
+        if (!text.trim().is_empty() || !files.is_empty()) && *self.last_format_hash.lock() != fmt_hash
+        {
+            *self.last_format_hash.lock() = fmt_hash;
+
+            let mut list = self.history.read().clone();
+            let existing_idx = list.iter().position(|item| {
+                item.content == text
+                    && item.html == html
+                    && item.rtf == rtf
+                    && item.files.as_deref().unwrap_or(&[]) == files.as_slice()
+            });
+
+            if let Some(idx) = existing_idx {
+                let mut existing = list.remove(idx);
+                record_item_copy(&mut existing, now);
+                if !existing.workspace_manual && workspace.is_some() {
+                    existing.workspace = workspace;
+                }
+                if source_app.is_some() {
+                    existing.source_application = source_app;
+                }
+                list.insert(0, existing);
+            } else {
+                let item_type = if !files.is_empty() {
+                    "file-list".to_string()
+                } else {
+                    classify_content(&text).to_string()
+                };
+                list.insert(
+                    0,
+                    ClipboardItem {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        content: text,
+                        html,
+                        rtf,
+                        item_type,
+                        timestamp: now,
+                        pinned: false,
+                        favorited: false,
+                        copy_count: 1,
+                        first_timestamp: now,
+                        copy_timestamps: vec![now],
+                        workspace,
+                        workspace_manual: false,
+                        source_application: source_app,
+                        image_path: None,
+                        files: if files.is_empty() { None } else { Some(files) },
+                        tags: Vec::new(),
+                    },
+                );
+            }
+
+            self.apply_retention_and_sync(list);
+            return (true, privacy_resumed);
+        }
+
+        // 2. Handle image
+        if settings.record_images {
+            if let Some(png_bytes) = snapshot.image_png {
+                if let Ok(saved) = self.images.import_raw_image_bytes(&png_bytes) {
+                    let mut last_img = self.last_image_hash.lock();
+                    if *last_img == saved.hash {
+                        return (false, privacy_resumed);
+                    }
+                    *last_img = saved.hash.clone();
+                    drop(last_img);
+
+                    let content_label = format!("[图片] {}", saved.hash);
+                    let mut list = self.history.read().clone();
+                    let existing_idx = list
+                        .iter()
+                        .position(|item| item.item_type == "image" && item.content == content_label);
+
+                    if let Some(idx) = existing_idx {
+                        let mut existing = list.remove(idx);
+                        record_item_copy(&mut existing, now);
+                        existing.image_path = Some(saved.path);
+                        if !existing.workspace_manual && workspace.is_some() {
+                            existing.workspace = workspace;
+                        }
+                        if source_app.is_some() {
+                            existing.source_application = source_app;
+                        }
+                        list.insert(0, existing);
+                    } else {
+                        list.insert(
+                            0,
+                            ClipboardItem {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                content: content_label,
+                                html: None,
+                                rtf: None,
+                                item_type: "image".to_string(),
+                                timestamp: now,
+                                pinned: false,
+                                favorited: false,
+                                copy_count: 1,
+                                first_timestamp: now,
+                                copy_timestamps: vec![now],
+                                workspace,
+                                workspace_manual: false,
+                                source_application: source_app,
+                                image_path: Some(saved.path),
+                                files: None,
+                                tags: Vec::new(),
+                            },
+                        );
+                    }
+                    self.apply_retention_and_sync(list);
+                    return (true, privacy_resumed);
+                }
+            }
+        }
+
+        (false, privacy_resumed)
+    }
+
+    pub fn copy_item_to_clipboard(
+        &self,
+        item_id: Option<&str>,
+        raw_text: Option<&str>,
+        plain_text_only: bool,
+    ) -> Result<Vec<ClipboardItem>, String> {
+        if let Some(text) = raw_text {
+            if text.len() > MAX_TEXT_BYTES {
+                return Err("Clipboard text exceeds maximum limit".to_string());
+            }
+            let seq = write_clipboard_text(text, None, None)?;
+            self.last_self_seq.store(seq, Ordering::SeqCst);
+            *self.last_format_hash.lock() = format_hash(text, None, None);
+            return Ok(self.get_history());
+        }
+
+        let Some(id) = item_id else {
+            return Ok(self.get_history());
+        };
+        let mut list = self.history.read().clone();
+        let Some(idx) = list.iter().position(|i| i.id == id) else {
+            return Ok(list);
+        };
+        let mut item = list.remove(idx);
+
+        if item.item_type == "image" && !plain_text_only {
+            if let Some(ref img_path) = item.image_path {
+                if let Some(bytes) = self.images.read_image_bytes(img_path) {
+                    let seq = write_clipboard_image(&bytes)?;
+                    self.last_self_seq.store(seq, Ordering::SeqCst);
+                    if let Some(stem) = std::path::Path::new(img_path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                    {
+                        *self.last_image_hash.lock() = stem.to_string();
+                    }
+                }
+            }
+        } else {
+            let html = if plain_text_only {
+                None
+            } else {
+                item.html.as_deref()
+            };
+            let rtf = if plain_text_only {
+                None
+            } else {
+                item.rtf.as_deref()
+            };
+            let seq = write_clipboard_text(&item.content, html, rtf)?;
+            self.last_self_seq.store(seq, Ordering::SeqCst);
+            *self.last_format_hash.lock() = format_hash(&item.content, html, rtf);
+        }
+
+        let now = chrono::Utc::now().timestamp_millis();
+        record_item_copy(&mut item, now);
+        list.insert(0, item);
+        Ok(self.apply_retention_and_sync(list))
+    }
+
+    pub fn create_item(&self, draft: ClipboardItemDraft) -> Result<CreateItemResult, String> {
+        if draft.content.trim().is_empty() {
+            return Ok(CreateItemResult {
+                history: self.get_history(),
+                item_id: None,
+                created: false,
+            });
+        }
+        if draft.content.len() > MAX_TEXT_BYTES {
+            return Err("Clipboard item is too large".to_string());
+        }
+        let tags = normalize_tags(&draft.tags);
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut list = self.history.read().clone();
+        let existing_idx = list
+            .iter()
+            .position(|i| i.item_type != "image" && i.content == draft.content);
+
+        let (item_id, created) = if let Some(idx) = existing_idx {
+            let mut item = list.remove(idx);
+            record_item_copy(&mut item, now);
+            let mut merged_tags = item.tags.clone();
+            merged_tags.extend(tags);
+            item.tags = normalize_tags(&merged_tags);
+            item.pinned = item.pinned || draft.pinned;
+            item.favorited = item.favorited || draft.favorited;
+            let id = item.id.clone();
+            list.insert(0, item);
+            (id, false)
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            let item = ClipboardItem {
+                id: id.clone(),
+                item_type: classify_content(&draft.content).to_string(),
+                content: draft.content,
+                html: None,
+                rtf: None,
+                timestamp: now,
+                pinned: draft.pinned,
+                favorited: draft.favorited,
+                copy_count: 1,
+                first_timestamp: now,
+                copy_timestamps: vec![now],
+                workspace: None,
+                workspace_manual: false,
+                source_application: Some("ClipMaster".to_string()),
+                image_path: None,
+                files: None,
+                tags,
+            };
+            list.insert(0, item);
+            (id, true)
+        };
+
+        let history = self.apply_retention_and_sync(list);
+        Ok(CreateItemResult {
+            history,
+            item_id: Some(item_id),
+            created,
+        })
+    }
+
+    pub fn update_item(&self, id: &str, patch: UpdateItemPatch) -> Result<Vec<ClipboardItem>, String> {
+        let mut list = self.history.read().clone();
+        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            if let Some(content) = patch.content {
+                if item.item_type != "image" {
+                    if content.trim().is_empty() {
+                        return Err("Clipboard item cannot be empty".to_string());
+                    }
+                    if content.len() > MAX_TEXT_BYTES {
+                        return Err("Clipboard item is too large".to_string());
+                    }
+                    item.item_type = classify_content(&content).to_string();
+                    item.content = content;
+                    item.html = None;
+                    item.rtf = None;
+                    item.timestamp = chrono::Utc::now().timestamp_millis();
+                }
+            }
+            if let Some(tags) = patch.tags {
+                item.tags = normalize_tags(&tags);
+            }
+            if let Some(ws) = patch.workspace {
+                item.workspace = normalize_workspace(Some(&ws));
+                item.workspace_manual = item.workspace.is_some();
+            }
+        }
+        let deduped = dedupe_history(list);
+        Ok(self.apply_retention_and_sync(deduped))
+    }
+
+    pub fn toggle_pin(&self, id: &str) -> Vec<ClipboardItem> {
+        let mut list = self.history.read().clone();
+        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            item.pinned = !item.pinned;
+        }
+        self.apply_retention_and_sync(list)
+    }
+
+    pub fn toggle_favorite(&self, id: &str) -> Vec<ClipboardItem> {
+        let mut list = self.history.read().clone();
+        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            item.favorited = !item.favorited;
+        }
+        self.apply_retention_and_sync(list)
+    }
+
+    pub fn batch_update_items(
+        &self,
+        ids: &[String],
+        patch: BatchUpdateItemPatch,
+    ) -> Vec<ClipboardItem> {
+        let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
+        let extra_tags = patch
+            .add_tags
+            .as_deref()
+            .map(normalize_tags)
+            .unwrap_or_default();
+        let mut list = self.history.read().clone();
+        for item in &mut list {
+            if !id_set.contains(item.id.as_str()) {
+                continue;
+            }
+            if let Some(p) = patch.pinned {
+                item.pinned = p;
+            }
+            if let Some(f) = patch.favorited {
+                item.favorited = f;
+            }
+            if !extra_tags.is_empty() {
+                let mut merged = item.tags.clone();
+                merged.extend(extra_tags.clone());
+                item.tags = normalize_tags(&merged);
+            }
+        }
+        self.apply_retention_and_sync(list)
+    }
+
+    pub fn delete_items(&self, ids: &[String], delay_image_ms: u64) -> DeleteItemsResult {
+        let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
+        let current = self.history.read().clone();
+        let mut remaining = Vec::with_capacity(current.len());
+        let mut deleted = Vec::new();
+        for item in current {
+            if id_set.contains(item.id.as_str()) {
+                self.images
+                    .schedule_delete(item.image_path.as_deref(), delay_image_ms);
+                deleted.push(item);
+            } else {
+                remaining.push(item);
+            }
+        }
+        let history = self.apply_retention_and_sync(remaining);
+        DeleteItemsResult { history, deleted }
+    }
+
+    pub fn restore_items(&self, items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
+        for item in &items {
+            self.images.cancel_delete(item.image_path.as_deref());
+        }
+        let mut merged = items;
+        merged.extend(self.history.read().clone());
+        let deduped = dedupe_history(merged);
+        self.apply_retention_and_sync(deduped)
+    }
+
+    pub fn clear_history(&self, include_protected: bool) -> Vec<ClipboardItem> {
+        let current = self.history.read().clone();
+        let mut remaining = Vec::new();
+        for item in current {
+            if include_protected || (!item.pinned && !item.favorited) {
+                self.images.schedule_delete(item.image_path.as_deref(), 0);
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.apply_retention_and_sync(remaining)
+    }
+
+    pub fn update_settings(&self, patch: serde_json::Value) -> Result<(Settings, bool), String> {
+        let old = self.settings.read().clone();
+        let mut merged_val = serde_json::to_value(&old).map_err(|e| e.to_string())?;
+        if let (Some(dst), Some(src)) = (merged_val.as_object_mut(), patch.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let next = serde_json::from_value::<Settings>(merged_val)
+            .map_err(|e| format!("Invalid settings payload: {e}"))?
+            .sanitize();
+
+        let retention_changed = old.max_history != next.max_history
+            || old.auto_delete_days != next.auto_delete_days
+            || old.verification_code_ttl_minutes != next.verification_code_ttl_minutes;
+
+        self.db.lock().save_settings(&next)?;
+        *self.ignored_regexes.write() = compile_ignored_regexes(&next.ignored_patterns);
+        *self.settings.write() = next.clone();
+
+        if retention_changed {
+            let cur = self.history.read().clone();
+            self.apply_retention_and_sync(cur);
+        }
+
+        Ok((next, retention_changed))
+    }
+
+    pub fn export_backup_json(&self) -> Result<String, String> {
+        let history = self.get_history();
+        let settings = self.get_settings();
+        let backup = create_text_metadata_backup(&history, &settings);
+        serde_json::to_string_pretty(&backup).map_err(|e| format!("Backup serialize error: {e}"))
+    }
+
+    pub fn import_history_json(
+        &self,
+        payload: serde_json::Value,
+        mode: &str,
+    ) -> Result<ImportHistoryResult, String> {
+        let current_settings = self.get_settings();
+        let (imported, settings_patch) = parse_import_payload(&payload, &current_settings)?;
+        let count = imported.len();
+        if count == 0 {
+            return Ok(ImportHistoryResult {
+                history: self.get_history(),
+                imported: 0,
+            });
+        }
+
+        let merged = if mode == "replace" {
+            dedupe_history(imported)
+        } else {
+            let mut all = imported;
+            all.extend(self.history.read().clone());
+            dedupe_history(all)
+        };
+
+        if let Some(next_settings) = settings_patch {
+            let _ = self.db.lock().save_settings(&next_settings);
+            *self.ignored_regexes.write() = compile_ignored_regexes(&next_settings.ignored_patterns);
+            *self.settings.write() = next_settings;
+        }
+
+        let history = self.apply_retention_and_sync(merged);
+        Ok(ImportHistoryResult {
+            history,
+            imported: count,
+        })
+    }
+
+    pub fn inspect_legacy_electron(&self) -> LegacyInspectResult {
+        let migrated_at = self
+            .db
+            .lock()
+            .get_meta("legacy_migrated_at")
+            .and_then(|s| s.parse::<i64>().ok());
+        let Some(legacy_dir) = default_legacy_dir() else {
+            return LegacyInspectResult {
+                found: false,
+                legacy_dir: String::new(),
+                data_file_exists: false,
+                encrypted: false,
+                total_items: 0,
+                favorite_items: 0,
+                pinned_items: 0,
+                image_items: 0,
+                image_files_count: 0,
+                already_migrated_at: migrated_at,
+                error: None,
+            };
+        };
+        inspect_legacy_dir(&legacy_dir, migrated_at)
+    }
+
+    pub fn import_legacy_electron(
+        &self,
+        options: LegacyImportOptions,
+    ) -> Result<LegacyImportResult, String> {
+        let legacy_dir = default_legacy_dir()
+            .ok_or_else(|| "Could not resolve %AppData% directory".to_string())?;
+        let current_settings = self.get_settings();
+        let payload = migrate_legacy_dir(&legacy_dir, &options, &current_settings, &self.images)?;
+
+        let imported_items = payload.items.len();
+        let mut all = payload.items;
+        all.extend(self.history.read().clone());
+        let deduped = dedupe_history(all);
+
+        let final_settings = if let Some(patched) = payload.settings_patch {
+            let _ = self.db.lock().save_settings(&patched);
+            *self.ignored_regexes.write() = compile_ignored_regexes(&patched.ignored_patterns);
+            *self.settings.write() = patched.clone();
+            patched
+        } else {
+            current_settings
+        };
+
+        let history = self.apply_retention_and_sync(deduped);
+        let migrated_at = chrono::Utc::now().timestamp_millis();
+        let _ = self
+            .db
+            .lock()
+            .set_meta("legacy_migrated_at", &migrated_at.to_string());
+
+        Ok(LegacyImportResult {
+            history,
+            settings: final_settings,
+            imported_items,
+            imported_images: payload.imported_images,
+            skipped_images: payload.skipped_images,
+            migrated_at,
+        })
+    }
+
+    pub fn cleanup_image_cache(&self) -> ImageCacheCleanupResult {
+        let active: HashSet<String> = self
+            .history
+            .read()
+            .iter()
+            .filter_map(|i| i.image_path.clone())
+            .collect();
+        self.images.cleanup_unused(&active)
+    }
+
+    pub fn flush_expired_image_deletes(&self) {
+        let active: HashSet<String> = self
+            .history
+            .read()
+            .iter()
+            .filter_map(|i| i.image_path.clone())
+            .collect();
+        self.images.flush_expired_deletes(&active);
+    }
+
+    pub fn get_storage_health(&self) -> StorageHealth {
+        let (db_path, db_size) = {
+            let db = self.db.lock();
+            (
+                db.db_path().to_string_lossy().into_owned(),
+                db.db_size_bytes(),
+            )
+        };
+        let (images_count, images_size_bytes) = self.images.stats();
+        StorageHealth {
+            encryption: if self.dpapi_active {
+                "encrypted".to_string()
+            } else {
+                "plain".to_string()
+            },
+            db_path,
+            db_size_bytes: db_size,
+            images_count,
+            images_size_bytes,
+            recovered_from_backup: false,
+            load_failed: false,
+            trimmed_on_save: 0,
+            last_error: self.last_error.read().clone(),
+        }
+    }
+
+    pub fn get_data_security_status(&self) -> DataSecurityStatus {
+        DataSecurityStatus {
+            available: cfg!(windows),
+            active: self.dpapi_active,
+            migrating: false,
+        }
+    }
+}

@@ -1,0 +1,400 @@
+pub mod core;
+pub mod models;
+pub mod storage;
+pub mod win32;
+
+use crate::core::commands;
+use crate::core::state::AppState;
+use crate::models::{HotkeyStatus, Settings};
+use crate::win32::clipboard_monitor::start_clipboard_listener;
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, WebviewWindow, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+fn normalize_shortcut(raw: &str) -> String {
+    raw.replace("CommandOrControl", "Control")
+        .replace("CmdOrCtrl", "Control")
+        .trim()
+        .to_string()
+}
+
+pub fn apply_window_vibrancy(window: &WebviewWindow, enabled: bool, theme: &str) {
+    #[cfg(windows)]
+    {
+        let _ = window_vibrancy::clear_mica(window);
+        let _ = window_vibrancy::clear_acrylic(window);
+        if !enabled {
+            return;
+        }
+        let is_light = theme == "light";
+        // Prefer Win11 Mica; gracefully fallback to subtle Acrylic on Win10
+        if window_vibrancy::apply_mica(window, Some(!is_light)).is_err() {
+            let tint = if is_light {
+                Some((248, 250, 252, 215))
+            } else {
+                Some((18, 20, 26, 200))
+            };
+            let _ = window_vibrancy::apply_acrylic(window, tint);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, enabled, theme);
+    }
+}
+
+pub fn apply_window_mode(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
+    let normalized = if mode == "quick" { "quick" } else { "library" };
+    *state.view_mode.write() = normalized.to_string();
+
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_maximized().unwrap_or(false) {
+            let _ = win.unmaximize();
+        }
+        let settings = state.get_settings();
+        let (target_w, target_h, min_w, min_h, on_top) = if normalized == "quick" {
+            (
+                (settings.window_width.max(480)) as f64,
+                (settings.window_height.max(640)) as f64,
+                420.0,
+                480.0,
+                true,
+            )
+        } else {
+            (1100.0, 720.0, 860.0, 580.0, false)
+        };
+        let _ = win.set_min_size(Some(LogicalSize::new(min_w, min_h)));
+        let _ = win.set_size(LogicalSize::new(target_w, target_h));
+        let _ = win.set_always_on_top(on_top);
+        let _ = win.center();
+        let _ = app.emit("window-mode", normalized);
+    }
+}
+
+pub fn show_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
+    if let Some(win) = app.get_webview_window("main") {
+        let already_visible = win.is_visible().unwrap_or(false);
+        if !already_visible {
+            state.foreground.capture_quick_paste_target();
+        }
+        apply_window_mode(app, state, mode);
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+pub fn toggle_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_visible().unwrap_or(false) {
+            state.foreground.clear_quick_paste_target();
+            let _ = win.hide();
+        } else {
+            show_main_window(app, state, mode);
+        }
+    }
+}
+
+pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatus {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+
+    let mut conflicts = Vec::new();
+
+    let main_hk = normalize_shortcut(&settings.hotkey);
+    let search_hk = normalize_shortcut(&settings.search_hotkey);
+    let clear_hk = normalize_shortcut(&settings.clear_hotkey);
+
+    let main_ok = {
+        let app_handle = app.clone();
+        gs.on_shortcut(main_hk.as_str(), move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                    toggle_main_window(&app_handle, &st, "quick");
+                }
+            }
+        })
+        .is_ok()
+    };
+    if !main_ok {
+        conflicts.push(format!("{} (可能被其他程序占用)", settings.hotkey));
+    }
+
+    let search_ok = {
+        let app_handle = app.clone();
+        gs.on_shortcut(search_hk.as_str(), move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                    show_main_window(&app_handle, &st, "quick");
+                    let _ = app_handle.emit("focus-search", ());
+                }
+            }
+        })
+        .is_ok()
+    };
+    if !search_ok {
+        conflicts.push(settings.search_hotkey.clone());
+    }
+
+    let clear_ok = {
+        let app_handle = app.clone();
+        gs.on_shortcut(clear_hk.as_str(), move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                    let history = st.clear_history(false);
+                    let _ = app_handle.emit("history-updated", &history);
+                }
+            }
+        })
+        .is_ok()
+    };
+    if !clear_ok {
+        conflicts.push(settings.clear_hotkey.clone());
+    }
+
+    HotkeyStatus {
+        hotkey: settings.hotkey.clone(),
+        hotkey_active: main_ok,
+        search_hotkey: settings.search_hotkey.clone(),
+        search_hotkey_active: search_ok,
+        clear_hotkey: settings.clear_hotkey.clone(),
+        clear_hotkey_active: clear_ok,
+        is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
+        conflict_message: if conflicts.is_empty() {
+            None
+        } else {
+            Some(conflicts.join("、"))
+        },
+    }
+}
+
+fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let quick_item = MenuItem::with_id(app, "tray-quick", "快速粘贴面板", true, None::<&str>)?;
+    let library_item = MenuItem::with_id(app, "tray-library", "打开资料库", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let pause5_item = MenuItem::with_id(app, "tray-pause-5", "暂停监控 5 分钟", true, None::<&str>)?;
+    let resume_item = MenuItem::with_id(app, "tray-resume", "恢复剪贴板监控", true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let settings_item = MenuItem::with_id(app, "tray-settings", "设置与数据导入", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "tray-quit", "退出 ClipMaster", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &quick_item,
+            &library_item,
+            &sep1,
+            &pause5_item,
+            &resume_item,
+            &sep2,
+            &settings_item,
+            &quit_item,
+        ],
+    )?;
+
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .expect("default window icon must be bundled");
+
+    let _tray = TrayIconBuilder::with_id("clipmaster-rust-tray")
+        .icon(icon)
+        .tooltip("ClipMaster · 本地隐私剪贴板")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            let Some(state) = app.try_state::<Arc<AppState>>() else {
+                return;
+            };
+            match event.id.as_ref() {
+                "tray-quick" => show_main_window(app, &state, "quick"),
+                "tray-library" => show_main_window(app, &state, "library"),
+                "tray-pause-5" => {
+                    let ps = state.pause_monitoring("timed", Some(5));
+                    let _ = app.emit("privacy-updated", &ps);
+                }
+                "tray-resume" => {
+                    let ps = state.resume_monitoring();
+                    let _ = app.emit("privacy-updated", &ps);
+                }
+                "tray-settings" => {
+                    show_main_window(app, &state, "library");
+                    let _ = app.emit("show-settings", ());
+                }
+                "tray-quit" => {
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(state) = app.try_state::<Arc<AppState>>() {
+                    toggle_main_window(app, &state, "quick");
+                }
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(state) = app.try_state::<Arc<AppState>>() {
+                show_main_window(app, &state, "library");
+            }
+        }))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--silent"]),
+        ))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+
+            let fg_handle = handle.clone();
+            let on_fg_change = Arc::new(move |target: &crate::win32::foreground::ForegroundTarget| {
+                if let Some(state) = fg_handle.try_state::<Arc<AppState>>() {
+                    if state.check_pause_auto_resume(Some(target)) {
+                        let _ = fg_handle.emit("privacy-updated", state.get_privacy_state());
+                    }
+                }
+            });
+
+            let state = Arc::new(
+                AppState::initialize(Some(on_fg_change))
+                    .expect("Failed to initialize ClipMaster Rust state"),
+            );
+            app.manage(state.clone());
+
+            // Setup Tray
+            setup_tray(app)?;
+
+            // Register Hotkeys
+            let settings = state.get_settings();
+            let hk_status = register_app_hotkeys(&handle, &settings);
+            *state.hotkey_status.write() = hk_status;
+
+            // Configure main window vibrancy & close/blur behavior
+            if let Some(win) = app.get_webview_window("main") {
+                apply_window_vibrancy(&win, settings.vibrancy_enabled, &settings.theme);
+
+                let win_handle = handle.clone();
+                let win_state = state.clone();
+                win.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        if win_state.get_settings().minimize_to_tray {
+                            api.prevent_close();
+                            if let Some(w) = win_handle.get_webview_window("main") {
+                                let _ = w.hide();
+                            }
+                        }
+                    }
+                    WindowEvent::Focused(false) => {
+                        // Auto-hide on blur ONLY in Quick Paste mode (keeps Library comfortable to work in!)
+                        let in_quick = *win_state.view_mode.read() == "quick";
+                        if in_quick && win_state.get_settings().minimize_to_tray {
+                            win_state.foreground.clear_quick_paste_target();
+                            if let Some(w) = win_handle.get_webview_window("main") {
+                                let _ = w.hide();
+                            }
+                        }
+                    }
+                    _ => {}
+                });
+
+                // Show window on initial launch unless started with --silent
+                let silent = std::env::args().any(|a| a == "--silent");
+                if !silent {
+                    apply_window_mode(&handle, &state, "library");
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+
+            // Start zero-polling Win32 clipboard event listener
+            let clip_handle = handle.clone();
+            let clip_state = state.clone();
+            start_clipboard_listener(Arc::new(move || {
+                let (hist_changed, priv_changed) = clip_state.handle_clipboard_update();
+                if hist_changed {
+                    let _ = clip_handle.emit("history-updated", clip_state.get_history());
+                }
+                if priv_changed {
+                    let _ = clip_handle.emit("privacy-updated", clip_state.get_privacy_state());
+                }
+            }));
+
+            // Lightweight background housekeeping timer (every 3s: timed pause auto-resume, daily counter rollover, deferred image deletes)
+            let bg_handle = handle.clone();
+            let bg_state = state.clone();
+            std::thread::Builder::new()
+                .name("clipmaster-housekeeping".to_string())
+                .spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    bg_state.flush_expired_image_deletes();
+                    let rolled = bg_state.refresh_daily_counter();
+                    let resumed = bg_state.check_pause_auto_resume(None);
+                    if rolled || resumed {
+                        let _ = bg_handle.emit("privacy-updated", bg_state.get_privacy_state());
+                    }
+                })
+                .ok();
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_history,
+            commands::get_settings,
+            commands::get_privacy_state,
+            commands::get_app_version,
+            commands::get_data_security_status,
+            commands::get_storage_health,
+            commands::get_hotkey_status,
+            commands::update_settings,
+            commands::apply_hotkey_preset,
+            commands::copy_to_clipboard,
+            commands::create_item,
+            commands::update_item,
+            commands::update_item_tags,
+            commands::toggle_pin,
+            commands::toggle_favorite,
+            commands::batch_update_items,
+            commands::delete_item,
+            commands::delete_items,
+            commands::restore_items,
+            commands::clear_history,
+            commands::clear_all_history,
+            commands::export_backup_json,
+            commands::import_history,
+            commands::pause_monitoring,
+            commands::resume_monitoring,
+            commands::get_image_data_url,
+            commands::get_image_info,
+            commands::save_image_as,
+            commands::cleanup_image_cache,
+            commands::inspect_legacy_electron_data,
+            commands::import_legacy_electron_data,
+            commands::open_external_url,
+            commands::show_file_in_folder,
+            commands::set_window_mode,
+            commands::minimize_window,
+            commands::close_window,
+            commands::toggle_maximize,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running ClipMaster Rust");
+}
