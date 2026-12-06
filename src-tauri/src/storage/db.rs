@@ -86,6 +86,23 @@ impl Database {
         )
         .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
 
+        // Non-destructive schema migration: add ocr_text_enc column if upgrading from older DB
+        let has_ocr_col = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(items)")
+                .map_err(|e| format!("Failed to inspect items schema: {e}"))?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("Failed to read table_info: {e}"))?
+                .filter_map(Result::ok)
+                .collect();
+            cols.iter().any(|c| c == "ocr_text_enc")
+        };
+        if !has_ocr_col {
+            conn.execute("ALTER TABLE items ADD COLUMN ocr_text_enc BLOB", [])
+                .map_err(|e| format!("Failed to migrate items table with ocr_text_enc: {e}"))?;
+        }
+
         Ok(Self {
             conn,
             db_path: db_path.to_path_buf(),
@@ -107,7 +124,7 @@ impl Database {
             .prepare(
                 "SELECT id, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
                         timestamp, first_timestamp, copy_count, pinned, favorited,
-                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application
+                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc
                  FROM items
                  ORDER BY timestamp DESC",
             )
@@ -132,6 +149,7 @@ impl Database {
                 let workspace: Option<String> = row.get(14)?;
                 let workspace_manual: i64 = row.get(15)?;
                 let source_application: Option<String> = row.get(16)?;
+                let ocr_text_enc: Option<Vec<u8>> = row.get(17)?;
                 Ok((
                     id,
                     item_type,
@@ -150,6 +168,7 @@ impl Database {
                     workspace,
                     workspace_manual,
                     source_application,
+                    ocr_text_enc,
                 ))
             })
             .map_err(|e| format!("Failed to query items: {e}"))?;
@@ -174,6 +193,7 @@ impl Database {
                 workspace,
                 workspace_manual,
                 source_application,
+                ocr_text_enc,
             ) = match row_res {
                 Ok(r) => r,
                 Err(_) => continue,
@@ -184,6 +204,9 @@ impl Database {
             };
             let html = html_enc.and_then(|b| self.cipher.decrypt_string(&b).ok());
             let rtf = rtf_enc.and_then(|b| self.cipher.decrypt_string(&b).ok());
+            let ocr_text = ocr_text_enc
+                .and_then(|b| self.cipher.decrypt_string(&b).ok())
+                .filter(|s| !s.trim().is_empty());
             let files: Option<Vec<String>> = files_enc
                 .and_then(|b| self.cipher.decrypt_string(&b).ok())
                 .and_then(|s| serde_json::from_str(&s).ok());
@@ -213,6 +236,7 @@ impl Database {
                 image_path,
                 files,
                 tags,
+                ocr_text,
             });
         }
 
@@ -237,6 +261,10 @@ impl Database {
             }
             _ => None,
         };
+        let ocr_text_enc = match &item.ocr_text {
+            Some(o) if !o.trim().is_empty() => Some(self.cipher.encrypt_string(o)?),
+            _ => None,
+        };
         let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
         let copy_ts_json =
             serde_json::to_string(&item.copy_timestamps).unwrap_or_else(|_| "[]".to_string());
@@ -246,8 +274,8 @@ impl Database {
                 "INSERT INTO items (
                     id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
                     timestamp, first_timestamp, copy_count, pinned, favorited,
-                    tags_json, copy_timestamps_json, workspace, workspace_manual, source_application
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                    tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                 ON CONFLICT(id) DO UPDATE SET
                     dedupe_hash = excluded.dedupe_hash,
                     item_type = excluded.item_type,
@@ -265,7 +293,8 @@ impl Database {
                     copy_timestamps_json = excluded.copy_timestamps_json,
                     workspace = excluded.workspace,
                     workspace_manual = excluded.workspace_manual,
-                    source_application = excluded.source_application",
+                    source_application = excluded.source_application,
+                    ocr_text_enc = excluded.ocr_text_enc",
                 params![
                     item.id,
                     dedupe_hash,
@@ -285,9 +314,25 @@ impl Database {
                     item.workspace,
                     if item.workspace_manual { 1i64 } else { 0i64 },
                     item.source_application,
+                    ocr_text_enc,
                 ],
             )
             .map_err(|e| format!("Failed to upsert item: {e}"))?;
+        Ok(())
+    }
+
+    pub fn update_item_ocr(&self, id: &str, ocr_text: &str) -> Result<(), String> {
+        let ocr_text_enc = if ocr_text.trim().is_empty() {
+            None
+        } else {
+            Some(self.cipher.encrypt_string(ocr_text)?)
+        };
+        self.conn
+            .execute(
+                "UPDATE items SET ocr_text_enc = ?1 WHERE id = ?2",
+                params![ocr_text_enc, id],
+            )
+            .map_err(|e| format!("Failed to update item OCR text: {e}"))?;
         Ok(())
     }
 
@@ -305,8 +350,8 @@ impl Database {
                     "INSERT INTO items (
                         id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
                         timestamp, first_timestamp, copy_count, pinned, favorited,
-                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 )
                 .map_err(|e| format!("Failed to prepare batch insert: {e}"))?;
 
@@ -326,6 +371,10 @@ impl Database {
                         let json = serde_json::to_string(f).unwrap_or_default();
                         Some(self.cipher.encrypt_string(&json)?)
                     }
+                    _ => None,
+                };
+                let ocr_text_enc = match &item.ocr_text {
+                    Some(o) if !o.trim().is_empty() => Some(self.cipher.encrypt_string(o)?),
                     _ => None,
                 };
                 let tags_json =
@@ -352,6 +401,7 @@ impl Database {
                     item.workspace,
                     if item.workspace_manual { 1i64 } else { 0i64 },
                     item.source_application,
+                    ocr_text_enc,
                 ])
                 .map_err(|e| format!("Failed to insert item in transaction: {e}"))?;
             }
@@ -472,6 +522,7 @@ mod tests {
             image_path: None,
             files: None,
             tags: vec!["dev".to_string()],
+            ocr_text: Some("OCR secret invoice 9988".to_string()),
         };
         db.upsert_item(&item).unwrap();
 
@@ -479,7 +530,18 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].content, "secret clipboard text 123");
         assert_eq!(loaded[0].tags, vec!["dev"]);
+        assert_eq!(
+            loaded[0].ocr_text.as_deref(),
+            Some("OCR secret invoice 9988")
+        );
         assert!(loaded[0].pinned);
+
+        db.update_item_ocr("id-1", "updated OCR text 777").unwrap();
+        let reloaded = db.load_all_items().unwrap();
+        assert_eq!(
+            reloaded[0].ocr_text.as_deref(),
+            Some("updated OCR text 777")
+        );
 
         // Verify plaintext does not appear raw inside SQLite database file
         drop(db);
@@ -487,6 +549,9 @@ mod tests {
         assert!(!raw_db
             .windows(b"secret clipboard text 123".len())
             .any(|w| w == b"secret clipboard text 123"));
+        assert!(!raw_db
+            .windows(b"updated OCR text 777".len())
+            .any(|w| w == b"updated OCR text 777"));
 
         let mut db2 = Database::open(&db_path, cipher).unwrap();
         let settings = Settings {

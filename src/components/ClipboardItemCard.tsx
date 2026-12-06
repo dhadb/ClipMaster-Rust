@@ -19,14 +19,22 @@ import {
   Phone,
   Pin,
   PinOff,
+  ScanText,
+  ShieldCheck,
   Trash2,
   Type,
+  Wand2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { enUS, zhCN } from 'date-fns/locale'
 import { useClipboardStore } from '../store/clipboardStore'
-import { getHighlightIndexes, isVerificationCodeText, parseColorFormats } from '../utils/search'
+import {
+  getHighlightIndexes,
+  hasTemplateVariables,
+  isVerificationCodeText,
+  parseColorFormats,
+} from '../utils/search'
 import { useI18n } from '../i18n'
 import ImagePreview from './ImagePreview'
 import type { ClipboardItem, ClipboardType } from '../types/clipboard'
@@ -97,6 +105,8 @@ interface Props {
 
 const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSelect, variant }) => {
   const copyItem = useClipboardStore((s) => s.copyItem)
+  const copyRawText = useClipboardStore((s) => s.copyRawText)
+  const runOcrForItem = useClipboardStore((s) => s.runOcrForItem)
   const togglePin = useClipboardStore((s) => s.togglePin)
   const toggleFavorite = useClipboardStore((s) => s.toggleFavorite)
   const deleteItems = useClipboardStore((s) => s.deleteItems)
@@ -109,6 +119,8 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
   const toggleSelection = useClipboardStore((s) => s.toggleSelection)
   const setSelectionMode = useClipboardStore((s) => s.setSelectionMode)
   const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
+  const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
+  const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
   const listDensity = useClipboardStore((s) => s.settings.listDensity)
   const copyOnSelect = useClipboardStore((s) => s.settings.copyOnSelect)
   const notify = useClipboardStore((s) => s.notify)
@@ -119,6 +131,8 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
   const isChecked = selectedIds.includes(item.id)
   const inStack = stackIds.includes(item.id)
   const isOtp = isVerificationCodeText(item.content)
+  const isTemplate = item.type !== 'image' && hasTemplateVariables(item.content)
+  const hasOcr = item.type === 'image' && Boolean(item.ocrText?.trim())
   const colorInfo = item.type === 'color' ? parseColorFormats(item.content) : null
   const domain = item.type === 'link' ? extractDomain(item.content) : null
   const timeAgo = formatDistanceToNow(item.timestamp, {
@@ -128,10 +142,33 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
 
   const previewText =
     item.type === 'image'
-      ? t('item.imagePreview')
+      ? hasOcr
+        ? item.ocrText!.replace(/\s+/g, ' ').slice(0, 140)
+        : t('item.imagePreview')
       : item.type === 'file-list' && item.files?.length
         ? item.files.map((f) => f.split(/[\\/]/).pop() || f).join(' · ')
         : item.content.replace(/\s+/g, ' ').slice(0, 140)
+
+  const handleCopyOcrText = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation()
+      if (item.ocrText?.trim()) {
+        void copyRawText(item.ocrText).then((ok) => ok && notify('已一键复制图中文字', 'success'))
+      } else {
+        notify('正在离线识别图中文字...', 'neutral')
+        void runOcrForItem(item.id)
+          .then((text) => {
+            if (text.trim()) {
+              void copyRawText(text).then((ok) => ok && notify('识别完成，已复制图中文字', 'success'))
+            } else {
+              notify('未在图片中检测到可读文字', 'warning')
+            }
+          })
+          .catch((err) => notify(`OCR 识别失败: ${String(err)}`, 'danger'))
+      }
+    },
+    [copyRawText, item.id, item.ocrText, notify, runOcrForItem],
+  )
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -297,6 +334,30 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
               <span className="font-medium shrink-0">{item.files.length} 个文件</span>
             )}
 
+            {hasOcr && (
+              <span
+                className="px-1.5 py-0.5 rounded font-semibold shrink-0"
+                style={{
+                  background: 'color-mix(in srgb, var(--color-success) 16%, transparent)',
+                  color: 'var(--color-success)',
+                }}
+              >
+                OCR
+              </span>
+            )}
+
+            {isTemplate && (
+              <span
+                className="px-1.5 py-0.5 rounded font-semibold shrink-0"
+                style={{
+                  background: 'color-mix(in srgb, var(--color-warning) 18%, transparent)',
+                  color: 'var(--color-warning)',
+                }}
+              >
+                动态模板
+              </span>
+            )}
+
             {(item.html || item.rtf) && (
               <span
                 className="px-1.5 py-0.5 rounded shrink-0"
@@ -368,6 +429,42 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
         >
           {isCopied ? <Check size={13.5} /> : <Copy size={13.5} />}
         </button>
+        {item.type === 'image' ? (
+          <button
+            type="button"
+            onClick={handleCopyOcrText}
+            className="icon-action"
+            title={hasOcr ? '一键复制图中文字 (OCR)' : '离线识别并复制图中文字'}
+            style={{ color: hasOcr ? 'var(--color-success)' : undefined }}
+          >
+            <ScanText size={13.5} />
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                setSmartActionItemId(item.id)
+              }}
+              className="icon-action"
+              title="微型转换管道 (Tab)"
+            >
+              <Wand2 size={13.5} />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                setRedactorModalItemId(item.id)
+              }}
+              className="icon-action"
+              title="脱敏对比 / 脱敏复制 (Ctrl+Shift+R)"
+            >
+              <ShieldCheck size={13.5} />
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={(e) => {

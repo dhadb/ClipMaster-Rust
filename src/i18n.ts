@@ -24,8 +24,8 @@ const zhCN = {
   'nav.allWorkspaces': '全部工作区',
   'nav.legacyBadge': '发现可导入数据',
 
-  'search.placeholder': '搜索内容、拼音、#标签，或输入 type: is: app:',
-  'search.quickPlaceholder': '搜索并按 Enter 秒贴 · Shift+Enter 纯文本粘贴...',
+  'search.placeholder': '搜索内容、拼音、OCR 识字图、#标签，或输入 type: is: has:ocr',
+  'search.quickPlaceholder': '搜索 · Enter 秒贴 · Tab 转换管道 · Shift+Enter 纯文本...',
   'search.addSnippet': '新建片段',
   'search.filters': '筛选与排序',
   'search.clear': '清空搜索',
@@ -181,8 +181,8 @@ const enUS: Record<Key, string> = {
   'nav.allWorkspaces': 'All Workspaces',
   'nav.legacyBadge': 'Local Data Available',
 
-  'search.placeholder': 'Search text, pinyin, #tag, or type: is: app:',
-  'search.quickPlaceholder': 'Search & Enter to paste · Shift+Enter plain text...',
+  'search.placeholder': 'Search text, OCR images, pinyin, #tag, or type: has:ocr',
+  'search.quickPlaceholder': 'Search · Enter paste · Tab smart actions · Shift+Enter plain...',
   'search.addSnippet': 'New Snippet',
   'search.filters': 'Filters & Sort',
   'search.clear': 'Clear',

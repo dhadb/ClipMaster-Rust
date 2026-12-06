@@ -1,10 +1,16 @@
+use crate::core::redactor::redact_text;
 use crate::core::state::AppState;
+use crate::core::template::render_template;
+use crate::core::transforms::{detect_smart_actions, execute_smart_action};
 use crate::models::{
     BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft, CopyOptions, CreateItemResult,
     DataSecurityStatus, DeleteItemsResult, HotkeyStatus, ImageCacheCleanupResult, ImageInfoPayload,
-    ImportHistoryResult, LegacyImportOptions, LegacyImportResult, LegacyInspectResult,
-    PrivacyState, Settings, StorageHealth, UpdateItemPatch,
+    ImportHistoryResult, LegacyImportOptions, LegacyImportResult, LegacyInspectResult, OcrStatus,
+    PasteQueueState, PrivacyState, RedactionResult, RedactorRules, Settings, SmartActionExecResult,
+    SmartActionPreview, StorageHealth, TemplateRenderResult, UpdateItemPatch,
 };
+use crate::win32::foreground::ForegroundTarget;
+use crate::win32::ocr::query_ocr_status;
 use crate::win32::quick_paste::send_targeted_paste;
 use crate::{apply_window_mode, apply_window_vibrancy, register_app_hotkeys};
 use std::sync::Arc;
@@ -58,6 +64,7 @@ pub fn update_settings(
     if old.hotkey != next.hotkey
         || old.search_hotkey != next.search_hotkey
         || old.clear_hotkey != next.clear_hotkey
+        || old.redact_hotkey != next.redact_hotkey
     {
         let status = register_app_hotkeys(&app, &next);
         *state.hotkey_status.write() = status.clone();
@@ -127,17 +134,14 @@ pub fn copy_to_clipboard(
     raw_text: Option<String>,
     options: Option<CopyOptions>,
 ) -> Result<Vec<ClipboardItem>, String> {
-    let opts = options.unwrap_or(CopyOptions {
-        paste_after_copy: false,
-        plain_text_only: false,
-    });
+    let opts = options.unwrap_or_default();
     let settings = state.get_settings();
-    let history = state.copy_item_to_clipboard(
-        item_id.as_deref(),
-        raw_text.as_deref(),
-        opts.plain_text_only,
-    )?;
+    let (history, context_notice) =
+        state.copy_item_to_clipboard(item_id.as_deref(), raw_text.as_deref(), &opts)?;
     let _ = app.emit("history-updated", &history);
+    if let Some(notice) = context_notice {
+        let _ = app.emit("context-paste-applied", &notice);
+    }
 
     let do_quick_paste = opts.paste_after_copy && settings.quick_paste;
     if do_quick_paste {
@@ -469,4 +473,316 @@ pub fn toggle_maximize(app: AppHandle) {
             let _ = win.maximize();
         }
     }
+}
+
+// ============================================================================
+// Feature 1: Offline Windows.Media.Ocr
+// ============================================================================
+
+#[tauri::command]
+pub fn get_ocr_status() -> OcrStatus {
+    query_ocr_status()
+}
+
+#[tauri::command]
+pub fn run_ocr_for_item(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    item_id: String,
+) -> Result<String, String> {
+    let text = state.run_ocr_for_item(&item_id)?;
+    let _ = app.emit("history-updated", state.get_history());
+    Ok(text)
+}
+
+#[tauri::command]
+pub fn backfill_image_ocr(state: State<'_, Arc<AppState>>) -> usize {
+    state.backfill_image_ocr()
+}
+
+// ============================================================================
+// Feature 2: Privacy Redactor
+// ============================================================================
+
+#[tauri::command]
+pub fn preview_redaction(
+    state: State<'_, Arc<AppState>>,
+    text: String,
+    rules: Option<RedactorRules>,
+) -> RedactionResult {
+    let active_rules = rules.unwrap_or_else(|| state.get_settings().redactor_rules);
+    redact_text(&text, &active_rules)
+}
+
+#[tauri::command]
+pub fn copy_redacted(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    item_id: Option<String>,
+    raw_text: Option<String>,
+    rules: Option<RedactorRules>,
+    paste_after: Option<bool>,
+) -> Result<RedactionResult, String> {
+    let source = if let Some(raw) = raw_text {
+        raw
+    } else if let Some(ref id) = item_id {
+        state
+            .history
+            .read()
+            .iter()
+            .find(|i| &i.id == id)
+            .map(|i| {
+                if i.item_type == "image" {
+                    i.ocr_text.clone().unwrap_or_default()
+                } else {
+                    i.content.clone()
+                }
+            })
+            .unwrap_or_default()
+    } else {
+        state.read_live_clipboard_text(None)
+    };
+
+    let active_rules = rules.unwrap_or_else(|| state.get_settings().redactor_rules);
+    let result = redact_text(&source, &active_rules);
+    state.write_raw_text_silent(&result.redacted)?;
+
+    let should_paste = paste_after.unwrap_or(false) && state.get_settings().quick_paste;
+    if should_paste {
+        let target = state.foreground.take_quick_paste_target();
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.hide();
+        }
+        if let Some(target) = target {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(55));
+                send_targeted_paste(&target);
+            });
+        }
+    }
+
+    Ok(result)
+}
+
+// ============================================================================
+// Feature 3: Active Foreground Target
+// ============================================================================
+
+#[tauri::command]
+pub fn get_active_target(state: State<'_, Arc<AppState>>) -> Option<ForegroundTarget> {
+    state.foreground.peek_quick_paste_target()
+}
+
+// ============================================================================
+// Feature 4: Smart Actions & Pipelines
+// ============================================================================
+
+#[tauri::command]
+pub fn get_smart_actions(
+    state: State<'_, Arc<AppState>>,
+    item_id: Option<String>,
+    raw_text: Option<String>,
+) -> Vec<SmartActionPreview> {
+    let settings = state.get_settings();
+    let item = item_id.as_deref().and_then(|id| {
+        state
+            .history
+            .read()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+    });
+    let content = raw_text.unwrap_or_else(|| {
+        item.as_ref()
+            .map(|i| i.content.clone())
+            .unwrap_or_default()
+    });
+    let live_clip = state.read_live_clipboard_text(Some(&content));
+    let active_app = state
+        .foreground
+        .peek_quick_paste_target()
+        .map(|t| t.workspace);
+
+    detect_smart_actions(
+        item.as_ref(),
+        &content,
+        &settings.redactor_rules,
+        &live_clip,
+        active_app.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn run_smart_action(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    item_id: Option<String>,
+    raw_text: Option<String>,
+    action_id: String,
+    paste_after: Option<bool>,
+) -> Result<SmartActionExecResult, String> {
+    let settings = state.get_settings();
+    let item = item_id.as_deref().and_then(|id| {
+        state
+            .history
+            .read()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+    });
+    let content = raw_text.unwrap_or_else(|| {
+        item.as_ref()
+            .map(|i| i.content.clone())
+            .unwrap_or_default()
+    });
+    let live_clip = state.read_live_clipboard_text(Some(&content));
+    let active_app = state
+        .foreground
+        .peek_quick_paste_target()
+        .map(|t| t.workspace);
+
+    let (title, output) = execute_smart_action(
+        item.as_ref(),
+        &content,
+        &action_id,
+        &settings.redactor_rules,
+        &live_clip,
+        active_app.as_deref(),
+    )?;
+
+    state.write_raw_text_silent(&output)?;
+
+    let do_paste = paste_after.unwrap_or(false) && settings.quick_paste;
+    if do_paste {
+        let target = state.foreground.take_quick_paste_target();
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.hide();
+        }
+        if let Some(target) = target {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(55));
+                send_targeted_paste(&target);
+            });
+        }
+    }
+
+    Ok(SmartActionExecResult {
+        action_id,
+        title,
+        output,
+        pasted: do_paste,
+    })
+}
+
+// ============================================================================
+// Feature 5: Dynamic Prompt Templates & Auto-Advance Paste Queue
+// ============================================================================
+
+#[tauri::command]
+pub fn render_template_preview(
+    state: State<'_, Arc<AppState>>,
+    template: String,
+) -> TemplateRenderResult {
+    let settings = state.get_settings();
+    let live = state.read_live_clipboard_text(Some(&template));
+    let active_app = state
+        .foreground
+        .peek_quick_paste_target()
+        .map(|t| t.workspace);
+    render_template(
+        &template,
+        &live,
+        &settings.redactor_rules,
+        active_app.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn get_paste_queue_state(state: State<'_, Arc<AppState>>) -> PasteQueueState {
+    state.paste_queue.snapshot()
+}
+
+#[tauri::command]
+pub fn start_paste_queue(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+    auto_advance: Option<bool>,
+    hide_window: Option<bool>,
+) -> Result<PasteQueueState, String> {
+    let history = state.history.read().clone();
+    // Preserve exact user selection order!
+    let mut items = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(item) = history.iter().find(|i| i.id == id) {
+            items.push(item.clone());
+        }
+    }
+    if items.is_empty() {
+        return Err("请至少选择一条记录开启连填队列".to_string());
+    }
+
+    let auto = auto_advance.unwrap_or(true);
+    let app_cb = app.clone();
+    let state_cb = state.inner().clone();
+    let on_ctrl_v = Arc::new(move || {
+        let (next_state, next_entry, finished) = state_cb.paste_queue.advance();
+        if let Some(entry) = next_entry {
+            let _ = state_cb.write_paste_queue_entry(&entry);
+        }
+        let _ = app_cb.emit("paste-queue-updated", &next_state);
+        if finished {
+            let _ = app_cb.emit("paste-queue-finished", ());
+        }
+    });
+
+    let (queue_state, first_entry) = state.paste_queue.start(items, auto, on_ctrl_v);
+    if let Some(entry) = first_entry {
+        state.write_paste_queue_entry(&entry)?;
+    }
+    let _ = app.emit("paste-queue-updated", &queue_state);
+
+    if hide_window.unwrap_or(false) {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.hide();
+        }
+    }
+
+    Ok(queue_state)
+}
+
+#[tauri::command]
+pub fn advance_paste_queue(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<PasteQueueState, String> {
+    let (next_state, next_entry, finished) = state.paste_queue.advance();
+    if let Some(entry) = next_entry {
+        state.write_paste_queue_entry(&entry)?;
+    }
+    let _ = app.emit("paste-queue-updated", &next_state);
+    if finished {
+        let _ = app.emit("paste-queue-finished", ());
+    }
+    Ok(next_state)
+}
+
+#[tauri::command]
+pub fn step_back_paste_queue(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<PasteQueueState, String> {
+    let (next_state, entry) = state.paste_queue.step_back();
+    if let Some(entry) = entry {
+        state.write_paste_queue_entry(&entry)?;
+    }
+    let _ = app.emit("paste-queue-updated", &next_state);
+    Ok(next_state)
+}
+
+#[tauri::command]
+pub fn stop_paste_queue(app: AppHandle, state: State<'_, Arc<AppState>>) -> PasteQueueState {
+    let next_state = state.paste_queue.stop();
+    let _ = app.emit("paste-queue-updated", &next_state);
+    next_state
 }

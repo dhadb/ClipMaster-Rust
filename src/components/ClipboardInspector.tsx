@@ -11,18 +11,22 @@ import {
   Layers,
   Pin,
   PinOff,
+  RefreshCw,
   Save,
+  ScanText,
+  ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react'
 import { useClipboardStore } from '../store/clipboardStore'
 import { clipmasterAPI, isTauriRuntime } from '../api/bridge'
-import { cleanTrackingUrl, formatBytes, parseColorFormats } from '../utils/search'
+import { cleanTrackingUrl, formatBytes, hasTemplateVariables, parseColorFormats } from '../utils/search'
 import { useI18n } from '../i18n'
 import ImagePreview from './ImagePreview'
-import type { ImageInfoPayload } from '../types/clipboard'
+import type { ImageInfoPayload, SmartActionPreview, TemplateRenderResult } from '../types/clipboard'
 
 function renderSimpleMarkdown(md: string): React.ReactNode {
   return md.split('\n').map((line, i) => {
@@ -45,6 +49,9 @@ const ClipboardInspector: React.FC = memo(() => {
   const copiedId = useClipboardStore((s) => s.copiedId)
   const copyItem = useClipboardStore((s) => s.copyItem)
   const copyRawText = useClipboardStore((s) => s.copyRawText)
+  const runOcrForItem = useClipboardStore((s) => s.runOcrForItem)
+  const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
+  const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
   const togglePin = useClipboardStore((s) => s.togglePin)
   const toggleFavorite = useClipboardStore((s) => s.toggleFavorite)
   const updateItem = useClipboardStore((s) => s.updateItem)
@@ -62,14 +69,45 @@ const ClipboardInspector: React.FC = memo(() => {
   const [wsInput, setWsInput] = useState('')
   const [mdMode, setMdMode] = useState<'raw' | 'preview'>('preview')
   const [imgInfo, setImgInfo] = useState<ImageInfoPayload | null>(null)
+  const [ocrBusy, setOcrBusy] = useState(false)
+  const [smartInsight, setSmartInsight] = useState<SmartActionPreview | null>(null)
+  const [tplPreview, setTplPreview] = useState<TemplateRenderResult | null>(null)
 
   useEffect(() => {
     setEditing(false)
     setDraftContent(item?.content ?? '')
     setWsInput(item?.workspace ?? '')
     setImgInfo(null)
-    if (item?.type === 'image' && item.imagePath && isTauriRuntime()) {
-      void clipmasterAPI.getImageInfo(item.imagePath).then((info) => setImgInfo(info)).catch(() => {})
+    setSmartInsight(null)
+    setTplPreview(null)
+    if (!item || !isTauriRuntime()) return
+
+    let cancelled = false
+    if (item.type === 'image' && item.imagePath) {
+      void clipmasterAPI
+        .getImageInfo(item.imagePath)
+        .then((info) => !cancelled && setImgInfo(info))
+        .catch(() => {})
+    } else {
+      if (hasTemplateVariables(item.content)) {
+        void clipmasterAPI
+          .renderTemplatePreview(item.content)
+          .then((res) => !cancelled && setTplPreview(res))
+          .catch(() => {})
+      }
+      void clipmasterAPI
+        .getSmartActions(item.id)
+        .then((list) => {
+          if (cancelled) return
+          const autoInsight = list.find((a) =>
+            ['ts_to_local', 'jwt_decode_payload', 'base64_decode', 'url_clean', 'redact_copy'].includes(a.id),
+          )
+          setSmartInsight(autoInsight ?? null)
+        })
+        .catch(() => {})
+    }
+    return () => {
+      cancelled = true
     }
   }, [item?.id])
 
@@ -218,7 +256,7 @@ const ClipboardInspector: React.FC = memo(() => {
       {/* Scrollable Inspector Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {/* Primary Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
             onClick={() => {
@@ -227,8 +265,21 @@ const ClipboardInspector: React.FC = memo(() => {
             className="btn-primary flex-1"
           >
             {isCopied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{isCopied ? t('item.copied') : t('item.copy')}</span>
+            <span>{isCopied ? t('item.copied') : tplPreview?.isTemplate ? '渲染并复制' : t('item.copy')}</span>
           </button>
+
+          {tplPreview?.isTemplate && (
+            <button
+              type="button"
+              onClick={() => {
+                void copyItem(item.id, { rawTemplate: true }).then((ok) => ok && notify('已复制原模板', 'success'))
+              }}
+              className="btn-secondary"
+              title="按原样复制模板源码，不替换变量"
+            >
+              <span>原模板</span>
+            </button>
+          )}
 
           {(item.html || item.rtf) && (
             <button
@@ -242,7 +293,89 @@ const ClipboardInspector: React.FC = memo(() => {
               <span>纯文本</span>
             </button>
           )}
+
+          {item.type !== 'image' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSmartActionItemId(item.id)}
+                className="btn-secondary px-2.5"
+                title="打开微型转换管道 (Tab)"
+              >
+                <Wand2 size={13.5} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setRedactorModalItemId(item.id)}
+                className="btn-secondary px-2.5"
+                title="脱敏对比 / 一键脱敏复制 (Ctrl+Shift+R)"
+              >
+                <ShieldCheck size={13.5} />
+              </button>
+            </>
+          )}
         </div>
+
+        {/* Auto-Insight Card (Timestamp / JWT / Base64 / Sensitive Redactor) */}
+        {smartInsight && item.type !== 'image' && (
+          <div
+            className="p-3 rounded-xl space-y-2"
+            style={{
+              background: 'color-mix(in srgb, var(--color-primary) 10%, var(--bg-surface))',
+              border: '1px solid color-mix(in srgb, var(--color-primary) 30%, transparent)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--color-primary-light)' }}>
+                <Sparkles size={12} />
+                <span>{smartInsight.title}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (smartInsight.id === 'redact_copy') {
+                    setRedactorModalItemId(item.id)
+                  } else if (isTauriRuntime()) {
+                    void clipmasterAPI
+                      .runSmartAction({ itemId: item.id, actionId: smartInsight.id, pasteAfter: false })
+                      .then((res) => notify(res.title, 'success'))
+                  }
+                }}
+                className="btn-primary py-0.5 px-2 text-[10.5px]"
+              >
+                {smartInsight.id === 'redact_copy' ? '对比脱敏' : '一键复制'}
+              </button>
+            </div>
+            <pre
+              className="text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-all max-h-28 overflow-auto p-2 rounded-lg selectable-text"
+              style={{ background: 'var(--bg-input)', color: 'var(--text-primary)' }}
+            >
+              {smartInsight.preview}
+            </pre>
+          </div>
+        )}
+
+        {/* Live Dynamic Template Preview */}
+        {tplPreview?.isTemplate && (
+          <div
+            className="p-3 rounded-xl space-y-1.5"
+            style={{
+              background: 'color-mix(in srgb, var(--color-warning) 10%, var(--bg-surface))',
+              border: '1px solid color-mix(in srgb, var(--color-warning) 30%, transparent)',
+            }}
+          >
+            <div className="text-[11px] font-semibold flex items-center justify-between" style={{ color: 'var(--color-warning)' }}>
+              <span>动态模板实时预览</span>
+              <span className="font-mono text-[10px] opacity-85">{tplPreview.variables.join(' ')}</span>
+            </div>
+            <pre
+              className="text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-all max-h-28 overflow-auto p-2 rounded-lg selectable-text"
+              style={{ background: 'var(--bg-input)', color: 'var(--text-primary)' }}
+            >
+              {tplPreview.rendered}
+            </pre>
+          </div>
+        )}
 
         {/* Type-Specific Interactive Preview */}
         {editing ? (
@@ -333,6 +466,62 @@ const ClipboardInspector: React.FC = memo(() => {
                   <Download size={13} />
                   <span>{t('item.saveImage')}</span>
                 </button>
+              )}
+            </div>
+
+            {/* Offline Windows OCR Text Panel */}
+            <div
+              className="p-3 rounded-xl space-y-2"
+              style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--color-success)' }}>
+                  <ScanText size={13} />
+                  <span>图中文字 (Windows 离线 OCR)</span>
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={ocrBusy}
+                    onClick={() => {
+                      setOcrBusy(true)
+                      void runOcrForItem(item.id)
+                        .then((txt) => {
+                          notify(txt.trim() ? '离线 OCR 识别完成' : '未检测到可读文字', txt.trim() ? 'success' : 'warning')
+                        })
+                        .catch((err) => notify(`识别失败: ${String(err)}`, 'danger'))
+                        .finally(() => setOcrBusy(false))
+                    }}
+                    className="icon-action w-6 h-6"
+                    title="重新离线识别图中文字"
+                  >
+                    <RefreshCw size={12} className={ocrBusy ? 'animate-spin' : ''} />
+                  </button>
+                  {item.ocrText?.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void copyRawText(item.ocrText!).then((ok) => ok && notify('已一键复制图中文字', 'success'))
+                      }}
+                      className="btn-primary py-1 px-2 text-[10.5px]"
+                    >
+                      <Copy size={11} />
+                      <span>一键复制文字</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              {item.ocrText?.trim() ? (
+                <pre
+                  className="text-[11.5px] leading-relaxed whitespace-pre-wrap break-words max-h-40 overflow-auto p-2.5 rounded-lg selectable-text font-sans"
+                  style={{ background: 'var(--bg-input)', color: 'var(--text-primary)' }}
+                >
+                  {item.ocrText}
+                </pre>
+              ) : (
+                <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                  {ocrBusy ? '正在调用 Windows 原生离线 OCR...' : '暂无提取文字，点击右上角刷新图标可立即识别。'}
+                </div>
               )}
             </div>
           </div>

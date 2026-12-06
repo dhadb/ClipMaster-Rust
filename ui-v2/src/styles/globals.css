@@ -1,0 +1,303 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================================
+   ClipMaster UI v2 — Raycast × Linear Craft Design Tokens (HSL)
+   ============================================================================ */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --sidebar: 228 16% 7%;
+  --background: 228 15% 9%;
+  --surface: 228 14% 11.5%;
+  --elevated: 228 14% 14.5%;
+  --popover: 228 15% 13%;
+
+  --foreground: 220 18% 95%;
+  --muted: 228 12% 15%;
+  --muted-foreground: 222 12% 58%;
+
+  --border: 225 14% 18%;
+  --border-strong: 225 14% 25%;
+
+  --primary: 248 89% 70%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 228 12% 16%;
+  --secondary-foreground: 220 18% 93%;
+  --accent: 228 12% 17%;
+  --accent-foreground: 220 18% 96%;
+  --destructive: 0 74% 60%;
+  --destructive-foreground: 0 0% 100%;
+
+  --success: 142 68% 48%;
+  --warning: 38 92% 56%;
+  --favorite: 348 86% 63%;
+  --ring: 248 89% 70%;
+
+  --type-text: #94a3b8;
+  --type-link: #38bdf8;
+  --type-email: #a78bfa;
+  --type-color: #f472b6;
+  --type-number: #fbbf24;
+  --type-code: #34d399;
+  --type-json: #2dd4bf;
+  --type-markdown: #818cf8;
+  --type-long-text: #60a5fa;
+  --type-file: #fb923c;
+  --type-image: #c084fc;
+}
+
+[data-theme='graphite'] {
+  color-scheme: dark;
+  --sidebar: 225 8% 9.5%;
+  --background: 225 8% 12%;
+  --surface: 225 8% 14.5%;
+  --elevated: 225 8% 18%;
+  --popover: 225 8% 16%;
+  --muted: 225 8% 18%;
+  --muted-foreground: 220 9% 61%;
+  --border: 225 8% 21%;
+  --border-strong: 225 8% 29%;
+  --secondary: 225 8% 19%;
+  --accent: 225 8% 20%;
+  --primary: 246 88% 72%;
+  --ring: 246 88% 72%;
+}
+
+[data-theme='ocean'] {
+  color-scheme: dark;
+  --sidebar: 214 36% 7.5%;
+  --background: 214 34% 10%;
+  --surface: 214 32% 13%;
+  --elevated: 214 30% 16.5%;
+  --popover: 214 32% 14.5%;
+  --muted: 214 28% 16%;
+  --muted-foreground: 212 20% 60%;
+  --border: 214 28% 19.5%;
+  --border-strong: 214 26% 27%;
+  --secondary: 214 28% 17%;
+  --accent: 214 28% 18%;
+  --primary: 199 92% 60%;
+  --primary-foreground: 214 50% 8%;
+  --ring: 199 92% 60%;
+}
+
+[data-theme='forest'] {
+  color-scheme: dark;
+  --sidebar: 152 28% 6.5%;
+  --background: 152 26% 9%;
+  --surface: 152 24% 11.5%;
+  --elevated: 152 22% 15%;
+  --popover: 152 24% 13%;
+  --muted: 152 20% 15%;
+  --muted-foreground: 152 14% 58%;
+  --border: 152 20% 18%;
+  --border-strong: 152 18% 26%;
+  --secondary: 152 20% 16%;
+  --accent: 152 20% 17%;
+  --primary: 152 68% 52%;
+  --primary-foreground: 152 40% 7%;
+  --ring: 152 68% 52%;
+}
+
+[data-theme='rose'] {
+  color-scheme: dark;
+  --sidebar: 332 26% 7.5%;
+  --background: 332 24% 10%;
+  --surface: 332 22% 13%;
+  --elevated: 332 20% 16.5%;
+  --popover: 332 22% 14.5%;
+  --muted: 332 18% 16%;
+  --muted-foreground: 332 14% 62%;
+  --border: 332 18% 20%;
+  --border-strong: 332 18% 28%;
+  --secondary: 332 18% 17%;
+  --accent: 332 18% 18.5%;
+  --primary: 349 89% 68%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 349 89% 68%;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --sidebar: 220 20% 96.5%;
+  --background: 0 0% 100%;
+  --surface: 220 20% 98%;
+  --elevated: 0 0% 100%;
+  --popover: 0 0% 100%;
+
+  --foreground: 224 24% 11%;
+  --muted: 220 16% 94%;
+  --muted-foreground: 220 12% 45%;
+
+  --border: 220 16% 90%;
+  --border-strong: 220 16% 81%;
+
+  --primary: 243 75% 58%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 220 16% 95%;
+  --secondary-foreground: 224 24% 14%;
+  --accent: 220 16% 94%;
+  --accent-foreground: 224 24% 11%;
+  --destructive: 0 74% 52%;
+  --destructive-foreground: 0 0% 100%;
+
+  --success: 142 66% 36%;
+  --warning: 35 90% 44%;
+  --favorite: 346 80% 52%;
+  --ring: 243 75% 58%;
+
+  --type-text: #475569;
+  --type-link: #0284c7;
+  --type-email: #7c3aed;
+  --type-color: #db2777;
+  --type-number: #d97706;
+  --type-code: #059669;
+  --type-json: #0d9488;
+  --type-markdown: #4f46e5;
+  --type-long-text: #2563eb;
+  --type-file: #ea580c;
+  --type-image: #9333ea;
+}
+
+[data-theme='high-contrast'] {
+  color-scheme: dark;
+  --sidebar: 0 0% 0%;
+  --background: 0 0% 3%;
+  --surface: 0 0% 5%;
+  --elevated: 0 0% 9%;
+  --popover: 0 0% 6%;
+  --foreground: 0 0% 100%;
+  --muted: 0 0% 12%;
+  --muted-foreground: 0 0% 78%;
+  --border: 0 0% 34%;
+  --border-strong: 0 0% 65%;
+  --primary: 48 96% 53%;
+  --primary-foreground: 0 0% 0%;
+  --secondary: 0 0% 12%;
+  --secondary-foreground: 0 0% 100%;
+  --accent: 0 0% 16%;
+  --accent-foreground: 0 0% 100%;
+  --destructive: 0 85% 60%;
+  --destructive-foreground: 0 0% 100%;
+  --ring: 48 96% 53%;
+}
+
+/* Base Reset */
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    background: transparent;
+    color: hsl(var(--foreground));
+    font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui,
+      sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    user-select: none;
+  }
+}
+
+/* Native desktop shell frame */
+.app-frame {
+  background-color: hsl(var(--background));
+  border: 1px solid hsl(var(--border-strong) / 0.72);
+  box-shadow:
+    0 24px 64px -16px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-theme='light'] .app-frame {
+  box-shadow:
+    0 20px 52px -12px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+[data-vibrancy='on'] .app-frame {
+  background-color: hsl(var(--background) / 0.84);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+}
+
+[data-vibrancy='on'] .app-sidebar {
+  background-color: hsl(var(--sidebar) / 0.72);
+}
+
+/* Transparent PNG checkerboard canvas */
+.checkerboard-bg {
+  background-color: hsl(var(--muted) / 0.45);
+  background-image:
+    linear-gradient(45deg, hsl(var(--foreground) / 0.05) 25%, transparent 25%),
+    linear-gradient(-45deg, hsl(var(--foreground) / 0.05) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, hsl(var(--foreground) / 0.05) 75%),
+    linear-gradient(-45deg, transparent 75%, hsl(var(--foreground) / 0.05) 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+}
+
+/* Minimal Raycast/Linear keycap */
+.kbd-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--foreground) / 0.05);
+  border: 1px solid hsl(var(--border-strong) / 0.65);
+  box-shadow: inset 0 -1px 0 hsl(var(--foreground) / 0.06);
+}
+
+.selectable-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Sleek custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.25);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.45);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

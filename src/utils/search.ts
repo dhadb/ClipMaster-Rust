@@ -1,5 +1,11 @@
 import { match as matchPinyin } from 'pinyin-pro'
-import type { ClipboardItem } from '../types/clipboard'
+import type { ClipboardItem, ForegroundTarget } from '../types/clipboard'
+
+const TEMPLATE_VAR_RE = /\{\{\s*(clipboard_redacted|clipboard|date(?::[^}]+)?|time|datetime|uuid|weekday|app)\s*\}\}/
+
+export function hasTemplateVariables(text: string): boolean {
+  return text.includes('{{') && TEMPLATE_VAR_RE.test(text)
+}
 
 export const MAX_TAGS = 8
 const MAX_TAG_LENGTH = 24
@@ -24,6 +30,7 @@ export function normalizeTags(input: unknown): string[] {
 interface SearchDocument {
   item: ClipboardItem
   content: string
+  ocrText: string
   tags: string[]
   workspace: string
   sourceApplication: string
@@ -62,25 +69,27 @@ function matchesFuzzy(text: string, token: string): boolean {
 
 function buildDoc(item: ClipboardItem): SearchDocument {
   const content = item.content.toLowerCase()
+  const ocrText = item.ocrText?.toLowerCase() || ''
   const tags = normalizeTags(item.tags).map((t) => t.toLowerCase())
   const workspace = item.workspace?.toLowerCase() || ''
   const sourceApplication = item.sourceApplication?.toLowerCase() || ''
   return {
     item,
     content,
+    ocrText,
     tags,
     workspace,
     sourceApplication,
-    searchable: `${content}\n${tags.join('\n')}\n${workspace}\n${sourceApplication}`,
+    searchable: `${content}\n${ocrText}\n${tags.join('\n')}\n${workspace}\n${sourceApplication}`,
   }
 }
 
 function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
-  const { item, content, tags, workspace, sourceApplication, searchable } = doc
+  const { item, content, ocrText, tags, workspace, sourceApplication, searchable } = doc
   return tokens.every((token) => {
     if (token.startsWith('#') && token.length > 1) {
       const q = token.slice(1)
-      return content.includes(token) || tags.some((t) => t.includes(q))
+      return content.includes(token) || ocrText.includes(token) || tags.some((t) => t.includes(q))
     }
     if (token.startsWith('type:') && token.length > 5) return item.type.toLowerCase() === token.slice(5)
     if (token.startsWith('workspace:') && token.length > 10) return matchesFuzzy(workspace, token.slice(10))
@@ -88,6 +97,8 @@ function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
     if (token === 'is:pinned') return item.pinned
     if (token === 'is:favorite' || token === 'is:favorited') return item.favorited
     if (token === 'has:image') return Boolean(item.imagePath)
+    if (token === 'has:ocr') return Boolean(item.ocrText?.trim())
+    if (token === 'has:template') return hasTemplateVariables(item.content)
     if (token === 'has:files') return Boolean(item.files?.length)
     if (token === 'has:html') return Boolean(item.html)
     if (token === 'has:rtf') return Boolean(item.rtf)
@@ -242,4 +253,101 @@ export function isVerificationCodeText(text: string): boolean {
     if (asc || desc) return false
   }
   return true
+}
+
+export type TargetCategory = 'ide' | 'browser' | 'markdown' | 'chat' | 'office' | 'other'
+
+export function classifyTargetCategory(appKey?: string | null): TargetCategory {
+  const key = (appKey || '').trim().toLowerCase()
+  if (!key) return 'other'
+  if (
+    [
+      'code',
+      'cursor',
+      'windsurf',
+      'devenv',
+      'idea64',
+      'rustrover64',
+      'pycharm64',
+      'webstorm64',
+      'goland64',
+      'clion64',
+      'sublime_text',
+      'zed',
+      'fleet',
+      'windowsterminal',
+      'wt',
+      'powershell',
+      'pwsh',
+      'cmd',
+      'alacritty',
+      'wezterm-gui',
+      'mintty',
+    ].includes(key)
+  ) {
+    return 'ide'
+  }
+  if (['chrome', 'msedge', 'firefox', 'arc', 'brave', 'vivaldi', 'opera'].includes(key)) {
+    return 'browser'
+  }
+  if (['obsidian', 'typora', 'logseq', 'marktext', 'zettlr', 'joplin', 'notion'].includes(key)) {
+    return 'markdown'
+  }
+  if (
+    [
+      'wechat',
+      'weixin',
+      'qq',
+      'feishu',
+      'lark',
+      'dingtalk',
+      'slack',
+      'discord',
+      'telegram',
+      'wxwork',
+      'teams',
+      'notepad',
+      'notepad++',
+    ].includes(key)
+  ) {
+    return 'chat'
+  }
+  if (['winword', 'excel', 'powerpnt', 'wps', 'onenote'].includes(key)) {
+    return 'office'
+  }
+  return 'other'
+}
+
+export function computeContextRelevance(
+  item: ClipboardItem,
+  target: ForegroundTarget | null,
+  nowMs = Date.now(),
+): number {
+  const category = classifyTargetCategory(target?.applicationKey)
+  // Smooth recency base (0..100, half-life ~45 min so brand-new copies still feel natural)
+  const ageMin = Math.max(0, (nowMs - item.timestamp) / 60_000)
+  let score = 100 / (1 + ageMin / 45)
+
+  // Very fresh items (< 2 minutes) stay near the top regardless of type
+  if (ageMin < 2) score += 35
+
+  if (category === 'ide') {
+    if (item.type === 'code' || item.type === 'json') score += 45
+    else if (item.type === 'file-path' || item.type === 'file-list') score += 32
+    else if (hasTemplateVariables(item.content)) score += 26
+    if (classifyTargetCategory(item.sourceApplication) === 'ide') score += 12
+  } else if (category === 'browser') {
+    if (item.type === 'link' || item.type === 'email' || item.type === 'phone') score += 42
+    else if (isVerificationCodeText(item.content)) score += 55
+    else if (hasTemplateVariables(item.content)) score += 36
+    else if (item.favorited) score += 20
+  } else if (category === 'markdown') {
+    if (item.type === 'markdown' || item.type === 'image') score += 44
+    else if (item.type === 'link' || item.type === 'code') score += 24
+  } else if (category === 'chat') {
+    if (item.type === 'image' || item.type === 'link' || item.type === 'text') score += 28
+    if (item.favorited) score += 20
+  }
+
+  return score
 }

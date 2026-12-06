@@ -1,5 +1,10 @@
 pub mod classifier;
 pub mod commands;
+pub mod context_paste;
 pub mod image_pipeline;
+pub mod paste_queue;
 pub mod privacy;
+pub mod redactor;
 pub mod state;
+pub mod template;
+pub mod transforms;

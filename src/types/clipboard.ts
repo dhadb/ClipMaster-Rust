@@ -17,7 +17,7 @@ export const clipboardTypes = [
 export type ClipboardType = (typeof clipboardTypes)[number]
 export type ViewMode = 'quick' | 'library'
 export type ActiveTab = 'history' | 'favorites' | 'collections' | 'stats' | 'settings'
-export type SortMode = 'newest' | 'oldest' | 'most-used'
+export type SortMode = 'smart' | 'newest' | 'oldest' | 'most-used'
 export type TimeFilter = 'all' | 'today' | 'week'
 export type ThemeSetting = 'dark' | 'light' | 'graphite' | 'forest' | 'rose' | 'ocean' | 'high-contrast' | 'auto'
 export type ResolvedTheme = Exclude<ThemeSetting, 'auto'>
@@ -42,6 +42,7 @@ export interface ClipboardItem {
   imagePath?: string
   files?: string[]
   tags?: string[]
+  ocrText?: string
 }
 
 export interface SavedFilter {
@@ -59,11 +60,38 @@ export interface SensitiveContentRules {
   identityNumbers: boolean
 }
 
+export interface RedactorRules {
+  privateKeys: boolean
+  jwt: boolean
+  apiKeys: boolean
+  kvSecrets: boolean
+  emails: boolean
+  phones: boolean
+  paymentCards: boolean
+  idNumbers: boolean
+  ipAddresses: boolean
+  userPaths: boolean
+}
+
+export type IdePathMode = 'off' | 'forward-slash' | 'quoted' | 'forward-slash-quoted'
+
+export interface ContextPasteSettings {
+  enabled: boolean
+  stripRichInChat: boolean
+  cleanPdfInIde: boolean
+  idePathMode: IdePathMode
+  markdownImageEnabled: boolean
+  markdownAssetsDir: string
+  markdownLinkPrefix: string
+  smartRanking: boolean
+}
+
 export interface Settings {
   maxHistory: number
   hotkey: string
   searchHotkey: string
   clearHotkey: string
+  redactHotkey: string
   autoStart: boolean
   minimizeToTray: boolean
   theme: ThemeSetting
@@ -90,6 +118,10 @@ export interface Settings {
   verificationCodeTtlMinutes: number
   autoCheckUpdates: boolean
   vibrancyEnabled: boolean
+  ocrEnabled: boolean
+  redactorRules: RedactorRules
+  contextPaste: ContextPasteSettings
+  autoCleanUrls: boolean
 }
 
 export interface PrivacyState {
@@ -148,6 +180,8 @@ export interface HotkeyStatus {
   searchHotkeyActive: boolean
   clearHotkey: string
   clearHotkeyActive: boolean
+  redactHotkey: string
+  redactHotkeyActive: boolean
   isCoexistenceMode: boolean
   conflictMessage: string | null
 }
@@ -201,4 +235,81 @@ export interface BatchUpdateItemPatch {
 export interface CopyOptions {
   pasteAfterCopy?: boolean
   plainTextOnly?: boolean
+  applyContextTransform?: boolean
+  rawTemplate?: boolean
+}
+
+export interface ForegroundTarget {
+  hwnd: string
+  processId: number
+  processName: string
+  applicationKey: string
+  workspace: string
+  capturedAt: number
+}
+
+export interface OcrStatus {
+  available: boolean
+  activeLanguage: string | null
+  availableLanguages: string[]
+}
+
+export interface RedactionSpan {
+  kind: string
+  label: string
+  originalStart: number
+  originalEnd: number
+  redactedStart: number
+  redactedEnd: number
+  originalText: string
+  replacement: string
+}
+
+export interface RedactionResult {
+  original: string
+  redacted: string
+  spans: RedactionSpan[]
+  totalRedactions: number
+  countsByKind: Record<string, number>
+}
+
+export interface SmartActionPreview {
+  id: string
+  category: string
+  title: string
+  subtitle: string
+  preview: string
+  badge: string | null
+}
+
+export interface SmartActionExecResult {
+  actionId: string
+  title: string
+  output: string
+  pasted: boolean
+}
+
+export interface PasteQueueEntrySummary {
+  id: string
+  preview: string
+  type: string
+}
+
+export interface PasteQueueState {
+  active: boolean
+  autoAdvance: boolean
+  currentIndex: number
+  total: number
+  entries: PasteQueueEntrySummary[]
+}
+
+export interface TemplateRenderResult {
+  isTemplate: boolean
+  rendered: string
+  variables: string[]
+}
+
+export interface ContextPasteNotice {
+  targetApp: string
+  ruleLabel: string
 }

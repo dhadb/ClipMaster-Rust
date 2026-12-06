@@ -273,6 +273,14 @@ impl ForegroundTracker {
         guard.quick_paste_target = guard.last_external.clone();
     }
 
+    pub fn peek_quick_paste_target(&self) -> Option<ForegroundTarget> {
+        let guard = self.state.read();
+        guard
+            .quick_paste_target
+            .clone()
+            .or_else(|| guard.last_external.clone())
+    }
+
     pub fn take_quick_paste_target(&self) -> Option<ForegroundTarget> {
         let mut guard = self.state.write();
         guard

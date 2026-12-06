@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { CheckSquare, Heart, Pin, Tag, Trash2, X } from 'lucide-react'
+import { CheckSquare, Heart, ListOrdered, Pin, Tag, Trash2, X } from 'lucide-react'
 import { useClipboardStore } from '../store/clipboardStore'
 import { useI18n } from '../i18n'
 
@@ -10,6 +10,7 @@ const BulkActionBar: React.FC = () => {
   const clearSelection = useClipboardStore((s) => s.clearSelection)
   const batchUpdateItems = useClipboardStore((s) => s.batchUpdateItems)
   const deleteItems = useClipboardStore((s) => s.deleteItems)
+  const startPasteQueue = useClipboardStore((s) => s.startPasteQueue)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
 
@@ -67,6 +68,24 @@ const BulkActionBar: React.FC = () => {
             </button>
           </div>
         )}
+
+        <button
+          type="button"
+          disabled={selectedIds.length === 0}
+          onClick={() => {
+            const count = selectedIds.length
+            void startPasteQueue(selectedIds, true, false)
+              .then(() =>
+                notify(`已开启连填模式（共 ${count} 条）· 切回目标窗口直接连续 Ctrl+V 即可`, 'success'),
+              )
+              .catch((err) => notify(`开启连填失败: ${String(err)}`, 'danger'))
+          }}
+          className="btn-primary py-1 px-2.5 text-[11px] disabled:opacity-40"
+          title="按勾选顺序依次推送到剪贴板，每次原生 Ctrl+V 后自动顶入下一条"
+        >
+          <ListOrdered size={12.5} />
+          <span>连填模式 ({selectedIds.length})</span>
+        </button>
 
         <button
           type="button"

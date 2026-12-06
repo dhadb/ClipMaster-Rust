@@ -366,6 +366,7 @@ pub fn migrate_legacy_dir(
                 image_path: migrated_image_path,
                 files,
                 tags,
+                ocr_text: None,
             });
         }
     }

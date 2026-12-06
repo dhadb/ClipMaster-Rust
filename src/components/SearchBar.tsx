@@ -14,8 +14,10 @@ import {
   Palette,
   Type,
   Clock3,
+  Sparkles,
 } from 'lucide-react'
 import { useClipboardStore } from '../store/clipboardStore'
+import { classifyTargetCategory } from '../utils/search'
 import { useI18n } from '../i18n'
 import type { SortMode, TimeFilter } from '../types/clipboard'
 
@@ -37,6 +39,8 @@ const SYNTAX_HINTS = [
   { token: 'type:link', desc: '网页链接' },
   { token: 'type:image', desc: '图片记录' },
   { token: 'has:rich', desc: '含富文本' },
+  { token: 'has:ocr', desc: '含 OCR 识字图' },
+  { token: 'has:template', desc: '动态模板' },
   { token: 'has:files', desc: '本地文件' },
 ]
 
@@ -60,6 +64,11 @@ const SearchBar: React.FC = () => {
   const setTimeFilter = useClipboardStore((s) => s.setTimeFilter)
   const workspaceFilter = useClipboardStore((s) => s.workspaceFilter)
   const resetFilters = useClipboardStore((s) => s.resetFilters)
+  const activeTarget = useClipboardStore((s) => s.activeTarget)
+  const contextBypassOnce = useClipboardStore((s) => s.contextBypassOnce)
+  const setContextBypassOnce = useClipboardStore((s) => s.setContextBypassOnce)
+  const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
+  const contextPasteEnabled = useClipboardStore((s) => s.settings.contextPaste.enabled)
   const recentSearches = useClipboardStore((s) => s.settings.recentSearches)
   const savedFilters = useClipboardStore((s) => s.settings.savedFilters)
   const updateSettings = useClipboardStore((s) => s.updateSettings)
@@ -147,6 +156,11 @@ const SearchBar: React.FC = () => {
       })
       return
     }
+    if (e.key === 'Tab' && selectedId) {
+      e.preventDefault()
+      setSmartActionItemId(selectedId)
+      return
+    }
     if (e.key === 'Escape') {
       if (local) {
         e.preventDefault()
@@ -182,9 +196,74 @@ const SearchBar: React.FC = () => {
 
   const hasActiveFilter = Boolean(local || filterType || workspaceFilter || timeFilter !== 'all' || sortMode !== 'newest')
   const showSyntaxSuggestions = focused && (local.endsWith(':') || local.endsWith('#') || local.trim() === '?')
+  const targetCategory = classifyTargetCategory(activeTarget?.applicationKey)
+  const targetHint =
+    targetCategory === 'chat'
+      ? '纯文本去格式'
+      : targetCategory === 'ide'
+        ? '代码/路径优化'
+        : targetCategory === 'markdown'
+          ? '图片自动转 MD'
+          : targetCategory === 'browser'
+            ? '链接/回复优先'
+            : '智能粘贴'
 
   return (
     <div className="px-3 pt-2.5 pb-2 space-y-2 shrink-0" style={{ borderBottom: '1px solid var(--border-divider)' }}>
+      {/* Context-Aware Target Banner in Quick Paste Mode */}
+      {viewMode === 'quick' && activeTarget && (
+        <div
+          className="px-2.5 py-1 rounded-lg flex items-center justify-between gap-2 text-[11px]"
+          style={{
+            background: 'color-mix(in srgb, var(--color-primary) 11%, var(--bg-surface))',
+            border: '1px solid color-mix(in srgb, var(--color-primary) 26%, transparent)',
+          }}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Sparkles size={11.5} className="shrink-0" style={{ color: 'var(--color-primary-light)' }} />
+            <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+              贴往 {activeTarget.workspace}
+            </span>
+            {contextPasteEnabled && !contextBypassOnce && (
+              <span className="truncate opacity-80" style={{ color: 'var(--color-primary-light)' }}>
+                · {targetHint}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSortMode(sortMode === 'smart' ? 'newest' : 'smart')}
+              className="px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors"
+              style={{
+                background:
+                  sortMode === 'smart'
+                    ? 'color-mix(in srgb, var(--color-primary) 25%, transparent)'
+                    : 'var(--bg-elevated)',
+                color: sortMode === 'smart' ? 'var(--color-primary-light)' : 'var(--text-tertiary)',
+              }}
+              title="切换上下文智能排序 / 按时间排序"
+            >
+              {sortMode === 'smart' ? '智能排序' : '按时间'}
+            </button>
+            {contextPasteEnabled && (
+              <button
+                type="button"
+                onClick={() => setContextBypassOnce(!contextBypassOnce)}
+                className="px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors"
+                style={{
+                  background: contextBypassOnce ? 'color-mix(in srgb, var(--color-warning) 22%, transparent)' : 'var(--bg-elevated)',
+                  color: contextBypassOnce ? 'var(--color-warning)' : 'var(--text-tertiary)',
+                }}
+                title="临时跳过本次自动变形，原样粘贴"
+              >
+                {contextBypassOnce ? '已跳过变形' : '原样贴'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Command Search Input */}
       <div
         className="relative flex items-center gap-2 px-3 h-10 rounded-xl transition-all"
@@ -341,18 +420,20 @@ const SearchBar: React.FC = () => {
 
             {/* Sort Mode */}
             <div className="flex items-center gap-1">
-              {(['newest', 'most-used', 'oldest'] as SortMode[]).map((sm) => (
+              {(['smart', 'newest', 'most-used', 'oldest'] as SortMode[]).map((sm) => (
                 <button
                   key={sm}
                   type="button"
                   onClick={() => setSortMode(sm)}
                   className={`pill-chip h-6 text-[11px] ${sortMode === sm ? 'active' : ''}`}
                 >
-                  {sm === 'newest'
-                    ? t('search.sortNewest')
-                    : sm === 'most-used'
-                      ? t('search.sortUsed')
-                      : t('search.sortOldest')}
+                  {sm === 'smart'
+                    ? '智能排序'
+                    : sm === 'newest'
+                      ? t('search.sortNewest')
+                      : sm === 'most-used'
+                        ? t('search.sortUsed')
+                        : t('search.sortOldest')}
                 </button>
               ))}
             </div>

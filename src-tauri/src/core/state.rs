@@ -1,13 +1,18 @@
 use crate::core::classifier::{classify_content, retain_history_items};
+use crate::core::context_paste::transform_for_target;
 use crate::core::image_pipeline::ImagePipeline;
+use crate::core::paste_queue::{PasteQueueEntry, PasteQueueManager};
 use crate::core::privacy::{
     compile_ignored_regexes, is_sensitive_content, local_date_key, matches_blocked_application,
 };
+use crate::core::template::{has_template_variables, render_template};
+use crate::core::transforms::clean_tracking_url;
 use crate::models::{
     normalize_tags, normalize_workspace, BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft,
-    CreateItemResult, DataSecurityStatus, DeleteItemsResult, HotkeyStatus, ImageCacheCleanupResult,
-    ImportHistoryResult, LegacyImportOptions, LegacyImportResult, LegacyInspectResult,
-    PrivacyState, Settings, StorageHealth, UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
+    ContextPasteNotice, CopyOptions, CreateItemResult, DataSecurityStatus, DeleteItemsResult,
+    HotkeyStatus, ImageCacheCleanupResult, ImportHistoryResult, LegacyImportOptions,
+    LegacyImportResult, LegacyInspectResult, PrivacyState, Settings, StorageHealth,
+    UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
 };
 use crate::storage::backup::{create_text_metadata_backup, parse_import_payload};
 use crate::storage::crypto::AppCipher;
@@ -17,6 +22,7 @@ use crate::win32::clipboard_monitor::{
     current_sequence_number, read_clipboard_snapshot, write_clipboard_image, write_clipboard_text,
 };
 use crate::win32::foreground::{ForegroundTarget, ForegroundTracker};
+use crate::win32::ocr::{recognize_image_bytes, OcrWorker};
 use parking_lot::{Mutex, RwLock};
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -53,6 +59,8 @@ pub struct AppState {
     pub db: Mutex<Database>,
     pub images: ImagePipeline,
     pub foreground: ForegroundTracker,
+    pub paste_queue: PasteQueueManager,
+    pub ocr_worker: RwLock<Option<OcrWorker>>,
     pub history: RwLock<Vec<ClipboardItem>>,
     pub settings: RwLock<Settings>,
     pub ignored_regexes: RwLock<Vec<Regex>>,
@@ -112,6 +120,9 @@ pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
             existing.first_timestamp = existing.first_timestamp.min(item.first_timestamp);
             if existing.image_path.is_none() && item.image_path.is_some() {
                 existing.image_path = item.image_path;
+            }
+            if existing.ocr_text.is_none() && item.ocr_text.is_some() {
+                existing.ocr_text = item.ocr_text;
             }
             let mut merged_tags = existing.tags.clone();
             merged_tags.extend(item.tags);
@@ -189,6 +200,8 @@ impl AppState {
             search_hotkey_active: false,
             clear_hotkey: settings.clear_hotkey.clone(),
             clear_hotkey_active: false,
+            redact_hotkey: settings.redact_hotkey.clone(),
+            redact_hotkey_active: false,
             is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
             conflict_message: None,
         };
@@ -203,6 +216,8 @@ impl AppState {
             db: Mutex::new(db),
             images,
             foreground,
+            paste_queue: PasteQueueManager::new(),
+            ocr_worker: RwLock::new(None),
             history: RwLock::new(history),
             settings: RwLock::new(settings),
             ignored_regexes: RwLock::new(ignored_regexes),
@@ -220,6 +235,145 @@ impl AppState {
             last_format_hash: Mutex::new(String::new()),
             last_image_hash: Mutex::new(String::new()),
         })
+    }
+
+    pub fn attach_ocr_worker(&self, worker: OcrWorker) {
+        *self.ocr_worker.write() = Some(worker);
+    }
+
+    pub fn set_item_ocr(&self, item_id: &str, ocr_text: String) -> bool {
+        let cleaned = ocr_text.trim().to_string();
+        if cleaned.is_empty() {
+            return false;
+        }
+        let mut updated = false;
+        {
+            let mut guard = self.history.write();
+            if let Some(item) = guard.iter_mut().find(|i| i.id == item_id) {
+                if item.ocr_text.as_deref() != Some(cleaned.as_str()) {
+                    item.ocr_text = Some(cleaned.clone());
+                    updated = true;
+                }
+            }
+        }
+        if updated {
+            let _ = self.db.lock().update_item_ocr(item_id, &cleaned);
+        }
+        updated
+    }
+
+    pub fn run_ocr_for_item(&self, item_id: &str) -> Result<String, String> {
+        let image_path = {
+            let guard = self.history.read();
+            guard
+                .iter()
+                .find(|i| i.id == item_id && i.item_type == "image")
+                .and_then(|i| i.image_path.clone())
+        }
+        .ok_or_else(|| "找不到该图片记录".to_string())?;
+
+        let png_bytes = self
+            .images
+            .read_image_bytes(&image_path)
+            .ok_or_else(|| "无法读取图片缓存文件".to_string())?;
+        let text = recognize_image_bytes(&png_bytes)?;
+        let cleaned = text.trim().to_string();
+        if !cleaned.is_empty() {
+            self.set_item_ocr(item_id, cleaned.clone());
+        }
+        Ok(cleaned)
+    }
+
+    pub fn backfill_image_ocr(&self) -> usize {
+        let Some(worker) = self.ocr_worker.read().clone() else {
+            return 0;
+        };
+        let targets: Vec<(String, String)> = self
+            .history
+            .read()
+            .iter()
+            .filter(|i| i.item_type == "image" && i.ocr_text.is_none())
+            .filter_map(|i| i.image_path.clone().map(|p| (i.id.clone(), p)))
+            .collect();
+        let mut queued = 0usize;
+        for (id, path) in targets {
+            if let Some(bytes) = self.images.read_image_bytes(&path) {
+                worker.enqueue(id, bytes);
+                queued += 1;
+            }
+        }
+        queued
+    }
+
+    pub fn read_live_clipboard_text(&self, exclude_content: Option<&str>) -> String {
+        if let Ok(snap) = read_clipboard_snapshot(false) {
+            let t = snap.text;
+            if !t.trim().is_empty() && exclude_content.map(|e| e != t).unwrap_or(true) {
+                return t;
+            }
+        }
+        // Fallback to most recent non-image, non-template item in history
+        let guard = self.history.read();
+        for item in guard.iter() {
+            if item.item_type == "image" {
+                continue;
+            }
+            if exclude_content.map(|e| e == item.content).unwrap_or(false) {
+                continue;
+            }
+            if !has_template_variables(&item.content) && !item.content.trim().is_empty() {
+                return item.content.clone();
+            }
+        }
+        String::new()
+    }
+
+    pub fn write_raw_text_silent(&self, text: &str) -> Result<(), String> {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err("Clipboard text exceeds maximum limit".to_string());
+        }
+        let seq = write_clipboard_text(text, None, None)?;
+        self.last_self_seq.store(seq, Ordering::SeqCst);
+        *self.last_format_hash.lock() = format_hash(text, None, None);
+        Ok(())
+    }
+
+    pub fn write_paste_queue_entry(&self, entry: &PasteQueueEntry) -> Result<(), String> {
+        if entry.item_type == "image" {
+            if let Some(ref img_path) = entry.image_path {
+                if let Some(bytes) = self.images.read_image_bytes(img_path) {
+                    let seq = write_clipboard_image(&bytes)?;
+                    self.last_self_seq.store(seq, Ordering::SeqCst);
+                    if let Some(stem) = std::path::Path::new(img_path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                    {
+                        *self.last_image_hash.lock() = stem.to_string();
+                    }
+                    return Ok(());
+                }
+            }
+            return Err("无法读取队列中的图片".to_string());
+        }
+
+        let final_text = if has_template_variables(&entry.content) {
+            let settings = self.get_settings();
+            let live = self.read_live_clipboard_text(Some(&entry.content));
+            let active_app = self
+                .foreground
+                .peek_quick_paste_target()
+                .map(|t| t.workspace);
+            render_template(
+                &entry.content,
+                &live,
+                &settings.redactor_rules,
+                active_app.as_deref(),
+            )
+            .rendered
+        } else {
+            entry.content.clone()
+        };
+        self.write_raw_text_silent(&final_text)
     }
 
     pub fn get_history(&self) -> Vec<ClipboardItem> {
@@ -475,7 +629,23 @@ impl AppState {
         // 1. Handle text / rich / file-list
         if (!text.trim().is_empty() || !files.is_empty()) && *self.last_format_hash.lock() != fmt_hash
         {
-            *self.last_format_hash.lock() = fmt_hash;
+            // Optional Auto-Purify URL on copy: strip utm_*, spm, vd_source and write clean URL back to clipboard
+            let mut text = text;
+            let mut html = html;
+            let mut rtf = rtf;
+            let mut active_fmt_hash = fmt_hash;
+            if settings.auto_clean_urls && files.is_empty() {
+                if let Some(cleaned_url) = clean_tracking_url(&text) {
+                    text = cleaned_url;
+                    html = None;
+                    rtf = None;
+                    active_fmt_hash = format_hash(&text, None, None);
+                    if let Ok(new_seq) = write_clipboard_text(&text, None, None) {
+                        self.last_self_seq.store(new_seq, Ordering::SeqCst);
+                    }
+                }
+            }
+            *self.last_format_hash.lock() = active_fmt_hash;
 
             let mut list = self.history.read().clone();
             let existing_idx = list.iter().position(|item| {
@@ -521,6 +691,7 @@ impl AppState {
                         image_path: None,
                         files: if files.is_empty() { None } else { Some(files) },
                         tags: Vec::new(),
+                        ocr_text: None,
                     },
                 );
             }
@@ -546,6 +717,7 @@ impl AppState {
                         .iter()
                         .position(|item| item.item_type == "image" && item.content == content_label);
 
+                    let ocr_job_id: Option<String>;
                     if let Some(idx) = existing_idx {
                         let mut existing = list.remove(idx);
                         record_item_copy(&mut existing, now);
@@ -556,12 +728,19 @@ impl AppState {
                         if source_app.is_some() {
                             existing.source_application = source_app;
                         }
+                        ocr_job_id = if existing.ocr_text.is_none() {
+                            Some(existing.id.clone())
+                        } else {
+                            None
+                        };
                         list.insert(0, existing);
                     } else {
+                        let new_id = uuid::Uuid::new_v4().to_string();
+                        ocr_job_id = Some(new_id.clone());
                         list.insert(
                             0,
                             ClipboardItem {
-                                id: uuid::Uuid::new_v4().to_string(),
+                                id: new_id,
                                 content: content_label,
                                 html: None,
                                 rtf: None,
@@ -578,10 +757,17 @@ impl AppState {
                                 image_path: Some(saved.path),
                                 files: None,
                                 tags: Vec::new(),
+                                ocr_text: None,
                             },
                         );
                     }
                     self.apply_retention_and_sync(list);
+                    if settings.ocr_enabled {
+                        if let (Some(id), Some(worker)) = (ocr_job_id, self.ocr_worker.read().clone())
+                        {
+                            worker.enqueue(id, png_bytes);
+                        }
+                    }
                     return (true, privacy_resumed);
                 }
             }
@@ -594,28 +780,81 @@ impl AppState {
         &self,
         item_id: Option<&str>,
         raw_text: Option<&str>,
-        plain_text_only: bool,
-    ) -> Result<Vec<ClipboardItem>, String> {
+        opts: &CopyOptions,
+    ) -> Result<(Vec<ClipboardItem>, Option<ContextPasteNotice>), String> {
+        let settings = self.get_settings();
         if let Some(text) = raw_text {
-            if text.len() > MAX_TEXT_BYTES {
-                return Err("Clipboard text exceeds maximum limit".to_string());
-            }
-            let seq = write_clipboard_text(text, None, None)?;
-            self.last_self_seq.store(seq, Ordering::SeqCst);
-            *self.last_format_hash.lock() = format_hash(text, None, None);
-            return Ok(self.get_history());
+            let final_text = if !opts.raw_template && has_template_variables(text) {
+                let live = self.read_live_clipboard_text(Some(text));
+                let active_app = self
+                    .foreground
+                    .peek_quick_paste_target()
+                    .map(|t| t.workspace);
+                render_template(text, &live, &settings.redactor_rules, active_app.as_deref())
+                    .rendered
+            } else {
+                text.to_string()
+            };
+            self.write_raw_text_silent(&final_text)?;
+            return Ok((self.get_history(), None));
         }
 
         let Some(id) = item_id else {
-            return Ok(self.get_history());
+            return Ok((self.get_history(), None));
         };
         let mut list = self.history.read().clone();
         let Some(idx) = list.iter().position(|i| i.id == id) else {
-            return Ok(list);
+            return Ok((list, None));
         };
         let mut item = list.remove(idx);
 
-        if item.item_type == "image" && !plain_text_only {
+        let target = self.foreground.peek_quick_paste_target();
+        let mut base_text = item.content.clone();
+        let mut template_applied = false;
+        if item.item_type != "image" && !opts.raw_template && has_template_variables(&base_text) {
+            let live = self.read_live_clipboard_text(Some(&base_text));
+            let rendered = render_template(
+                &base_text,
+                &live,
+                &settings.redactor_rules,
+                target.as_ref().map(|t| t.workspace.as_str()),
+            );
+            base_text = rendered.rendered;
+            template_applied = true;
+        }
+
+        let should_apply_context = opts
+            .apply_context_transform
+            .unwrap_or(opts.paste_after_copy && settings.context_paste.enabled);
+
+        let transformed = if should_apply_context && !opts.plain_text_only {
+            transform_for_target(
+                &item,
+                base_text,
+                opts.plain_text_only,
+                target.as_ref(),
+                &settings.context_paste,
+                &self.images,
+            )
+        } else {
+            crate::core::context_paste::TransformedPaste {
+                text: base_text,
+                html: if opts.plain_text_only || template_applied {
+                    None
+                } else {
+                    item.html.clone()
+                },
+                rtf: if opts.plain_text_only || template_applied {
+                    None
+                } else {
+                    item.rtf.clone()
+                },
+                paste_as_image: item.item_type == "image" && !opts.plain_text_only,
+                applied_rule: None,
+            }
+        };
+
+        if transformed.paste_as_image {
             if let Some(ref img_path) = item.image_path {
                 if let Some(bytes) = self.images.read_image_bytes(img_path) {
                     let seq = write_clipboard_image(&bytes)?;
@@ -629,25 +868,33 @@ impl AppState {
                 }
             }
         } else {
-            let html = if plain_text_only {
+            let html = if template_applied {
                 None
             } else {
-                item.html.as_deref()
+                transformed.html.as_deref()
             };
-            let rtf = if plain_text_only {
+            let rtf = if template_applied {
                 None
             } else {
-                item.rtf.as_deref()
+                transformed.rtf.as_deref()
             };
-            let seq = write_clipboard_text(&item.content, html, rtf)?;
+            let seq = write_clipboard_text(&transformed.text, html, rtf)?;
             self.last_self_seq.store(seq, Ordering::SeqCst);
-            *self.last_format_hash.lock() = format_hash(&item.content, html, rtf);
+            *self.last_format_hash.lock() = format_hash(&transformed.text, html, rtf);
         }
+
+        let notice = transformed.applied_rule.map(|rule_label| ContextPasteNotice {
+            target_app: target
+                .as_ref()
+                .map(|t| t.workspace.clone())
+                .unwrap_or_default(),
+            rule_label,
+        });
 
         let now = chrono::Utc::now().timestamp_millis();
         record_item_copy(&mut item, now);
         list.insert(0, item);
-        Ok(self.apply_retention_and_sync(list))
+        Ok((self.apply_retention_and_sync(list), notice))
     }
 
     pub fn create_item(&self, draft: ClipboardItemDraft) -> Result<CreateItemResult, String> {
@@ -699,6 +946,7 @@ impl AppState {
                 image_path: None,
                 files: None,
                 tags,
+                ocr_text: None,
             };
             list.insert(0, item);
             (id, true)

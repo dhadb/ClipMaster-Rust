@@ -12,16 +12,19 @@ import {
   Upload,
   Check,
   AlertTriangle,
+  FolderOpen,
   Plus,
+  ScanText,
+  Wand2,
   X,
 } from 'lucide-react'
 import { useClipboardStore } from '../store/clipboardStore'
 import { clipmasterAPI, isTauriRuntime } from '../api/bridge'
 import { accentPalettes, themeList } from '../theme'
 import { formatBytes } from '../utils/search'
-import type { AccentSetting, Settings } from '../types/clipboard'
+import type { AccentSetting, IdePathMode, RedactorRules, Settings } from '../types/clipboard'
 
-type Section = 'general' | 'hotkeys' | 'appearance' | 'privacy' | 'storage'
+type Section = 'general' | 'smart' | 'hotkeys' | 'appearance' | 'privacy' | 'storage'
 
 const ToggleRow: React.FC<{
   title: string
@@ -72,6 +75,7 @@ const SettingsPanel: React.FC = () => {
   const clearAllHistory = useClipboardStore((s) => s.clearAllHistory)
   const importHistory = useClipboardStore((s) => s.importHistory)
   const appVersion = useClipboardStore((s) => s.appVersion)
+  const ocrStatus = useClipboardStore((s) => s.ocrStatus)
   const notify = useClipboardStore((s) => s.notify)
 
   const [section, setSection] = useState<Section>('general')
@@ -85,9 +89,10 @@ const SettingsPanel: React.FC = () => {
 
   const sections: Array<{ id: Section; label: string; icon: typeof Sliders }> = [
     { id: 'general', label: '常规与交互', icon: Sliders },
+    { id: 'smart', label: '智能与管道', icon: Wand2 },
     { id: 'hotkeys', label: '全局快捷键', icon: Keyboard },
     { id: 'appearance', label: '外观与质感', icon: Palette },
-    { id: 'privacy', label: '隐私与过滤', icon: Shield },
+    { id: 'privacy', label: '隐私与脱敏', icon: Shield },
     { id: 'storage', label: '存储与数据', icon: Database },
   ]
 
@@ -230,6 +235,221 @@ const SettingsPanel: React.FC = () => {
           </div>
         )}
 
+        {section === 'smart' && (
+          <div className="space-y-4 max-w-xl">
+            <h3 className="text-[15px] font-semibold">离线 OCR · 智能变形粘贴 · 转换管道</h3>
+
+            {/* 1. Zero-bloat Offline OCR */}
+            <div
+              className="p-3.5 rounded-xl space-y-3"
+              style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13px] font-semibold">
+                  <ScanText size={15} style={{ color: 'var(--color-success)' }} />
+                  <span>零体积离线图片 OCR（Windows 原生 API）</span>
+                </div>
+                <span
+                  className="text-[10.5px] px-2 py-0.5 rounded-md font-medium"
+                  style={{
+                    background: ocrStatus?.available
+                      ? 'color-mix(in srgb, var(--color-success) 16%, transparent)'
+                      : 'color-mix(in srgb, var(--color-warning) 16%, transparent)',
+                    color: ocrStatus?.available ? 'var(--color-success)' : 'var(--color-warning)',
+                  }}
+                >
+                  {ocrStatus?.available
+                    ? `已就绪 (${ocrStatus.activeLanguage || 'System'})`
+                    : '未检测到系统语言包'}
+                </span>
+              </div>
+
+              <ToggleRow
+                title="新截图后台自动提取中英文文字建索引"
+                desc="完全本地离线运行，提取结果 AES-256 加密存入数据库，搜关键词与拼音即可搜图"
+                checked={settings.ocrEnabled}
+                onChange={(v) => patch({ ocrEnabled: v })}
+              />
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                  已安装识别语言：{ocrStatus?.availableLanguages?.join(', ') || '自动检测'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isTauriRuntime()) return
+                    void clipmasterAPI.backfillImageOcr().then((n) => {
+                      notify(
+                        n > 0 ? `已将 ${n} 张历史图片加入后台 OCR 队列` : '全部历史图片均已完成 OCR 索引',
+                        'success',
+                      )
+                    })
+                  }}
+                  className="btn-secondary py-1 px-2.5 text-[11px] shrink-0"
+                >
+                  <ScanText size={12} />
+                  <span>补全历史图片 OCR</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 2. Context-Aware Paste */}
+            <div
+              className="p-3.5 rounded-xl space-y-3"
+              style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
+            >
+              <div className="text-[13px] font-semibold">实时前台应用感知 · 智能变形粘贴</div>
+
+              <ToggleRow
+                title="启用上下文智能变形粘贴"
+                desc="根据当前目标软件（微信/VS Code/终端/Obsidian 等）自动适配粘贴格式"
+                checked={settings.contextPaste.enabled}
+                onChange={(v) => patch({ contextPaste: { ...settings.contextPaste, enabled: v } })}
+              />
+
+              {settings.contextPaste.enabled && (
+                <>
+                  <ToggleRow
+                    title="微信 / 飞书 / 记事本自动剥离富文本"
+                    desc="去除网页杂乱字体与背景色，仅粘贴干净纯文本"
+                    checked={settings.contextPaste.stripRichInChat}
+                    onChange={(v) =>
+                      patch({ contextPaste: { ...settings.contextPaste, stripRichInChat: v } })
+                    }
+                  />
+                  <ToggleRow
+                    title="VS Code / 终端自动清理 PDF 断行与全角符号"
+                    desc="粘贴普通段落时自动合并异常断行并将中文全角标点转为半角"
+                    checked={settings.contextPaste.cleanPdfInIde}
+                    onChange={(v) =>
+                      patch({ contextPaste: { ...settings.contextPaste, cleanPdfInIde: v } })
+                    }
+                  />
+                  <ToggleRow
+                    title="唤起面板时启用上下文智能排序"
+                    desc="在 IDE 里代码/JSON 靠前，在浏览器里链接/邮箱/模板靠前"
+                    checked={settings.contextPaste.smartRanking}
+                    onChange={(v) =>
+                      patch({ contextPaste: { ...settings.contextPaste, smartRanking: v } })
+                    }
+                  />
+
+                  {/* IDE Path Mode */}
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div>
+                      <div className="text-[12px] font-medium">IDE / 终端粘贴 Windows 路径自动转换</div>
+                      <div className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
+                        如 C:\Users\demo → C:/Users/demo 或自动加双引号
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(
+                        [
+                          { id: 'off', label: '关闭' },
+                          { id: 'forward-slash', label: '转 /' },
+                          { id: 'quoted', label: '加引号' },
+                          { id: 'forward-slash-quoted', label: '/ + 引号' },
+                        ] as Array<{ id: IdePathMode; label: string }>
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            patch({ contextPaste: { ...settings.contextPaste, idePathMode: m.id } })
+                          }
+                          className={`pill-chip h-6 text-[10.5px] ${
+                            settings.contextPaste.idePathMode === m.id ? 'active' : ''
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Markdown Image Asset Paste */}
+                  <ToggleRow
+                    title="Obsidian / Typora / Markdown 粘贴图片自动落盘"
+                    desc="自动保存到下方素材目录，并直接贴出 ![img](assets/xxx.png)"
+                    checked={settings.contextPaste.markdownImageEnabled}
+                    onChange={(v) =>
+                      patch({ contextPaste: { ...settings.contextPaste, markdownImageEnabled: v } })
+                    }
+                  />
+
+                  {settings.contextPaste.markdownImageEnabled && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={settings.contextPaste.markdownAssetsDir}
+                          onChange={(e) =>
+                            patch({
+                              contextPaste: {
+                                ...settings.contextPaste,
+                                markdownAssetsDir: e.target.value,
+                              },
+                            })
+                          }
+                          placeholder="素材保存目录路径..."
+                          className="flex-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-mono outline-none selectable-text"
+                          style={{ background: 'var(--bg-input)', border: '1px solid var(--border-card)' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isTauriRuntime()) return
+                            void clipmasterAPI.pickDirectory().then((dir) => {
+                              if (dir) {
+                                patch({
+                                  contextPaste: { ...settings.contextPaste, markdownAssetsDir: dir },
+                                })
+                              }
+                            })
+                          }}
+                          className="btn-secondary py-1.5 text-[11.5px] shrink-0"
+                        >
+                          <FolderOpen size={13} />
+                          <span>选择目录</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                          Markdown 引用前缀：
+                        </span>
+                        <input
+                          type="text"
+                          value={settings.contextPaste.markdownLinkPrefix}
+                          onChange={(e) =>
+                            patch({
+                              contextPaste: {
+                                ...settings.contextPaste,
+                                markdownLinkPrefix: e.target.value,
+                              },
+                            })
+                          }
+                          placeholder="assets/ （留空则使用绝对路径）"
+                          className="flex-1 px-2.5 py-1 rounded-lg text-[11.5px] font-mono outline-none selectable-text"
+                          style={{ background: 'var(--bg-input)', border: '1px solid var(--border-card)' }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* 3. Smart Pipeline On-Copy Automation */}
+            <ToggleRow
+              title="复制链接瞬间自动净化追踪参数"
+              desc="复制 URL 时自动剥离 utm_*、spm、vd_source、fbclid 等追踪参数并回写干净链接"
+              checked={settings.autoCleanUrls}
+              onChange={(v) => patch({ autoCleanUrls: v })}
+            />
+          </div>
+        )}
+
         {section === 'hotkeys' && (
           <div className="space-y-4 max-w-xl">
             <h3 className="text-[15px] font-semibold">全局快捷键</h3>
@@ -317,6 +537,11 @@ const SettingsPanel: React.FC = () => {
                 { label: '唤起快速粘贴', val: settings.hotkey, ok: hotkeyStatus?.hotkeyActive ?? true },
                 { label: '打开并聚焦搜索', val: settings.searchHotkey, ok: hotkeyStatus?.searchHotkeyActive ?? true },
                 { label: '清理未保护历史', val: settings.clearHotkey, ok: hotkeyStatus?.clearHotkeyActive ?? true },
+                {
+                  label: '全局一键脱敏粘贴 (Privacy Redactor)',
+                  val: settings.redactHotkey,
+                  ok: hotkeyStatus?.redactHotkeyActive ?? true,
+                },
               ].map((row) => (
                 <div key={row.label} className="flex items-center justify-between">
                   <span style={{ color: 'var(--text-secondary)' }}>{row.label}</span>
@@ -507,6 +732,53 @@ const SettingsPanel: React.FC = () => {
                 ))}
               </div>
             )}
+
+            {/* Privacy Redactor Default Categories */}
+            <div
+              className="p-3.5 rounded-xl space-y-2.5"
+              style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
+            >
+              <div>
+                <div className="text-[12.5px] font-medium">一键脱敏复制（Privacy Redactor）默认规则</div>
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
+                  控制全局快捷键 {settings.redactHotkey.replace('CommandOrControl', 'Ctrl')} 与「脱敏对比」的默认脱敏类别
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {(
+                  [
+                    { key: 'apiKeys', label: 'API Key / Token' },
+                    { key: 'jwt', label: 'JWT 令牌' },
+                    { key: 'kvSecrets', label: '配置密钥 / 密码' },
+                    { key: 'privateKeys', label: 'PEM 私钥' },
+                    { key: 'emails', label: '电子邮箱' },
+                    { key: 'phones', label: '手机号 / 电话' },
+                    { key: 'ipAddresses', label: '内网 / 公网 IP' },
+                    { key: 'userPaths', label: '本地路径用户名' },
+                    { key: 'paymentCards', label: '银行卡号' },
+                    { key: 'idNumbers', label: '身份证号' },
+                  ] as Array<{ key: keyof RedactorRules; label: string }>
+                ).map((item) => (
+                  <label
+                    key={item.key}
+                    className="flex items-center gap-2 p-2 rounded-lg cursor-pointer text-[11.5px]"
+                    style={{ background: 'var(--bg-input)', border: '1px solid var(--border-card)' }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={settings.redactorRules[item.key]}
+                      onChange={(e) =>
+                        patch({
+                          redactorRules: { ...settings.redactorRules, [item.key]: e.target.checked },
+                        })
+                      }
+                      className="accent-[var(--color-primary)]"
+                    />
+                    <span>{item.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
 
             {/* Blocked Applications */}
             <div

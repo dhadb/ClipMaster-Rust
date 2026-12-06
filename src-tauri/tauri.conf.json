@@ -1,13 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ClipMaster",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "identifier": "com.clipmaster.rust",
   "build": {
-    "beforeDevCommand": "pnpm run dev",
+    "beforeDevCommand": "pnpm run dev:v2",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm run build",
-    "frontendDist": "../dist"
+    "beforeBuildCommand": "pnpm run build:v2",
+    "frontendDist": "../dist-v2"
   },
   "app": {
     "withGlobalTauri": false,

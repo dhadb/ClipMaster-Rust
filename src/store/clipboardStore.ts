@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { clipmasterAPI, isTauriRuntime } from '../api/bridge'
 import {
+  computeContextRelevance,
   createClipboardSearchIndex,
   normalizeTags,
   searchClipboardIndex,
@@ -12,11 +13,15 @@ import type {
   ClipboardItem,
   ClipboardItemDraft,
   CopyOptions,
+  ForegroundTarget,
   HotkeyStatus,
   LegacyImportOptions,
   LegacyImportResult,
   LegacyInspectResult,
+  OcrStatus,
+  PasteQueueState,
   PrivacyState,
+  RedactorRules,
   Settings,
   SortMode,
   StorageHealth,
@@ -36,6 +41,7 @@ export const defaultSettings: Settings = {
   hotkey: 'Alt+Shift+V',
   searchHotkey: 'Alt+Shift+F',
   clearHotkey: 'Alt+Shift+Delete',
+  redactHotkey: 'CommandOrControl+Shift+R',
   autoStart: false,
   minimizeToTray: true,
   theme: 'graphite',
@@ -66,6 +72,30 @@ export const defaultSettings: Settings = {
   verificationCodeTtlMinutes: 10,
   autoCheckUpdates: false,
   vibrancyEnabled: true,
+  ocrEnabled: true,
+  redactorRules: {
+    privateKeys: true,
+    jwt: true,
+    apiKeys: true,
+    kvSecrets: true,
+    emails: true,
+    phones: true,
+    paymentCards: true,
+    idNumbers: true,
+    ipAddresses: true,
+    userPaths: true,
+  },
+  contextPaste: {
+    enabled: true,
+    stripRichInChat: true,
+    cleanPdfInIde: true,
+    idePathMode: 'forward-slash',
+    markdownImageEnabled: true,
+    markdownAssetsDir: '',
+    markdownLinkPrefix: 'assets/',
+    smartRanking: true,
+  },
+  autoCleanUrls: false,
 }
 
 export function filterHistory(
@@ -77,6 +107,7 @@ export function filterHistory(
   sortMode: SortMode,
   timeFilter: TimeFilter,
   index?: ClipboardSearchIndex,
+  activeTarget: ForegroundTarget | null = null,
 ): ClipboardItem[] {
   let filtered = history
   if (activeTab === 'favorites') {
@@ -102,8 +133,16 @@ export function filterHistory(
     filtered = filtered.filter((i) => i.timestamp >= minTs)
   }
 
+  const nowMs = Date.now()
   return [...filtered].sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    if (sortMode === 'smart' && activeTarget) {
+      const scoreDiff =
+        computeContextRelevance(b, activeTarget, nowMs) -
+        computeContextRelevance(a, activeTarget, nowMs)
+      if (Math.abs(scoreDiff) > 0.01) return scoreDiff
+      return b.timestamp - a.timestamp
+    }
     if (a.favorited !== b.favorited) return a.favorited ? -1 : 1
     if (sortMode === 'oldest') return a.timestamp - b.timestamp
     if (sortMode === 'most-used') return (b.copyCount || 1) - (a.copyCount || 1) || b.timestamp - a.timestamp
@@ -127,6 +166,12 @@ interface ClipboardStore {
   legacyBannerDismissed: boolean
   quickLookId: string | null
   quickAddOpen: boolean
+  smartActionItemId: string | null
+  redactorModalItemId: string | null
+  activeTarget: ForegroundTarget | null
+  contextBypassOnce: boolean
+  ocrStatus: OcrStatus | null
+  pasteQueue: PasteQueueState
   appVersion: string
   activeTab: ActiveTab
   viewMode: ViewMode
@@ -156,6 +201,18 @@ interface ClipboardStore {
   dismissLegacyBanner: () => void
   setQuickLookId: (id: string | null) => void
   setQuickAddOpen: (open: boolean) => void
+  setSmartActionItemId: (id: string | null) => void
+  setRedactorModalItemId: (id: string | null) => void
+  setActiveTarget: (target: ForegroundTarget | null) => void
+  setContextBypassOnce: (bypass: boolean) => void
+  setOcrStatus: (status: OcrStatus | null) => void
+  setPasteQueue: (queue: PasteQueueState) => void
+  startPasteQueue: (ids: string[], autoAdvance?: boolean, hideWindow?: boolean) => Promise<void>
+  advancePasteQueue: () => Promise<void>
+  stepBackPasteQueue: () => Promise<void>
+  stopPasteQueue: () => Promise<void>
+  runOcrForItem: (id: string) => Promise<string>
+  copyRedactedItem: (id: string, rules?: RedactorRules, pasteAfter?: boolean) => Promise<number>
   setAppVersion: (version: string) => void
   setActiveTab: (tab: ActiveTab) => void
   setViewMode: (mode: ViewMode) => void
@@ -212,7 +269,13 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   legacyBannerDismissed: false,
   quickLookId: null,
   quickAddOpen: false,
-  appVersion: '1.0.0',
+  smartActionItemId: null,
+  redactorModalItemId: null,
+  activeTarget: null,
+  contextBypassOnce: false,
+  ocrStatus: null,
+  pasteQueue: { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] },
+  appVersion: '2.0.0',
   activeTab: 'history',
   viewMode: 'library',
   copiedId: null,
@@ -229,7 +292,17 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   _copiedTimer: null,
 
   setHistory: (history) => {
-    const { activeTab, searchQuery, filterType, workspaceFilter, sortMode, timeFilter, selectedIds, stackIds } = get()
+    const {
+      activeTab,
+      searchQuery,
+      filterType,
+      workspaceFilter,
+      sortMode,
+      timeFilter,
+      selectedIds,
+      stackIds,
+      activeTarget,
+    } = get()
     const valid = new Set(history.map((i) => i.id))
     searchIndex = createClipboardSearchIndex(history)
     const filteredHistory = filterHistory(
@@ -241,6 +314,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       sortMode,
       timeFilter,
       searchIndex,
+      activeTarget,
     )
     set({
       history,
@@ -251,7 +325,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   setSearchQuery: (searchQuery) => {
-    const { history, activeTab, filterType, workspaceFilter, sortMode, timeFilter } = get()
+    const { history, activeTab, filterType, workspaceFilter, sortMode, timeFilter, activeTarget } = get()
     set({
       searchQuery,
       filteredHistory: filterHistory(
@@ -263,6 +337,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
         sortMode,
         timeFilter,
         searchIndex,
+        activeTarget,
       ),
     })
   },
@@ -276,7 +351,15 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   setSelectedId: (selectedId) => set({ selectedId }),
-  setSettings: (settings) => set({ settings: { ...defaultSettings, ...settings } }),
+  setSettings: (settings) =>
+    set({
+      settings: {
+        ...defaultSettings,
+        ...settings,
+        redactorRules: { ...defaultSettings.redactorRules, ...(settings.redactorRules || {}) },
+        contextPaste: { ...defaultSettings.contextPaste, ...(settings.contextPaste || {}) },
+      },
+    }),
   setPrivacy: (privacy) => set({ privacy }),
   setStorageHealth: (storageHealth) => set({ storageHealth }),
   setHotkeyStatus: (hotkeyStatus) => set({ hotkeyStatus }),
@@ -285,6 +368,33 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   dismissLegacyBanner: () => set({ legacyBannerDismissed: true }),
   setQuickLookId: (quickLookId) => set({ quickLookId }),
   setQuickAddOpen: (quickAddOpen) => set({ quickAddOpen }),
+  setSmartActionItemId: (smartActionItemId) => set({ smartActionItemId }),
+  setRedactorModalItemId: (redactorModalItemId) => set({ redactorModalItemId }),
+  setContextBypassOnce: (contextBypassOnce) => set({ contextBypassOnce }),
+  setOcrStatus: (ocrStatus) => set({ ocrStatus }),
+  setPasteQueue: (pasteQueue) => set({ pasteQueue }),
+  setActiveTarget: (activeTarget) => {
+    const { history, activeTab, searchQuery, filterType, workspaceFilter, sortMode, timeFilter, viewMode, settings } =
+      get()
+    const nextSort =
+      viewMode === 'quick' && settings.contextPaste.smartRanking && activeTarget ? 'smart' : sortMode
+    set({
+      activeTarget,
+      contextBypassOnce: false,
+      sortMode: nextSort,
+      filteredHistory: filterHistory(
+        history,
+        activeTab,
+        searchQuery,
+        filterType,
+        workspaceFilter,
+        nextSort,
+        timeFilter,
+        searchIndex,
+        activeTarget,
+      ),
+    })
+  },
   setAppVersion: (appVersion) => set({ appVersion }),
 
   setActiveTab: (activeTab) => {
@@ -306,7 +416,31 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     })
   },
 
-  setViewMode: (viewMode) => set({ viewMode }),
+  setViewMode: (viewMode) => {
+    const { history, activeTab, searchQuery, filterType, workspaceFilter, sortMode, timeFilter, activeTarget, settings } =
+      get()
+    const nextSort: SortMode =
+      viewMode === 'quick' && settings.contextPaste.smartRanking && activeTarget
+        ? 'smart'
+        : viewMode === 'library' && sortMode === 'smart'
+          ? 'newest'
+          : sortMode
+    set({
+      viewMode,
+      sortMode: nextSort,
+      filteredHistory: filterHistory(
+        history,
+        activeTab,
+        searchQuery,
+        filterType,
+        workspaceFilter,
+        nextSort,
+        timeFilter,
+        searchIndex,
+        activeTarget,
+      ),
+    })
+  },
 
   setFilterType: (filterType) => {
     const { history, activeTab, searchQuery, workspaceFilter, sortMode, timeFilter } = get()
@@ -344,7 +478,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   setSortMode: (sortMode) => {
-    const { history, activeTab, searchQuery, filterType, workspaceFilter, timeFilter } = get()
+    const { history, activeTab, searchQuery, filterType, workspaceFilter, timeFilter, activeTarget } = get()
     set({
       sortMode,
       filteredHistory: filterHistory(
@@ -356,6 +490,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
         sortMode,
         timeFilter,
         searchIndex,
+        activeTarget,
       ),
     })
   },
@@ -449,11 +584,16 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   copyItem: async (id, options) => {
-    const { _copiedTimer, settings } = get()
+    const { _copiedTimer, settings, contextBypassOnce } = get()
     if (!isTauriRuntime()) return false
     try {
       if (_copiedTimer) clearTimeout(_copiedTimer)
-      const updated = await clipmasterAPI.copyToClipboard(id, undefined, options)
+      const effectiveOptions: CopyOptions | undefined =
+        contextBypassOnce && options?.applyContextTransform === undefined
+          ? { ...options, applyContextTransform: false }
+          : options
+      const updated = await clipmasterAPI.copyToClipboard(id, undefined, effectiveOptions)
+      if (contextBypassOnce) set({ contextBypassOnce: false })
       get().setHistory(updated)
       if (settings.soundEnabled) {
         try {
@@ -611,5 +751,40 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     } catch {
       // ignore
     }
+  },
+
+  startPasteQueue: async (ids, autoAdvance = true, hideWindow = false) => {
+    if (!isTauriRuntime() || ids.length === 0) return
+    const next = await clipmasterAPI.startPasteQueue(ids, autoAdvance, hideWindow)
+    set({ pasteQueue: next, selectedIds: [], selectionMode: false, stackIds: [] })
+  },
+
+  advancePasteQueue: async () => {
+    if (!isTauriRuntime()) return
+    const next = await clipmasterAPI.advancePasteQueue()
+    set({ pasteQueue: next })
+  },
+
+  stepBackPasteQueue: async () => {
+    if (!isTauriRuntime()) return
+    const next = await clipmasterAPI.stepBackPasteQueue()
+    set({ pasteQueue: next })
+  },
+
+  stopPasteQueue: async () => {
+    if (!isTauriRuntime()) return
+    const next = await clipmasterAPI.stopPasteQueue()
+    set({ pasteQueue: next })
+  },
+
+  runOcrForItem: async (id) => {
+    if (!isTauriRuntime()) return ''
+    return clipmasterAPI.runOcrForItem(id)
+  },
+
+  copyRedactedItem: async (id, rules, pasteAfter = false) => {
+    if (!isTauriRuntime()) return 0
+    const res = await clipmasterAPI.copyRedacted({ itemId: id, rules, pasteAfter })
+    return res.totalRedactions
   },
 }))

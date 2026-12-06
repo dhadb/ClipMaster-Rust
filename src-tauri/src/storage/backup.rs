@@ -169,6 +169,11 @@ pub fn parse_import_payload(
             image_path: None,
             files: None,
             tags,
+            ocr_text: obj
+                .get("ocrText")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string()),
         });
     }
 

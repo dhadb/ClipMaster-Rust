@@ -160,6 +160,9 @@ pub fn item_text_bytes(item: &ClipboardItem) -> usize {
             total += f.len();
         }
     }
+    if let Some(ocr) = &item.ocr_text {
+        total += ocr.len();
+    }
     total
 }
 

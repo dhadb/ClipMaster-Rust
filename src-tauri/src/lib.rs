@@ -4,9 +4,12 @@ pub mod storage;
 pub mod win32;
 
 use crate::core::commands;
+use crate::core::redactor::redact_text;
 use crate::core::state::AppState;
 use crate::models::{HotkeyStatus, Settings};
 use crate::win32::clipboard_monitor::start_clipboard_listener;
+use crate::win32::ocr::OcrWorker;
+use crate::win32::quick_paste::send_targeted_paste;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -79,6 +82,8 @@ pub fn show_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
         if !already_visible {
             state.foreground.capture_quick_paste_target();
         }
+        let target = state.foreground.peek_quick_paste_target();
+        let _ = app.emit("active-target-changed", &target);
         apply_window_mode(app, state, mode);
         let _ = win.show();
         let _ = win.unminimize();
@@ -106,6 +111,7 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
     let main_hk = normalize_shortcut(&settings.hotkey);
     let search_hk = normalize_shortcut(&settings.search_hotkey);
     let clear_hk = normalize_shortcut(&settings.clear_hotkey);
+    let redact_hk = normalize_shortcut(&settings.redact_hotkey);
 
     let main_ok = {
         let app_handle = app.clone();
@@ -154,6 +160,35 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
         conflicts.push(settings.clear_hotkey.clone());
     }
 
+    let redact_ok = {
+        let app_handle = app.clone();
+        gs.on_shortcut(redact_hk.as_str(), move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                    let target = st.foreground.current_external();
+                    let live = st.read_live_clipboard_text(None);
+                    if !live.trim().is_empty() {
+                        let rules = st.get_settings().redactor_rules;
+                        let result = redact_text(&live, &rules);
+                        if st.write_raw_text_silent(&result.redacted).is_ok() {
+                            let _ = app_handle.emit("redactor-pasted", &result);
+                            if let Some(fg) = target {
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_millis(60));
+                                    send_targeted_paste(&fg);
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .is_ok()
+    };
+    if !redact_ok {
+        conflicts.push(settings.redact_hotkey.clone());
+    }
+
     HotkeyStatus {
         hotkey: settings.hotkey.clone(),
         hotkey_active: main_ok,
@@ -161,6 +196,8 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
         search_hotkey_active: search_ok,
         clear_hotkey: settings.clear_hotkey.clone(),
         clear_hotkey_active: clear_ok,
+        redact_hotkey: settings.redact_hotkey.clone(),
+        redact_hotkey_active: redact_ok,
         is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
         conflict_message: if conflicts.is_empty() {
             None
@@ -176,6 +213,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let sep1 = PredefinedMenuItem::separator(app)?;
     let pause5_item = MenuItem::with_id(app, "tray-pause-5", "暂停监控 5 分钟", true, None::<&str>)?;
     let resume_item = MenuItem::with_id(app, "tray-resume", "恢复剪贴板监控", true, None::<&str>)?;
+    let stop_queue_item = MenuItem::with_id(app, "tray-stop-queue", "停止连填队列", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let settings_item = MenuItem::with_id(app, "tray-settings", "设置与数据导入", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "tray-quit", "退出 ClipMaster", true, None::<&str>)?;
@@ -188,6 +226,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             &sep1,
             &pause5_item,
             &resume_item,
+            &stop_queue_item,
             &sep2,
             &settings_item,
             &quit_item,
@@ -218,6 +257,10 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 "tray-resume" => {
                     let ps = state.resume_monitoring();
                     let _ = app.emit("privacy-updated", &ps);
+                }
+                "tray-stop-queue" => {
+                    let qs = state.paste_queue.stop();
+                    let _ = app.emit("paste-queue-updated", &qs);
                 }
                 "tray-settings" => {
                     show_main_window(app, &state, "library");
@@ -278,6 +321,17 @@ pub fn run() {
                 AppState::initialize(Some(on_fg_change))
                     .expect("Failed to initialize ClipMaster Rust state"),
             );
+
+            // Start zero-bloat WinRT offline OCR background worker
+            let ocr_handle = handle.clone();
+            let ocr_state = state.clone();
+            let ocr_worker = OcrWorker::start(Arc::new(move |item_id, text| {
+                if ocr_state.set_item_ocr(&item_id, text) {
+                    let _ = ocr_handle.emit("history-updated", ocr_state.get_history());
+                }
+            }));
+            state.attach_ocr_worker(ocr_worker);
+
             app.manage(state.clone());
 
             // Setup Tray
@@ -351,6 +405,9 @@ pub fn run() {
                     if rolled || resumed {
                         let _ = bg_handle.emit("privacy-updated", bg_state.get_privacy_state());
                     }
+                    if bg_state.paste_queue.check_idle_timeout() {
+                        let _ = bg_handle.emit("paste-queue-updated", bg_state.paste_queue.snapshot());
+                    }
                 })
                 .ok();
 
@@ -394,6 +451,20 @@ pub fn run() {
             commands::minimize_window,
             commands::close_window,
             commands::toggle_maximize,
+            commands::get_ocr_status,
+            commands::run_ocr_for_item,
+            commands::backfill_image_ocr,
+            commands::preview_redaction,
+            commands::copy_redacted,
+            commands::get_active_target,
+            commands::get_smart_actions,
+            commands::run_smart_action,
+            commands::render_template_preview,
+            commands::get_paste_queue_state,
+            commands::start_paste_queue,
+            commands::advance_paste_queue,
+            commands::step_back_paste_queue,
+            commands::stop_paste_queue,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");

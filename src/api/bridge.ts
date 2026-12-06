@@ -6,9 +6,11 @@ import type {
   BatchUpdateItemPatch,
   ClipboardItem,
   ClipboardItemDraft,
+  ContextPasteNotice,
   CopyOptions,
   CreateItemResult,
   DeleteItemsResult,
+  ForegroundTarget,
   HotkeyStatus,
   ImageCacheCleanupResult,
   ImageInfoPayload,
@@ -16,9 +18,16 @@ import type {
   LegacyImportOptions,
   LegacyImportResult,
   LegacyInspectResult,
+  OcrStatus,
+  PasteQueueState,
   PrivacyState,
+  RedactionResult,
+  RedactorRules,
   Settings,
+  SmartActionExecResult,
+  SmartActionPreview,
   StorageHealth,
+  TemplateRenderResult,
   UpdateItemPatch,
   ViewMode,
 } from '../types/clipboard'
@@ -101,6 +110,67 @@ export const clipmasterAPI = {
     return typeof selected === 'string' ? selected : null
   },
 
+  pickDirectory: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      directory: true,
+      multiple: false,
+    })
+    return typeof selected === 'string' ? selected : null
+  },
+
+  // Feature 1: Offline OCR
+  getOcrStatus: () => invoke<OcrStatus>('get_ocr_status'),
+  runOcrForItem: (itemId: string) => invoke<string>('run_ocr_for_item', { itemId }),
+  backfillImageOcr: () => invoke<number>('backfill_image_ocr'),
+
+  // Feature 2: Privacy Redactor
+  previewRedaction: (text: string, rules?: RedactorRules) =>
+    invoke<RedactionResult>('preview_redaction', { text, rules: rules ?? null }),
+  copyRedacted: (opts: {
+    itemId?: string
+    rawText?: string
+    rules?: RedactorRules
+    pasteAfter?: boolean
+  }) =>
+    invoke<RedactionResult>('copy_redacted', {
+      itemId: opts.itemId ?? null,
+      rawText: opts.rawText ?? null,
+      rules: opts.rules ?? null,
+      pasteAfter: opts.pasteAfter ?? false,
+    }),
+
+  // Feature 3: Active Foreground Target
+  getActiveTarget: () => invoke<ForegroundTarget | null>('get_active_target'),
+
+  // Feature 4: Smart Actions & Pipelines
+  getSmartActions: (itemId?: string, rawText?: string) =>
+    invoke<SmartActionPreview[]>('get_smart_actions', {
+      itemId: itemId ?? null,
+      rawText: rawText ?? null,
+    }),
+  runSmartAction: (opts: {
+    itemId?: string
+    rawText?: string
+    actionId: string
+    pasteAfter?: boolean
+  }) =>
+    invoke<SmartActionExecResult>('run_smart_action', {
+      itemId: opts.itemId ?? null,
+      rawText: opts.rawText ?? null,
+      actionId: opts.actionId,
+      pasteAfter: opts.pasteAfter ?? false,
+    }),
+
+  // Feature 5: Dynamic Templates & Auto-Advance Paste Queue
+  renderTemplatePreview: (template: string) =>
+    invoke<TemplateRenderResult>('render_template_preview', { template }),
+  getPasteQueueState: () => invoke<PasteQueueState>('get_paste_queue_state'),
+  startPasteQueue: (ids: string[], autoAdvance = true, hideWindow = false) =>
+    invoke<PasteQueueState>('start_paste_queue', { ids, autoAdvance, hideWindow }),
+  advancePasteQueue: () => invoke<PasteQueueState>('advance_paste_queue'),
+  stepBackPasteQueue: () => invoke<PasteQueueState>('step_back_paste_queue'),
+  stopPasteQueue: () => invoke<PasteQueueState>('stop_paste_queue'),
+
   onHistoryUpdated: (cb: (history: ClipboardItem[]) => void): Promise<UnlistenFn> =>
     listen<ClipboardItem[]>('history-updated', (e) => cb(e.payload)),
   onSettingsUpdated: (cb: (settings: Settings) => void): Promise<UnlistenFn> =>
@@ -115,4 +185,14 @@ export const clipmasterAPI = {
   onShowSettings: (cb: () => void): Promise<UnlistenFn> => listen<void>('show-settings', () => cb()),
   onWindowMode: (cb: (mode: ViewMode) => void): Promise<UnlistenFn> =>
     listen<ViewMode>('window-mode', (e) => cb(e.payload)),
+  onActiveTargetChanged: (cb: (target: ForegroundTarget | null) => void): Promise<UnlistenFn> =>
+    listen<ForegroundTarget | null>('active-target-changed', (e) => cb(e.payload)),
+  onPasteQueueUpdated: (cb: (state: PasteQueueState) => void): Promise<UnlistenFn> =>
+    listen<PasteQueueState>('paste-queue-updated', (e) => cb(e.payload)),
+  onPasteQueueFinished: (cb: () => void): Promise<UnlistenFn> =>
+    listen<void>('paste-queue-finished', () => cb()),
+  onRedactorPasted: (cb: (res: RedactionResult) => void): Promise<UnlistenFn> =>
+    listen<RedactionResult>('redactor-pasted', (e) => cb(e.payload)),
+  onContextPasteApplied: (cb: (notice: ContextPasteNotice) => void): Promise<UnlistenFn> =>
+    listen<ContextPasteNotice>('context-paste-applied', (e) => cb(e.payload)),
 }

@@ -16,6 +16,8 @@ import PrivacyStatusBar from './components/PrivacyStatusBar'
 import ToastCenter from './components/ToastCenter'
 import QuickAddDialog from './components/QuickAddDialog'
 import QuickLookModal from './components/QuickLookModal'
+import SmartActionMenu from './components/SmartActionMenu'
+import RedactorDiffModal from './components/RedactorDiffModal'
 import CollectionsPanel from './components/CollectionsPanel'
 import StatsPanel from './components/StatsPanel'
 import SettingsPanel from './components/SettingsPanel'
@@ -36,6 +38,10 @@ function App() {
   const setViewMode = useClipboardStore((s) => s.setViewMode)
   const setActiveTab = useClipboardStore((s) => s.setActiveTab)
   const setQuickAddOpen = useClipboardStore((s) => s.setQuickAddOpen)
+  const setActiveTarget = useClipboardStore((s) => s.setActiveTarget)
+  const setPasteQueue = useClipboardStore((s) => s.setPasteQueue)
+  const setOcrStatus = useClipboardStore((s) => s.setOcrStatus)
+  const notify = useClipboardStore((s) => s.notify)
   const refreshLegacyInfo = useClipboardStore((s) => s.refreshLegacyInfo)
   const { t } = useI18n()
 
@@ -85,6 +91,11 @@ function App() {
           u6,
           u7,
           u8,
+          u9,
+          u10,
+          u11,
+          u12,
+          u13,
         ] = await Promise.all([
           clipmasterAPI.onHistoryUpdated((h) => mounted && setHistory(h)),
           clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
@@ -103,16 +114,37 @@ function App() {
             setViewMode('library')
             setActiveTab('settings')
           }),
+          clipmasterAPI.onActiveTargetChanged((target) => mounted && setActiveTarget(target)),
+          clipmasterAPI.onPasteQueueUpdated((q) => mounted && setPasteQueue(q)),
+          clipmasterAPI.onPasteQueueFinished(() => {
+            if (mounted) notify('连填队列已全部粘贴完成，自动退出监听', 'success')
+          }),
+          clipmasterAPI.onRedactorPasted((res) => {
+            if (mounted) {
+              notify(
+                res.totalRedactions > 0
+                  ? `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`
+                  : '未发现敏感信息，已直接粘贴',
+                'success',
+              )
+            }
+          }),
+          clipmasterAPI.onContextPasteApplied((notice) => {
+            if (mounted && notice.ruleLabel) notify(notice.ruleLabel, 'neutral')
+          }),
         ])
-        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8)
+        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13)
 
-        const [hist, cfg, priv, health, hk, ver] = await Promise.all([
+        const [hist, cfg, priv, health, hk, ver, target, pq, ocr] = await Promise.all([
           clipmasterAPI.getHistory(),
           clipmasterAPI.getSettings(),
           clipmasterAPI.getPrivacyState(),
           clipmasterAPI.getStorageHealth(),
           clipmasterAPI.getHotkeyStatus(),
           clipmasterAPI.getAppVersion(),
+          clipmasterAPI.getActiveTarget().catch(() => null),
+          clipmasterAPI.getPasteQueueState().catch(() => null),
+          clipmasterAPI.getOcrStatus().catch(() => null),
         ])
 
         if (!mounted) return
@@ -122,6 +154,9 @@ function App() {
         setStorageHealth(health)
         setHotkeyStatus(hk)
         setAppVersion(ver)
+        if (target) setActiveTarget(target)
+        if (pq) setPasteQueue(pq)
+        if (ocr) setOcrStatus(ocr)
         setLoaded(true)
 
         // Non-blocking background read-only scan for legacy Electron ClipMaster data
@@ -137,7 +172,21 @@ function App() {
       mounted = false
       unlisteners.forEach((fn) => fn())
     }
-  }, [refreshLegacyInfo, setActiveTab, setAppVersion, setHistory, setHotkeyStatus, setPrivacy, setSettings, setStorageHealth, setViewMode])
+    }, [
+    notify,
+    refreshLegacyInfo,
+    setActiveTab,
+    setActiveTarget,
+    setAppVersion,
+    setHistory,
+    setHotkeyStatus,
+    setOcrStatus,
+    setPasteQueue,
+    setPrivacy,
+    setSettings,
+    setStorageHealth,
+    setViewMode,
+  ])
 
   // Global in-app shortcuts (Ctrl+N new snippet, Esc hide in quick mode)
   useEffect(() => {
@@ -153,7 +202,11 @@ function App() {
       }
       if (e.key === 'Escape' && !isEditing) {
         const st = useClipboardStore.getState()
-        if (st.quickLookId) {
+        if (st.smartActionItemId) {
+          st.setSmartActionItemId(null)
+        } else if (st.redactorModalItemId) {
+          st.setRedactorModalItemId(null)
+        } else if (st.quickLookId) {
           st.setQuickLookId(null)
         } else if (st.quickAddOpen) {
           st.setQuickAddOpen(false)
@@ -231,6 +284,8 @@ function App() {
       <PrivacyStatusBar />
       <QuickAddDialog />
       <QuickLookModal />
+      <SmartActionMenu />
+      <RedactorDiffModal />
       <LegacyMigrationModal />
       <ToastCenter />
     </div>

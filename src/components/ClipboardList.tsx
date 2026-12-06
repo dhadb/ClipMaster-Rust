@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react'
-import { Eye, Sparkles } from 'lucide-react'
+import { Eye, Sparkles, Wand2 } from 'lucide-react'
 import { useClipboardStore } from '../store/clipboardStore'
 import { useI18n } from '../i18n'
 import ClipboardItemCard from './ClipboardItemCard'
@@ -33,6 +33,10 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
   const setSelectionMode = useClipboardStore((s) => s.setSelectionMode)
   const selectAllFiltered = useClipboardStore((s) => s.selectAllFiltered)
   const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
+  const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
+  const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
+  const smartActionItemId = useClipboardStore((s) => s.smartActionItemId)
+  const redactorModalItemId = useClipboardStore((s) => s.redactorModalItemId)
   const showPreview = useClipboardStore((s) => s.settings.showPreview)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
@@ -82,7 +86,18 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
         return
       }
 
-      if (isEditing) return
+      if (isEditing || smartActionItemId || redactorModalItemId) return
+
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'r' && selectedId) {
+        e.preventDefault()
+        setRedactorModalItemId(selectedId)
+        return
+      }
+      if (e.key === 'Tab' && selectedId && !selectionMode) {
+        e.preventDefault()
+        setSmartActionItemId(selectedId)
+        return
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && selectionMode) {
         e.preventDefault()
@@ -136,12 +151,16 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
     deleteItems,
     filteredHistory,
     notify,
+    redactorModalItemId,
     selectAllFiltered,
     selectedId,
     selectionMode,
     setQuickLookId,
+    setRedactorModalItemId,
     setSelectedId,
     setSelectionMode,
+    setSmartActionItemId,
+    smartActionItemId,
     t,
     variant,
   ])
@@ -234,9 +253,22 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
               className="text-[11.5px] line-clamp-2 break-all font-mono"
               style={{ color: 'var(--text-secondary)' }}
             >
-              {selectedItem.type === 'image' ? selectedItem.content : selectedItem.content.slice(0, 220)}
+              {selectedItem.type === 'image'
+                ? selectedItem.ocrText
+                  ? `[OCR] ${selectedItem.ocrText.slice(0, 180)}`
+                  : selectedItem.content
+                : selectedItem.content.slice(0, 220)}
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setSmartActionItemId(selectedItem.id)}
+            className="btn-secondary py-1 px-2 text-[11px] shrink-0"
+            title="按 Tab 呼出微型转换管道"
+          >
+            <Wand2 size={12} />
+            <span>Tab 转换</span>
+          </button>
           <button
             type="button"
             onClick={() => setQuickLookId(selectedItem.id)}

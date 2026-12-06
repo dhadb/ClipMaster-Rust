@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
   cleanTrackingUrl,
+  computeContextRelevance,
   createClipboardSearchIndex,
   getHighlightIndexes,
+  hasTemplateVariables,
   isVerificationCodeText,
   parseColorFormats,
   searchClipboardIndex,
 } from './search'
-import type { ClipboardItem } from '../types/clipboard'
+import type { ClipboardItem, ForegroundTarget } from '../types/clipboard'
 
 const sampleItems: ClipboardItem[] = [
   {
@@ -35,6 +37,29 @@ const sampleItems: ClipboardItem[] = [
     workspace: 'Chrome',
     sourceApplication: 'chrome',
     tags: ['产品'],
+  },
+  {
+    id: '3',
+    content: '[图片] abcd1234',
+    type: 'image',
+    timestamp: Date.now() - 2000,
+    firstTimestamp: Date.now() - 2000,
+    copyCount: 1,
+    pinned: false,
+    favorited: false,
+    imagePath: 'C:/images/abcd1234.png',
+    ocrText: '订单号 20261206998 支付报错 ERR_TIMEOUT',
+  },
+  {
+    id: '4',
+    content: '请帮我审查下面代码：\n\n{{clipboard_redacted}}',
+    type: 'text',
+    timestamp: Date.now() - 3000,
+    firstTimestamp: Date.now() - 3000,
+    copyCount: 2,
+    pinned: false,
+    favorited: true,
+    tags: ['AI'],
   },
 ]
 
@@ -72,5 +97,64 @@ describe('search & helpers', () => {
     expect(isVerificationCodeText('8888')).toBe(false)
     expect(isVerificationCodeText('1234')).toBe(false)
     expect(isVerificationCodeText('592813')).toBe(true)
+  })
+
+  it('searches image screenshots via offline OCR text and pinyin', () => {
+    const idx = createClipboardSearchIndex(sampleItems)
+    expect(searchClipboardIndex(idx, 'ERR_TIMEOUT').has('3')).toBe(true)
+    expect(searchClipboardIndex(idx, '订单号').has('3')).toBe(true)
+    expect(searchClipboardIndex(idx, 'ddh').has('3')).toBe(true) // pinyin search on OCR image!
+    expect(searchClipboardIndex(idx, 'has:ocr').has('3')).toBe(true)
+    expect(searchClipboardIndex(idx, 'has:ocr').has('1')).toBe(false)
+  })
+
+  it('detects dynamic template variables and supports has:template', () => {
+    expect(hasTemplateVariables('hello {{clipboard}}')).toBe(true)
+    expect(hasTemplateVariables('today {{date:YYYY/MM/DD}}')).toBe(true)
+    expect(hasTemplateVariables('plain text')).toBe(false)
+    const idx = createClipboardSearchIndex(sampleItems)
+    expect(searchClipboardIndex(idx, 'has:template').has('4')).toBe(true)
+    expect(searchClipboardIndex(idx, 'has:template').has('1')).toBe(false)
+  })
+
+  it('boosts code items in IDE and links/templates in browser', () => {
+    const now = Date.now()
+    const codeItem: ClipboardItem = {
+      ...sampleItems[0],
+      timestamp: now - 30 * 60_000,
+      pinned: false,
+    }
+    const linkItem: ClipboardItem = {
+      id: 'link-1',
+      content: 'https://chat.openai.com',
+      type: 'link',
+      timestamp: now - 30 * 60_000,
+      firstTimestamp: now - 30 * 60_000,
+      copyCount: 1,
+      pinned: false,
+      favorited: false,
+    }
+    const vscodeTarget: ForegroundTarget = {
+      hwnd: '1',
+      processId: 10,
+      processName: 'Code',
+      applicationKey: 'code',
+      workspace: 'VS Code',
+      capturedAt: now,
+    }
+    const chromeTarget: ForegroundTarget = {
+      hwnd: '2',
+      processId: 11,
+      processName: 'chrome',
+      applicationKey: 'chrome',
+      workspace: 'Chrome',
+      capturedAt: now,
+    }
+    expect(computeContextRelevance(codeItem, vscodeTarget, now)).toBeGreaterThan(
+      computeContextRelevance(linkItem, vscodeTarget, now),
+    )
+    expect(computeContextRelevance(linkItem, chromeTarget, now)).toBeGreaterThan(
+      computeContextRelevance(codeItem, chromeTarget, now),
+    )
   })
 })

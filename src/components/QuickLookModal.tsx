@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react'
-import { Copy, X, Zap } from 'lucide-react'
+import { Copy, ScanText, ShieldCheck, Wand2, X, Zap } from 'lucide-react'
 import { useClipboardStore } from '../store/clipboardStore'
 import { useI18n } from '../i18n'
 import ImagePreview from './ImagePreview'
@@ -9,6 +9,10 @@ const QuickLookModal: React.FC = () => {
   const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
   const history = useClipboardStore((s) => s.history)
   const copyItem = useClipboardStore((s) => s.copyItem)
+  const copyRawText = useClipboardStore((s) => s.copyRawText)
+  const runOcrForItem = useClipboardStore((s) => s.runOcrForItem)
+  const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
+  const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
   const viewMode = useClipboardStore((s) => s.viewMode)
   const notify = useClipboardStore((s) => s.notify)
   const { t, typeLabel } = useI18n()
@@ -66,11 +70,27 @@ const QuickLookModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex-1 overflow-auto p-4 selectable-text">
+        <div className="flex-1 overflow-auto p-4 selectable-text space-y-3">
           {item.type === 'image' ? (
-            <div className="flex justify-center">
-              <ImagePreview imagePath={item.imagePath} size="detail" className="max-h-[55vh] w-auto" />
-            </div>
+            <>
+              <div className="flex justify-center">
+                <ImagePreview imagePath={item.imagePath} size="detail" className="max-h-[48vh] w-auto" />
+              </div>
+              {item.ocrText?.trim() && (
+                <div
+                  className="p-3 rounded-xl space-y-1.5"
+                  style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
+                >
+                  <div className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--color-success)' }}>
+                    <ScanText size={13} />
+                    <span>图中文字 (离线 OCR)</span>
+                  </div>
+                  <pre className="text-[12px] leading-relaxed whitespace-pre-wrap break-words font-sans" style={{ color: 'var(--text-primary)' }}>
+                    {item.ocrText}
+                  </pre>
+                </div>
+              )}
+            </>
           ) : (
             <pre
               className={`text-[12.5px] leading-relaxed whitespace-pre-wrap break-words ${
@@ -91,18 +111,70 @@ const QuickLookModal: React.FC = () => {
             按 Space 或 Esc 关闭速览
           </span>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                void copyItem(item.id, { plainTextOnly: true }).then((ok) => {
-                  if (ok) notify(t('toast.copiedPlain'), 'success')
-                  setQuickLookId(null)
-                })
-              }}
-              className="btn-secondary py-1.5 text-[11.5px]"
-            >
-              <span>复制纯文本</span>
-            </button>
+            {item.type === 'image' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (item.ocrText?.trim()) {
+                    void copyRawText(item.ocrText).then((ok) => {
+                      if (ok) notify('已一键复制图中文字', 'success')
+                      setQuickLookId(null)
+                    })
+                  } else {
+                    void runOcrForItem(item.id).then((txt) => {
+                      if (txt.trim()) {
+                        void copyRawText(txt).then((ok) => ok && notify('识别完成，已复制图中文字', 'success'))
+                      } else {
+                        notify('未识别到可读文字', 'warning')
+                      }
+                    })
+                  }
+                }}
+                className="btn-secondary py-1.5 text-[11.5px]"
+              >
+                <ScanText size={13} />
+                <span>一键复制图中文字</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = item.id
+                    setQuickLookId(null)
+                    setSmartActionItemId(id)
+                  }}
+                  className="btn-secondary py-1.5 text-[11.5px]"
+                >
+                  <Wand2 size={13} />
+                  <span>Tab 转换</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = item.id
+                    setQuickLookId(null)
+                    setRedactorModalItemId(id)
+                  }}
+                  className="btn-secondary py-1.5 text-[11.5px]"
+                >
+                  <ShieldCheck size={13} />
+                  <span>脱敏对比</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyItem(item.id, { plainTextOnly: true }).then((ok) => {
+                      if (ok) notify(t('toast.copiedPlain'), 'success')
+                      setQuickLookId(null)
+                    })
+                  }}
+                  className="btn-secondary py-1.5 text-[11.5px]"
+                >
+                  <span>复制纯文本</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => {

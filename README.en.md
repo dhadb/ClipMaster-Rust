@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/github/v/release/dhadb/ClipMaster-Rust?label=version&color=6d5dfc" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0ea5e9" alt="Platform" />
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-f97316" alt="Rust + Tauri v2" />
-  <img src="https://img.shields.io/badge/installer-2.85%20MB-22c55e" alt="Installer Size" />
+  <img src="https://img.shields.io/badge/UI-v2%20Raycast%20%C3%97%20Linear-8b5cf6" alt="UI v2" />
   <img src="https://img.shields.io/badge/privacy-local--first-10b981" alt="Local First" />
 </p>
 
@@ -30,73 +30,58 @@
 
 ## Overview
 
-**ClipMaster Rust** is a lightweight, local-first clipboard manager for Windows built with **Rust, Tauri v2, native Win32 APIs, and an encrypted SQLite WAL storage engine**. Everything stays strictly on your machine with zero cloud sync or telemetry—packing a **2.85 MB installer** (**7.38 MB standalone portable binary**), zero-polling clipboard capture, and sub-5ms quick paste.
+**ClipMaster Rust** is an ultra-lightweight, 100% local-first clipboard manager for Windows built with **Rust, Tauri v2, native Win32/WinRT APIs, and an encrypted SQLite WAL engine**. Version **2.0.0** introduces a complete **UI v2 redesign (Raycast × Linear aesthetic)** together with five native offline productivity engines.
 
 ## Key Features
 
-- **Ultra-Lightweight**: Built on Rust + Tauri v2 (reusing Windows WebView2)—**2.85 MB NSIS installer**, **7.38 MB portable exe**, and minimal idle RAM footprint.
-- **Zero-Polling Native Win32 Core**:
-  - Event-driven clipboard monitoring via `AddClipboardFormatListener` (`WM_CLIPBOARDUPDATE`) for plain text, HTML, RTF, Explorer file lists (`CF_HDROP`), and images (`PNG` / `CF_DIBV5` / `CF_DIB`) at 0% idle CPU;
-  - Real-time foreground application & workspace tracking via `SetWinEventHook` without spawning external scripts;
-  - Direct `SetForegroundWindow` + `SendInput` instant quick paste, including `Shift + Enter` for **Paste as Plain Text**.
-- **Encrypted Local Storage & Legacy Compatibility**:
-  - Stored independently in `%AppData%\ClipMaster-Rust\` using **SQLite WAL atomic transactions** with **Windows DPAPI + AES-256-GCM** encryption for both records and cached images;
-  - Built-in **strictly read-only importer** for existing [ClipMaster (Electron)](https://github.com/dhadb/ClipMaster) databases and encrypted image caches (`v10` / `CMENC1v10`) without ever modifying legacy files, plus compatible JSON metadata import/export.
-- **Dual-Mode Modern Workspace**:
-  - **Quick Paste Mode**: Compact Spotlight-style palette with seamless `↑`/`↓` navigation straight from the search box, `Enter` instant paste, `Alt+1..9` direct paste, and `Space` Quick Look modal;
-  - **Three-Column Library Mode**: Workspace navigation rail, date-grouped card stream, and a type-aware rich inspector (interactive Color swatches with HEX/RGB/HSL copy, JSON pretty/minify copy, tracking-parameter URL cleaner, Markdown raw/rendered toggle, Save Image as PNG, inline tags & workspace editing).
-- **Privacy Guard & Personalization**:
-  - Automatically skips sensitive secrets (API keys, JWTs, private keys), payment cards (Luhn check), and national ID numbers; supports per-app blocklist, linear-time regex ignore rules, and timed / current-app pause;
-  - 8 handcrafted themes, 5 accent palettes, Windows 11 Mica/Acrylic vibrancy toggle, list density controls, and full Chinese / English UI support.
+### Redesigned UI v2 (Raycast × Linear)
+- Rebuilt with **Radix UI + Framer Motion + Sonner + Recharts + Prism** featuring borderless high-signal rows, sticky date headers, and fluid micro-interactions.
+- **Studio Inspector**: Syntax-highlighted code blocks with line numbers, Color Studio with WCAG contrast & 5-shade tonal strip, OTP cards, Markdown preview, checkerboard image canvas, and Recharts 24-hour activity area charts.
+- **8 Calibrated Themes + 5 Accent Palettes** with Windows 11 Mica/Acrylic vibrancy and full Chinese / English support.
 
-## Quick Start
+### Five Native Offline Power Engines
+1. **Zero-Bloat Offline Image OCR**: Uses Windows native WinRT `Media.Ocr` with zero extra runtime weight. Automatically extracts & encrypts text from screenshots so you can search images by keyword or Pinyin (`has:ocr`) and copy image text in one click.
+2. **One-Click Privacy Redactor (`Ctrl + Shift + R`)**: Locally masks 10 sensitive categories (private keys, JWTs, API keys, passwords, Luhn payment cards, ID numbers, emails, phones, IPv4, user paths) with a red/green side-by-side diff modal—safe for sharing logs/code with AI tools or teammates.
+3. **Context-Aware Smart Paste**: Adapts formatting to the active target app—strips rich HTML in chat apps (WeChat/Feishu/QQ), cleans PDF line-breaks and normalizes Windows paths in IDEs/terminals, and auto-saves pasted screenshots as `![img](assets/clip-xxxx.png)` in Obsidian/Typora/Notion, plus smart context ranking.
+4. **Smart Actions Pipeline (`Tab`)**: Instant local Rust transforms—Unix timestamp ↔ date, JSON → TypeScript / Rust Struct / YAML, URL tracker stripping (with optional on-copy auto-clean), JWT decoding with expiration status, Base64/URL encode-decode, and PDF reflow + CJK spacing.
+5. **Auto-Advance Paste Queue & Dynamic Prompt Templates**: Select multiple items to start an on-demand `WH_KEYBOARD_LL` paste queue where every `Ctrl + V` advances to the next entry; build reusable prompt templates with `{{clipboard}}`, `{{clipboard_redacted}}`, `{{date}}`, `{{datetime}}`, `{{uuid}}`, and `{{app}}`.
 
-1. Download from [Releases](https://github.com/dhadb/ClipMaster-Rust/releases/latest):
-   - **Windows Installer**: `ClipMaster-Rust-Setup-<version>.exe` (~2.85 MB)
-   - **Portable Executable**: `ClipMaster-Rust-Portable-<version>.exe` (~7.38 MB, no installation required)
-2. *(Optional)* Verify integrity with `checksums.sha256`:
-   ```powershell
-   Get-FileHash -Algorithm SHA256 .\ClipMaster-Rust-Setup-1.0.0.exe
-   ```
-3. Launch ClipMaster. If existing local ClipMaster data is detected, you can safely import it read-only in one click.
+### Native Core & Local Security
+- **Zero-Polling Win32 Core**: Event-driven `AddClipboardFormatListener` capture, `SetWinEventHook` foreground tracking, and sub-5ms `SendInput` quick paste.
+- **Encrypted SQLite WAL + Legacy Importer**: Stored independently in `%AppData%\ClipMaster-Rust\` (Windows DPAPI + AES-256-GCM) with a strictly read-only importer for existing [ClipMaster (Electron)](https://github.com/dhadb/ClipMaster) databases and encrypted image caches.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action | Notes |
 | --- | --- | --- |
-| `Alt + Shift + V` | Toggle Quick Paste panel | Switchable to `Ctrl + Shift + V` in Settings → Hotkeys |
+| `Alt + Shift + V` | Toggle Quick Paste | Switchable to `Ctrl + Shift + V` in Settings → Shortcuts |
 | `Alt + Shift + F` | Open & focus search | Switchable to `Ctrl + Shift + F` |
+| `Ctrl + Shift + R` | Global Redact & Paste | Redacts current clipboard and pastes immediately |
 | `Alt + Shift + Delete` | Clear unprotected history | Switchable to `Ctrl + Shift + Delete` |
-| `↑` / `↓` | Select previous / next item | Works directly while typing in the search bar |
-| `Enter` / `Shift + Enter` | Quick Paste / Paste Plain Text | Auto-pastes into the previous active window in Quick mode |
+| `↑` / `↓` | Select previous / next item | Works directly inside the search input |
+| `Enter` / `Shift + Enter` | Quick Paste / Paste Plain Text | Auto-pastes into the previous window in Quick mode |
+| `Tab` | Open Smart Actions Pipeline | Live transform preview & instant paste |
+| `Space` | Quick Look modal | Press `Space` or `Esc` to close |
 | `Alt + 1` – `Alt + 9` | Instant paste Nth item | Top 9 items in Quick Paste mode |
-| `Space` | Quick Look full preview | Press `Space` or `Esc` to close |
-| `Ctrl + F` / `Ctrl + K` | Focus command search | Supports fuzzy, offline Pinyin, `#tag`, `type:`, `is:`, `app:` |
-| `Ctrl + N` | New custom snippet | Save reusable text, templates, or commands |
+| `Ctrl + F` / `Ctrl + K` | Focus search | Supports fuzzy, Pinyin, `#tag`, `type:`, `is:`, `has:ocr`, `has:template` |
+| `Ctrl + N` | New snippet / dynamic template | Includes variable chips & starter AI prompts |
 
 ## Development & Build
 
-### Prerequisites
-
-- Rust 1.80+ & Cargo
-- Node.js 20+ & pnpm
-- Windows 10 / 11 (with WebView2)
-
-### Commands
-
 ```powershell
-# Install frontend dependencies
+# Install dependencies
 pnpm install
 
-# Start development mode with hot reload
+# Start UI v2 dev server with Tauri
 pnpm run tauri:dev
 
 # Typecheck & run tests
 pnpm run typecheck
+pnpm run typecheck:v2
 pnpm test
 cargo test --manifest-path .\src-tauri\Cargo.toml
 
-# Build standalone portable executable (src-tauri/target/release/clipmaster-rust.exe)
+# Build standalone portable executable
 pnpm exec tauri build --no-bundle
 
 # Build Windows NSIS installer

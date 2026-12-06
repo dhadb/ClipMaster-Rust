@@ -61,6 +61,8 @@ pub struct ClipboardItem {
     pub files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
 }
 
 fn default_copy_count() -> i64 {
@@ -103,6 +105,105 @@ fn default_true() -> bool {
     true
 }
 
+fn default_redact_hotkey() -> String {
+    "CommandOrControl+Shift+R".to_string()
+}
+
+fn default_ide_path_mode() -> String {
+    "forward-slash".to_string()
+}
+
+pub fn default_markdown_assets_dir() -> String {
+    dirs::picture_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("ClipMaster-Assets")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn default_markdown_link_prefix() -> String {
+    "assets/".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactorRules {
+    #[serde(default = "default_true")]
+    pub private_keys: bool,
+    #[serde(default = "default_true")]
+    pub jwt: bool,
+    #[serde(default = "default_true")]
+    pub api_keys: bool,
+    #[serde(default = "default_true")]
+    pub kv_secrets: bool,
+    #[serde(default = "default_true")]
+    pub emails: bool,
+    #[serde(default = "default_true")]
+    pub phones: bool,
+    #[serde(default = "default_true")]
+    pub payment_cards: bool,
+    #[serde(default = "default_true")]
+    pub id_numbers: bool,
+    #[serde(default = "default_true")]
+    pub ip_addresses: bool,
+    #[serde(default = "default_true")]
+    pub user_paths: bool,
+}
+
+impl Default for RedactorRules {
+    fn default() -> Self {
+        Self {
+            private_keys: true,
+            jwt: true,
+            api_keys: true,
+            kv_secrets: true,
+            emails: true,
+            phones: true,
+            payment_cards: true,
+            id_numbers: true,
+            ip_addresses: true,
+            user_paths: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextPasteSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub strip_rich_in_chat: bool,
+    #[serde(default = "default_true")]
+    pub clean_pdf_in_ide: bool,
+    #[serde(default = "default_ide_path_mode")]
+    pub ide_path_mode: String,
+    #[serde(default = "default_true")]
+    pub markdown_image_enabled: bool,
+    #[serde(default = "default_markdown_assets_dir")]
+    pub markdown_assets_dir: String,
+    #[serde(default = "default_markdown_link_prefix")]
+    pub markdown_link_prefix: String,
+    #[serde(default = "default_true")]
+    pub smart_ranking: bool,
+}
+
+impl Default for ContextPasteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            strip_rich_in_chat: true,
+            clean_pdf_in_ide: true,
+            ide_path_mode: default_ide_path_mode(),
+            markdown_image_enabled: true,
+            markdown_assets_dir: default_markdown_assets_dir(),
+            markdown_link_prefix: default_markdown_link_prefix(),
+            smart_ranking: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -110,6 +211,8 @@ pub struct Settings {
     pub hotkey: String,
     pub search_hotkey: String,
     pub clear_hotkey: String,
+    #[serde(default = "default_redact_hotkey")]
+    pub redact_hotkey: String,
     pub auto_start: bool,
     pub minimize_to_tray: bool,
     pub theme: String,
@@ -137,6 +240,14 @@ pub struct Settings {
     pub auto_check_updates: bool,
     #[serde(default = "default_true")]
     pub vibrancy_enabled: bool,
+    #[serde(default = "default_true")]
+    pub ocr_enabled: bool,
+    #[serde(default)]
+    pub redactor_rules: RedactorRules,
+    #[serde(default)]
+    pub context_paste: ContextPasteSettings,
+    #[serde(default)]
+    pub auto_clean_urls: bool,
 }
 
 impl Default for Settings {
@@ -147,6 +258,7 @@ impl Default for Settings {
             hotkey: "Alt+Shift+V".to_string(),
             search_hotkey: "Alt+Shift+F".to_string(),
             clear_hotkey: "Alt+Shift+Delete".to_string(),
+            redact_hotkey: default_redact_hotkey(),
             auto_start: false,
             minimize_to_tray: true,
             theme: "graphite".to_string(),
@@ -173,6 +285,10 @@ impl Default for Settings {
             verification_code_ttl_minutes: 10,
             auto_check_updates: false,
             vibrancy_enabled: true,
+            ocr_enabled: true,
+            redactor_rules: RedactorRules::default(),
+            context_paste: ContextPasteSettings::default(),
+            auto_clean_urls: false,
         }
     }
 }
@@ -201,6 +317,18 @@ impl Settings {
         }
         if self.clear_hotkey.trim().is_empty() {
             self.clear_hotkey = "Alt+Shift+Delete".to_string();
+        }
+        if self.redact_hotkey.trim().is_empty() {
+            self.redact_hotkey = default_redact_hotkey();
+        }
+        if !matches!(
+            self.context_paste.ide_path_mode.as_str(),
+            "off" | "forward-slash" | "quoted" | "forward-slash-quoted"
+        ) {
+            self.context_paste.ide_path_mode = default_ide_path_mode();
+        }
+        if self.context_paste.markdown_assets_dir.trim().is_empty() {
+            self.context_paste.markdown_assets_dir = default_markdown_assets_dir();
         }
         if !VALID_THEMES.contains(&self.theme.as_str()) {
             self.theme = "graphite".to_string();
@@ -277,7 +405,7 @@ pub fn sanitize_saved_filters(input: Vec<SavedFilter>) -> Vec<SavedFilter> {
         if f.time_filter != "today" && f.time_filter != "week" {
             f.time_filter = "all".to_string();
         }
-        if f.sort_mode != "oldest" && f.sort_mode != "most-used" {
+        if f.sort_mode != "oldest" && f.sort_mode != "most-used" && f.sort_mode != "smart" {
             f.sort_mode = "newest".to_string();
         }
         out.push(f);
@@ -500,6 +628,10 @@ pub struct HotkeyStatus {
     pub search_hotkey_active: bool,
     pub clear_hotkey: String,
     pub clear_hotkey_active: bool,
+    #[serde(default = "default_redact_hotkey")]
+    pub redact_hotkey: String,
+    #[serde(default)]
+    pub redact_hotkey_active: bool,
     pub is_coexistence_mode: bool,
     pub conflict_message: Option<String>,
 }
@@ -532,11 +664,100 @@ pub struct BatchUpdateItemPatch {
     pub add_tags: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CopyOptions {
     #[serde(default)]
     pub paste_after_copy: bool,
     #[serde(default)]
     pub plain_text_only: bool,
+    #[serde(default)]
+    pub apply_context_transform: Option<bool>,
+    #[serde(default)]
+    pub raw_template: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrStatus {
+    pub available: bool,
+    pub active_language: Option<String>,
+    pub available_languages: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactionSpan {
+    pub kind: String,
+    pub label: String,
+    pub original_start: usize,
+    pub original_end: usize,
+    pub redacted_start: usize,
+    pub redacted_end: usize,
+    pub original_text: String,
+    pub replacement: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactionResult {
+    pub original: String,
+    pub redacted: String,
+    pub spans: Vec<RedactionSpan>,
+    pub total_redactions: usize,
+    pub counts_by_kind: std::collections::HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartActionPreview {
+    pub id: String,
+    pub category: String,
+    pub title: String,
+    pub subtitle: String,
+    pub preview: String,
+    pub badge: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartActionExecResult {
+    pub action_id: String,
+    pub title: String,
+    pub output: String,
+    pub pasted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasteQueueEntrySummary {
+    pub id: String,
+    pub preview: String,
+    #[serde(rename = "type")]
+    pub item_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PasteQueueState {
+    pub active: bool,
+    pub auto_advance: bool,
+    pub current_index: usize,
+    pub total: usize,
+    pub entries: Vec<PasteQueueEntrySummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateRenderResult {
+    pub is_template: bool,
+    pub rendered: String,
+    pub variables: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextPasteNotice {
+    pub target_app: String,
+    pub rule_label: String,
 }
