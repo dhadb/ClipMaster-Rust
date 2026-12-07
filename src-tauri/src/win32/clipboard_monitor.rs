@@ -264,12 +264,13 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
     let text = read_unicode_text().unwrap_or_default();
     let html = read_c_string_format(cf_html());
     let rtf = read_c_string_format(cf_rtf());
-    let image_png = if record_images && text.is_empty() && html.is_none() {
-        read_clipboard_image_png()
-    } else if record_images
-        && (unsafe { IsClipboardFormatAvailable(cf_png()).is_ok() }
-            || unsafe { IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok() })
+    let image_png = if record_images
         && text.is_empty()
+        && (html.is_none()
+            || unsafe {
+                IsClipboardFormatAvailable(cf_png()).is_ok()
+                    || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok()
+            })
     {
         read_clipboard_image_png()
     } else {

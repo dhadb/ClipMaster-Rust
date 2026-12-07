@@ -65,12 +65,11 @@ pub fn classify_content(text: &str) -> &'static str {
     if trimmed.len() < 50 && re_number().is_match(trimmed) && trimmed.chars().any(|c| c.is_ascii_digit()) {
         return "number";
     }
-    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
     {
-        if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
-            return "json";
-        }
+        return "json";
     }
     if re_markdown().is_match(trimmed) {
         return "markdown";
@@ -216,7 +215,7 @@ pub fn retain_history_items(
             .then_with(|| b.favorited.cmp(&a.favorited))
             .then_with(|| b.timestamp.cmp(&a.timestamp))
     });
-    normal.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    normal.sort_by_key(|b| std::cmp::Reverse(b.timestamp));
 
     let max_normal = max_history.saturating_sub(protected.len());
     if normal.len() > max_normal {

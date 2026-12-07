@@ -1,25 +1,32 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { motion } from 'framer-motion'
 import {
-  Search,
-  X,
-  SlidersHorizontal,
   BookmarkPlus,
-  RotateCcw,
-  Star,
-  Code2,
-  Link2,
-  FileImage,
   Braces,
-  FolderOpen,
-  Palette,
-  Type,
   Clock3,
+  Code2,
+  FileImage,
+  FolderOpen,
+  Link2,
+  Palette,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
   Sparkles,
+  Star,
+  Type,
+  X,
 } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { classifyTargetCategory } from '../utils/search'
-import { useI18n } from '../i18n'
-import type { SortMode, TimeFilter } from '../types/clipboard'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import type { SortMode, TimeFilter } from '@/types/clipboard'
+import { useTx } from '@/lib/text'
+import { cn } from '@/lib/cn'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Separator } from '@/components/ui/separator'
+import { ActionTooltip } from '@/components/ui/tooltip'
 
 const QUICK_CHIPS = [
   { id: null as string | null, icon: Type, key: 'search.allTypes' },
@@ -32,16 +39,16 @@ const QUICK_CHIPS = [
 ] as const
 
 const SYNTAX_HINTS = [
-  { token: 'is:pinned', desc: '仅置顶' },
-  { token: 'is:favorite', desc: '仅收藏' },
-  { token: 'type:code', desc: '代码片段' },
-  { token: 'type:json', desc: 'JSON 数据' },
-  { token: 'type:link', desc: '网页链接' },
-  { token: 'type:image', desc: '图片记录' },
-  { token: 'has:rich', desc: '含富文本' },
-  { token: 'has:ocr', desc: '含 OCR 识字图' },
-  { token: 'has:template', desc: '动态模板' },
-  { token: 'has:files', desc: '本地文件' },
+  { token: 'is:pinned', zh: '仅置顶', en: 'Pinned' },
+  { token: 'is:favorite', zh: '仅收藏', en: 'Favorited' },
+  { token: 'type:code', zh: '代码片段', en: 'Code' },
+  { token: 'type:json', zh: 'JSON 数据', en: 'JSON' },
+  { token: 'type:link', zh: '网页链接', en: 'Links' },
+  { token: 'type:image', zh: '图片记录', en: 'Images' },
+  { token: 'has:rich', zh: '含富文本', en: 'Rich text' },
+  { token: 'has:files', zh: '本地文件', en: 'Files' },
+  { token: 'has:ocr', zh: '含图内文字', en: 'Image OCR' },
+  { token: 'has:template', zh: '动态模板', en: 'Templates' },
 ]
 
 const SearchBar: React.FC = () => {
@@ -64,20 +71,18 @@ const SearchBar: React.FC = () => {
   const setTimeFilter = useClipboardStore((s) => s.setTimeFilter)
   const workspaceFilter = useClipboardStore((s) => s.workspaceFilter)
   const resetFilters = useClipboardStore((s) => s.resetFilters)
-  const activeTarget = useClipboardStore((s) => s.activeTarget)
-  const contextBypassOnce = useClipboardStore((s) => s.contextBypassOnce)
-  const setContextBypassOnce = useClipboardStore((s) => s.setContextBypassOnce)
-  const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
-  const contextPasteEnabled = useClipboardStore((s) => s.settings.contextPaste.enabled)
   const recentSearches = useClipboardStore((s) => s.settings.recentSearches)
   const savedFilters = useClipboardStore((s) => s.settings.savedFilters)
   const updateSettings = useClipboardStore((s) => s.updateSettings)
+  const activeTarget = useClipboardStore((s) => s.activeTarget)
+  const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
+  const tx = useTx()
 
   const [local, setLocal] = useState(searchQuery)
   const [focused, setFocused] = useState(false)
-  const [showFilters, setShowFilters] = useState(false)
+  const [filterOpen, setFilterOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -123,7 +128,6 @@ const SearchBar: React.FC = () => {
     inputRef.current?.focus()
   }, [setSearchQuery])
 
-  // Seamless keyboard-first navigation directly from the search input!
   const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
@@ -181,7 +185,9 @@ const SearchBar: React.FC = () => {
 
   const saveCurrentFilter = () => {
     const q = local.trim().slice(0, 160)
-    const label = (q || filterType || (timeFilter === 'today' ? '今天' : timeFilter === 'week' ? '近 7 天' : '常用筛选')).slice(0, 32)
+    const fallbackLabel =
+      timeFilter === 'today' ? t('search.timeToday') : timeFilter === 'week' ? t('search.timeWeek') : tx('常用筛选', 'Saved Filter')
+    const label = (q || filterType || fallbackLabel).slice(0, 32)
     const newFilter = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       label,
@@ -191,97 +197,22 @@ const SearchBar: React.FC = () => {
       sortMode,
     }
     void updateSettings({ savedFilters: [...savedFilters, newFilter].slice(-24) })
-    notify(`已保存智能集合「${label}」`, 'success')
+    notify(tx(`已保存智能集合「${label}」`, `Saved collection "${label}"`), 'success')
+    setFilterOpen(false)
   }
 
   const hasActiveFilter = Boolean(local || filterType || workspaceFilter || timeFilter !== 'all' || sortMode !== 'newest')
   const showSyntaxSuggestions = focused && (local.endsWith(':') || local.endsWith('#') || local.trim() === '?')
-  const targetCategory = classifyTargetCategory(activeTarget?.applicationKey)
-  const targetHint =
-    targetCategory === 'chat'
-      ? '纯文本去格式'
-      : targetCategory === 'ide'
-        ? '代码/路径优化'
-        : targetCategory === 'markdown'
-          ? '图片自动转 MD'
-          : targetCategory === 'browser'
-            ? '链接/回复优先'
-            : '智能粘贴'
 
   return (
-    <div className="px-3 pt-2.5 pb-2 space-y-2 shrink-0" style={{ borderBottom: '1px solid var(--border-divider)' }}>
-      {/* Context-Aware Target Banner in Quick Paste Mode */}
-      {viewMode === 'quick' && activeTarget && (
-        <div
-          className="px-2.5 py-1 rounded-lg flex items-center justify-between gap-2 text-[11px]"
-          style={{
-            background: 'color-mix(in srgb, var(--color-primary) 11%, var(--bg-surface))',
-            border: '1px solid color-mix(in srgb, var(--color-primary) 26%, transparent)',
-          }}
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Sparkles size={11.5} className="shrink-0" style={{ color: 'var(--color-primary-light)' }} />
-            <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-              贴往 {activeTarget.workspace}
-            </span>
-            {contextPasteEnabled && !contextBypassOnce && (
-              <span className="truncate opacity-80" style={{ color: 'var(--color-primary-light)' }}>
-                · {targetHint}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSortMode(sortMode === 'smart' ? 'newest' : 'smart')}
-              className="px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors"
-              style={{
-                background:
-                  sortMode === 'smart'
-                    ? 'color-mix(in srgb, var(--color-primary) 25%, transparent)'
-                    : 'var(--bg-elevated)',
-                color: sortMode === 'smart' ? 'var(--color-primary-light)' : 'var(--text-tertiary)',
-              }}
-              title="切换上下文智能排序 / 按时间排序"
-            >
-              {sortMode === 'smart' ? '智能排序' : '按时间'}
-            </button>
-            {contextPasteEnabled && (
-              <button
-                type="button"
-                onClick={() => setContextBypassOnce(!contextBypassOnce)}
-                className="px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors"
-                style={{
-                  background: contextBypassOnce ? 'color-mix(in srgb, var(--color-warning) 22%, transparent)' : 'var(--bg-elevated)',
-                  color: contextBypassOnce ? 'var(--color-warning)' : 'var(--text-tertiary)',
-                }}
-                title="临时跳过本次自动变形，原样粘贴"
-              >
-                {contextBypassOnce ? '已跳过变形' : '原样贴'}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Main Command Search Input */}
-      <div
-        className="relative flex items-center gap-2 px-3 h-10 rounded-xl transition-all"
-        style={{
-          background: 'var(--bg-input)',
-          border: focused
-            ? '1px solid color-mix(in srgb, var(--color-primary) 70%, transparent)'
-            : '1px solid var(--border-card)',
-          boxShadow: focused
-            ? '0 0 0 3px color-mix(in srgb, var(--color-primary) 16%, transparent)'
-            : 'none',
-        }}
-      >
+    <div className="shrink-0 border-b border-border bg-background">
+      {/* Borderless Raycast-style Command Search Row */}
+      <div className="relative flex h-12 items-center gap-2.5 px-4">
         <Search
-          size={15}
-          className="shrink-0 transition-colors"
-          style={{ color: focused ? 'var(--color-primary-light)' : 'var(--text-tertiary)' }}
+          className={cn('h-4 w-4 shrink-0 transition-colors', focused ? 'text-primary' : 'text-muted-foreground')}
+          strokeWidth={1.75}
         />
+
         <input
           ref={inputRef}
           type="text"
@@ -291,56 +222,156 @@ const SearchBar: React.FC = () => {
           onBlur={() => setTimeout(() => setFocused(false), 160)}
           onKeyDown={onInputKeyDown}
           placeholder={viewMode === 'quick' ? t('search.quickPlaceholder') : t('search.placeholder')}
-          className="flex-1 min-w-0 bg-transparent outline-none text-[13px] selectable-text"
-          style={{ color: 'var(--text-primary)' }}
+          className="flex-1 min-w-0 bg-transparent text-[13.5px] text-foreground placeholder:text-muted-foreground/75 outline-none selectable-text"
           autoFocus={viewMode === 'quick'}
         />
 
         {local && (
-          <button
-            type="button"
-            onClick={onClear}
-            className="icon-action w-6 h-6"
-            title={t('search.clear')}
-          >
-            <X size={13} />
-          </button>
+          <Button type="button" variant="ghost" size="icon-xs" onClick={onClear} aria-label={t('search.clear')}>
+            <X className="h-3.5 w-3.5" />
+          </Button>
         )}
 
-        <span
-          className="text-[11px] tabular-nums px-2 py-0.5 rounded-md shrink-0"
-          style={{
-            background: 'color-mix(in srgb, var(--bg-elevated) 85%, transparent)',
-            color: 'var(--text-tertiary)',
-          }}
-        >
+        {!focused && !local && viewMode === 'library' && (
+          <kbd className="kbd-key hidden sm:inline-flex">Ctrl K</kbd>
+        )}
+
+        <Badge variant="subtle" className="shrink-0">
           {hasActiveFilter
             ? t('search.filteredCount', { filtered: filteredHistory.length, total: historyLen })
             : t('search.totalCount', { count: historyLen })}
-        </span>
+        </Badge>
 
-        <button
-          type="button"
-          onClick={() => setShowFilters((v) => !v)}
-          className={`icon-action ${showFilters || hasActiveFilter ? 'active' : ''}`}
-          title={t('search.filters')}
-        >
-          <SlidersHorizontal size={14} />
-        </button>
+        {/* Radix Popover for Filters & Sort */}
+        <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+          <ActionTooltip label={t('search.filters')} side="bottom">
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={cn(
+                  (filterOpen || timeFilter !== 'all' || sortMode !== 'newest') &&
+                    'bg-primary/15 text-primary hover:bg-primary/20',
+                )}
+                aria-label={t('search.filters')}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </Button>
+            </PopoverTrigger>
+          </ActionTooltip>
 
-        {/* Inline Syntax Hints Popover */}
-        {showSyntaxSuggestions && (
-          <div
-            className="absolute left-0 right-0 top-11 z-40 p-2 rounded-xl animate-fade-up"
-            style={{
-              background: 'var(--bg-elevated)',
-              border: '1px solid var(--border-card-hover)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="text-[10.5px] px-1.5 pb-1.5" style={{ color: 'var(--text-tertiary)' }}>
-              {t('search.syntaxHint')}
+          <PopoverContent align="end" className="w-[330px] space-y-3 p-3.5">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {tx('时间范围', 'Time Range')}
+              </div>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-foreground/[0.04] p-1">
+                {(['all', 'today', 'week'] as TimeFilter[]).map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => setTimeFilter(tf)}
+                    className={cn(
+                      'rounded-md py-1 text-[11.5px] font-medium transition-colors',
+                      timeFilter === tf
+                        ? 'bg-elevated text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {tf === 'all' ? t('search.timeAll') : tf === 'today' ? t('search.timeToday') : t('search.timeWeek')}
+                  </button>
+                ))}
+              </div>
             </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {tx('排序方式', 'Sort By')}
+              </div>
+              <div className="grid grid-cols-4 gap-1 rounded-lg bg-foreground/[0.04] p-1">
+                {(['newest', 'smart', 'most-used', 'oldest'] as SortMode[]).map((sm) => (
+                  <button
+                    key={sm}
+                    type="button"
+                    onClick={() => setSortMode(sm)}
+                    className={cn(
+                      'rounded-md py-1 text-[11px] font-medium transition-colors',
+                      sortMode === sm
+                        ? 'bg-elevated text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {sm === 'newest'
+                      ? t('search.sortNewest')
+                      : sm === 'smart'
+                        ? tx('智能', 'Smart')
+                        : sm === 'most-used'
+                          ? t('search.sortUsed')
+                          : t('search.sortOldest')}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {recentSearches.length > 0 && (
+              <>
+                <Separator />
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                    <Clock3 className="h-3 w-3" />
+                    <span>{tx('最近搜索', 'Recent Searches')}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {recentSearches.slice(0, 6).map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => {
+                          setLocal(q)
+                          setSearchQuery(q)
+                          setFilterOpen(false)
+                        }}
+                        className="max-w-[140px] truncate rounded-md bg-foreground/[0.05] px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.1] hover:text-foreground"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {hasActiveFilter && (
+              <>
+                <Separator />
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={saveCurrentFilter} className="flex-1">
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                    <span>{t('search.saveFilter')}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      resetFilters()
+                      setFilterOpen(false)
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>{t('search.reset')}</span>
+                  </Button>
+                </div>
+              </>
+            )}
+          </PopoverContent>
+        </Popover>
+
+        {/* Inline Syntax Hints Floating Overlay */}
+        {showSyntaxSuggestions && (
+          <div className="absolute left-3 right-3 top-11 z-40 rounded-lg border border-border-strong bg-popover/95 p-2.5 shadow-xl backdrop-blur-xl animate-in fade-in-0 zoom-in-95">
+            <div className="px-1 pb-2 text-[11px] text-muted-foreground">{t('search.syntaxHint')}</div>
             <div className="flex flex-wrap gap-1.5">
               {SYNTAX_HINTS.map((h) => (
                 <button
@@ -350,12 +381,10 @@ const SearchBar: React.FC = () => {
                     e.preventDefault()
                     insertToken(h.token)
                   }}
-                  className="pill-chip text-[11px]"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-foreground/[0.04] px-2 py-1 text-[11px] transition-colors hover:bg-foreground/[0.08]"
                 >
-                  <span className="font-mono" style={{ color: 'var(--color-primary-light)' }}>
-                    {h.token}
-                  </span>
-                  <span style={{ color: 'var(--text-tertiary)' }}>{h.desc}</span>
+                  <span className="font-mono text-primary">{h.token}</span>
+                  <span className="text-muted-foreground">{tx(h.zh, h.en)}</span>
                 </button>
               ))}
             </div>
@@ -363,130 +392,71 @@ const SearchBar: React.FC = () => {
         )}
       </div>
 
-      {/* Quick Filter Chips Strip */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-        {viewMode === 'quick' && (
+      {/* Compact Type Filter Strip + Context Target Pill */}
+      <div className="flex items-center justify-between gap-2 px-3.5 pb-2.5">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          {viewMode === 'quick' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab(activeTab === 'favorites' ? 'history' : 'favorites')}
+              className={cn(
+                'relative inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                activeTab === 'favorites'
+                  ? 'bg-primary/15 text-primary'
+                  : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+              )}
+            >
+              <Star className="h-3 w-3" strokeWidth={1.75} />
+              <span>{t('nav.favorites')}</span>
+            </button>
+          )}
+
+          {QUICK_CHIPS.map(({ id, icon: Icon, key }) => {
+            const active = filterType === id && (id !== null || activeTab !== 'favorites')
+            return (
+              <button
+                key={id ?? 'all'}
+                type="button"
+                onClick={() => {
+                  if (id === null && activeTab === 'favorites') setActiveTab('history')
+                  setFilterType(id)
+                }}
+                className={cn(
+                  'relative inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                  active ? 'text-foreground' : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+                )}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="type-chip-active"
+                    transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                    className="absolute inset-0 rounded-md bg-foreground/[0.08] border border-border-strong/50"
+                  />
+                )}
+                <Icon className={cn('relative z-10 h-3 w-3', active && 'text-primary')} strokeWidth={1.75} />
+                <span className="relative z-10">{t(key as Parameters<typeof t>[0])}</span>
+              </button>
+            )
+          })}
+        </div>
+
+        {activeTarget && (
           <button
             type="button"
-            onClick={() => setActiveTab(activeTab === 'favorites' ? 'history' : 'favorites')}
-            className={`pill-chip shrink-0 ${activeTab === 'favorites' ? 'active' : ''}`}
+            onClick={() => setSortMode(sortMode === 'smart' ? 'newest' : 'smart')}
+            className={cn(
+              'hidden sm:inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition-colors whitespace-nowrap',
+              sortMode === 'smart'
+                ? 'border-primary/40 bg-primary/15 text-primary'
+                : 'border-border bg-foreground/[0.03] text-muted-foreground hover:text-foreground',
+            )}
+            title={tx('点击切换上下文智能排序', 'Toggle context-aware smart ranking')}
           >
-            <Star size={11.5} className="shrink-0" />
-            <span>{t('nav.favorites')}</span>
+            <Sparkles className="h-3 w-3 shrink-0" />
+            <span className="max-w-[96px] truncate">{activeTarget.workspace}</span>
           </button>
         )}
-        {QUICK_CHIPS.map(({ id, icon: Icon, key }) => {
-          const active = filterType === id && (id !== null || activeTab !== 'favorites')
-          return (
-            <button
-              key={id ?? 'all'}
-              type="button"
-              onClick={() => {
-                if (id === null && activeTab === 'favorites') setActiveTab('history')
-                setFilterType(id)
-              }}
-              className={`pill-chip shrink-0 ${active ? 'active' : ''}`}
-            >
-              <Icon size={11.5} className="shrink-0" />
-              <span>{t(key as Parameters<typeof t>[0])}</span>
-            </button>
-          )
-        })}
       </div>
-
-      {/* Expandable Advanced Filters Drawer */}
-      {showFilters && (
-        <div
-          className="p-2.5 rounded-xl space-y-2.5 animate-fade-up"
-          style={{
-            background: 'var(--bg-surface)',
-            border: '1px solid var(--border-card)',
-          }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Time Range */}
-            <div className="flex items-center gap-1">
-              {(['all', 'today', 'week'] as TimeFilter[]).map((tf) => (
-                <button
-                  key={tf}
-                  type="button"
-                  onClick={() => setTimeFilter(tf)}
-                  className={`pill-chip h-6 text-[11px] ${timeFilter === tf ? 'active' : ''}`}
-                >
-                  {tf === 'all' ? t('search.timeAll') : tf === 'today' ? t('search.timeToday') : t('search.timeWeek')}
-                </button>
-              ))}
-            </div>
-
-            {/* Sort Mode */}
-            <div className="flex items-center gap-1">
-              {(['smart', 'newest', 'most-used', 'oldest'] as SortMode[]).map((sm) => (
-                <button
-                  key={sm}
-                  type="button"
-                  onClick={() => setSortMode(sm)}
-                  className={`pill-chip h-6 text-[11px] ${sortMode === sm ? 'active' : ''}`}
-                >
-                  {sm === 'smart'
-                    ? '智能排序'
-                    : sm === 'newest'
-                      ? t('search.sortNewest')
-                      : sm === 'most-used'
-                        ? t('search.sortUsed')
-                        : t('search.sortOldest')}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Recent Searches + Actions */}
-          <div className="flex items-center justify-between gap-2 pt-1.5" style={{ borderTop: '1px solid var(--border-divider)' }}>
-            <div className="flex items-center gap-1.5 overflow-x-auto">
-              {recentSearches.length > 0 ? (
-                <>
-                  <Clock3 size={12} style={{ color: 'var(--text-tertiary)' }} className="shrink-0" />
-                  {recentSearches.slice(0, 4).map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      onClick={() => {
-                        setLocal(q)
-                        setSearchQuery(q)
-                      }}
-                      className="text-[11px] px-2 py-0.5 rounded-md truncate max-w-[120px] hover:underline"
-                      style={{
-                        background: 'var(--bg-elevated)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </>
-              ) : (
-                <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                  {t('search.syntaxHint')}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {hasActiveFilter && (
-                <>
-                  <button type="button" onClick={saveCurrentFilter} className="btn-secondary py-1 px-2 text-[11px]">
-                    <BookmarkPlus size={12} />
-                    <span>{t('search.saveFilter')}</span>
-                  </button>
-                  <button type="button" onClick={resetFilters} className="btn-secondary py-1 px-2 text-[11px]">
-                    <RotateCcw size={12} />
-                    <span>{t('search.reset')}</span>
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

@@ -57,11 +57,11 @@ unsafe extern "system" fn ll_keyboard_proc(
                 if ctrl_down && !alt_down && !is_foreground_own_app() {
                     CTRL_V_ARMED.store(true, Ordering::SeqCst);
                 }
-            } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-                if CTRL_V_ARMED.swap(false, Ordering::SeqCst) {
-                    if let Some(tx) = event_tx_slot().lock().as_ref() {
-                        let _ = tx.send(());
-                    }
+            } else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                && CTRL_V_ARMED.swap(false, Ordering::SeqCst)
+            {
+                if let Some(tx) = event_tx_slot().lock().as_ref() {
+                    let _ = tx.send(());
                 }
             }
         }

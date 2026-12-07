@@ -46,7 +46,7 @@ pub fn passes_luhn_check(value: &str) -> bool {
         sum += n;
         double_digit = !double_digit;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 pub fn is_valid_chinese_id(value: &str) -> bool {

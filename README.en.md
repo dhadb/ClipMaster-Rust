@@ -77,7 +77,6 @@ pnpm run tauri:dev
 
 # Typecheck & run tests
 pnpm run typecheck
-pnpm run typecheck:v2
 pnpm test
 cargo test --manifest-path .\src-tauri\Cargo.toml
 

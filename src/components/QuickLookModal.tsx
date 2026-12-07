@@ -1,7 +1,13 @@
 import React, { useEffect } from 'react'
-import { Copy, ScanText, ShieldCheck, Wand2, X, Zap } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { useI18n } from '../i18n'
+import { Copy, ScanText, ShieldCheck, Wand2, Zap } from 'lucide-react'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
+import { isLightTheme, resolveTheme } from '@/lib/theme'
+import { typeMeta } from '@/lib/typeMeta'
+import { Button } from '@/components/ui/button'
+import { CodeBlock } from '@/components/ui/code-block'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import ImagePreview from './ImagePreview'
 
 const QuickLookModal: React.FC = () => {
@@ -10,19 +16,21 @@ const QuickLookModal: React.FC = () => {
   const history = useClipboardStore((s) => s.history)
   const copyItem = useClipboardStore((s) => s.copyItem)
   const copyRawText = useClipboardStore((s) => s.copyRawText)
-  const runOcrForItem = useClipboardStore((s) => s.runOcrForItem)
   const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
   const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
   const viewMode = useClipboardStore((s) => s.viewMode)
+  const themeSetting = useClipboardStore((s) => s.settings.theme)
   const notify = useClipboardStore((s) => s.notify)
   const { t, typeLabel } = useI18n()
+  const tx = useTx()
 
   const item = quickLookId ? history.find((i) => i.id === quickLookId) ?? null : null
+  const isLight = isLightTheme(resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches))
 
   useEffect(() => {
     if (!item) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === ' ') {
+      if (e.key === ' ') {
         e.preventDefault()
         setQuickLookId(null)
       }
@@ -33,165 +41,146 @@ const QuickLookModal: React.FC = () => {
 
   if (!item) return null
 
+  const meta = typeMeta(item.type)
+  const prettyJson = (() => {
+    if (item.type !== 'json') return null
+    try {
+      return JSON.stringify(JSON.parse(item.content), null, 2)
+    } catch {
+      return null
+    }
+  })()
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-5"
-      style={{ background: 'rgba(0,0,0,0.58)', backdropFilter: 'blur(8px)' }}
-      onMouseDown={(e) => e.target === e.currentTarget && setQuickLookId(null)}
-    >
-      <div
-        className="w-full max-w-xl max-h-[82vh] flex flex-col rounded-2xl overflow-hidden animate-fade-up"
-        style={{
-          background: 'var(--bg-elevated)',
-          border: '1px solid var(--border-card-hover)',
-          boxShadow: 'var(--shadow-popover)',
-        }}
-      >
-        <div
-          className="px-4 py-3 flex items-center justify-between shrink-0"
-          style={{ borderBottom: '1px solid var(--border-divider)' }}
-        >
-          <div className="flex items-center gap-2">
+    <Dialog open={Boolean(item)} onOpenChange={(open) => !open && setQuickLookId(null)}>
+      <DialogContent className="max-w-[680px] max-h-[84vh] flex flex-col p-0 overflow-hidden">
+        <DialogHeader className="pr-12">
+          <div className="flex items-center gap-2.5">
             <span
-              className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
+              className="flex h-7 w-7 items-center justify-center rounded-md shrink-0"
               style={{
-                background: 'color-mix(in srgb, var(--color-primary) 18%, transparent)',
-                color: 'var(--color-primary-light)',
+                background: `color-mix(in srgb, ${meta.color} 14%, transparent)`,
+                color: meta.color,
               }}
             >
-              {typeLabel(item.type)}
+              <meta.Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
             </span>
-            <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-              {item.workspace || item.sourceApplication || '剪贴板速览'}
-            </span>
+            <DialogTitle className="flex items-center gap-2 min-w-0">
+              <span>{typeLabel(item.type)}</span>
+              <span className="text-[12px] font-normal text-muted-foreground truncate">
+                {item.workspace || item.sourceApplication || tx('剪贴板速览', 'Quick Look')}
+              </span>
+            </DialogTitle>
           </div>
-          <button type="button" onClick={() => setQuickLookId(null)} className="icon-action">
-            <X size={16} />
-          </button>
-        </div>
+        </DialogHeader>
 
-        <div className="flex-1 overflow-auto p-4 selectable-text space-y-3">
+        <div className="flex-1 overflow-auto p-5 selectable-text">
           {item.type === 'image' ? (
-            <>
-              <div className="flex justify-center">
+            <div className="space-y-3">
+              <div className="checkerboard-bg flex justify-center rounded-lg border border-border p-4">
                 <ImagePreview imagePath={item.imagePath} size="detail" className="max-h-[48vh] w-auto" />
               </div>
               {item.ocrText?.trim() && (
-                <div
-                  className="p-3 rounded-xl space-y-1.5"
-                  style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
-                >
-                  <div className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--color-success)' }}>
-                    <ScanText size={13} />
-                    <span>图中文字 (离线 OCR)</span>
+                <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-success">
+                      <ScanText className="h-3.5 w-3.5" />
+                      <span>{tx('离线 OCR 识别文字', 'Extracted OCR Text')}</span>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        void copyRawText(item.ocrText!).then((ok) => ok && notify(tx('已复制图中文字', 'Copied OCR text'), 'success'))
+                      }}
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>{tx('复制图中文字', 'Copy OCR')}</span>
+                    </Button>
                   </div>
-                  <pre className="text-[12px] leading-relaxed whitespace-pre-wrap break-words font-sans" style={{ color: 'var(--text-primary)' }}>
+                  <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words font-sans text-[12px] leading-relaxed text-foreground">
                     {item.ocrText}
                   </pre>
                 </div>
               )}
-            </>
+            </div>
+          ) : item.type === 'code' || item.type === 'json' ? (
+            <CodeBlock
+              code={prettyJson ?? item.content}
+              itemType={item.type}
+              isLight={isLight}
+              maxHeight={420}
+            />
           ) : (
-            <pre
-              className={`text-[12.5px] leading-relaxed whitespace-pre-wrap break-words ${
-                item.type === 'code' || item.type === 'json' ? 'font-mono' : 'font-sans'
-              }`}
-              style={{ color: 'var(--text-primary)' }}
-            >
+            <pre className="whitespace-pre-wrap break-words font-sans text-[13px] leading-[1.65] text-foreground">
               {item.content}
             </pre>
           )}
         </div>
 
-        <div
-          className="px-4 py-2.5 flex items-center justify-between shrink-0"
-          style={{ borderTop: '1px solid var(--border-divider)', background: 'var(--bg-surface)' }}
-        >
-          <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-            按 Space 或 Esc 关闭速览
+        <DialogFooter className="justify-between">
+          <span className="text-[11px] text-muted-foreground">
+            {tx('按 Space 或 Esc 关闭速览', 'Press Space or Esc to close')}
           </span>
           <div className="flex items-center gap-2">
-            {item.type === 'image' ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (item.ocrText?.trim()) {
-                    void copyRawText(item.ocrText).then((ok) => {
-                      if (ok) notify('已一键复制图中文字', 'success')
-                      setQuickLookId(null)
-                    })
-                  } else {
-                    void runOcrForItem(item.id).then((txt) => {
-                      if (txt.trim()) {
-                        void copyRawText(txt).then((ok) => ok && notify('识别完成，已复制图中文字', 'success'))
-                      } else {
-                        notify('未识别到可读文字', 'warning')
-                      }
-                    })
-                  }
-                }}
-                className="btn-secondary py-1.5 text-[11.5px]"
-              >
-                <ScanText size={13} />
-                <span>一键复制图中文字</span>
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = item.id
-                    setQuickLookId(null)
-                    setSmartActionItemId(id)
-                  }}
-                  className="btn-secondary py-1.5 text-[11.5px]"
-                >
-                  <Wand2 size={13} />
-                  <span>Tab 转换</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = item.id
-                    setQuickLookId(null)
-                    setRedactorModalItemId(id)
-                  }}
-                  className="btn-secondary py-1.5 text-[11.5px]"
-                >
-                  <ShieldCheck size={13} />
-                  <span>脱敏对比</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void copyItem(item.id, { plainTextOnly: true }).then((ok) => {
-                      if (ok) notify(t('toast.copiedPlain'), 'success')
-                      setQuickLookId(null)
-                    })
-                  }}
-                  className="btn-secondary py-1.5 text-[11.5px]"
-                >
-                  <span>复制纯文本</span>
-                </button>
-              </>
-            )}
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setQuickLookId(null)
+                setSmartActionItemId(item.id)
+              }}
+            >
+              <Wand2 className="h-3.5 w-3.5 text-primary" />
+              <span>{tx('智能转换', 'Actions')}</span>
+            </Button>
+            {item.type !== 'image' && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setQuickLookId(null)
+                  setRedactorModalItemId(item.id)
+                }}
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-success" />
+                <span>{tx('脱敏', 'Redact')}</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void copyItem(item.id, { plainTextOnly: true }).then((ok) => {
+                  if (ok) notify(t('toast.copiedPlain'), 'success')
+                  setQuickLookId(null)
+                })
+              }}
+            >
+              {t('item.copyPlain')}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
               onClick={() => {
                 void copyItem(item.id, { pasteAfterCopy: viewMode === 'quick' }).then((ok) => {
                   if (ok && viewMode !== 'quick') notify(t('toast.copied'), 'success')
                   setQuickLookId(null)
                 })
               }}
-              className="btn-primary py-1.5 text-[11.5px]"
             >
-              {viewMode === 'quick' ? <Zap size={13} /> : <Copy size={13} />}
+              {viewMode === 'quick' ? <Zap className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               <span>{viewMode === 'quick' ? t('item.paste') : t('item.copy')}</span>
-            </button>
+            </Button>
           </div>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

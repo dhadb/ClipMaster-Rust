@@ -1,7 +1,11 @@
 import React, { useState } from 'react'
-import { CheckCircle2, DownloadCloud, ShieldCheck, X, AlertCircle, Loader2 } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { useI18n } from '../i18n'
+import { AlertCircle, CheckCircle2, DownloadCloud, Loader2, ShieldCheck, X } from 'lucide-react'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
 export const LegacyMigrationBanner: React.FC = () => {
   const legacyInfo = useClipboardStore((s) => s.legacyInfo)
@@ -15,28 +19,14 @@ export const LegacyMigrationBanner: React.FC = () => {
   }
 
   return (
-    <div
-      className="mx-3 mt-2 px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3 animate-fade-up shrink-0"
-      style={{
-        background: 'linear-gradient(135deg, color-mix(in srgb, var(--color-primary) 16%, var(--bg-surface)), color-mix(in srgb, var(--color-primary) 6%, var(--bg-surface)))',
-        border: '1px solid color-mix(in srgb, var(--color-primary) 38%, transparent)',
-      }}
-    >
+    <div className="mx-3.5 mt-2.5 flex items-center justify-between gap-3 rounded-lg border border-primary/25 bg-primary/[0.07] px-3 py-2 shrink-0 animate-in fade-in-0">
       <div className="flex items-center gap-2.5 min-w-0">
-        <div
-          className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-          style={{
-            background: 'color-mix(in srgb, var(--color-primary) 22%, transparent)',
-            color: 'var(--color-primary-light)',
-          }}
-        >
-          <DownloadCloud size={16} />
-        </div>
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
+          <DownloadCloud className="h-4 w-4" />
+        </span>
         <div className="min-w-0">
-          <div className="text-[12.5px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-            {t('legacy.bannerTitle')}
-          </div>
-          <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+          <div className="truncate text-[12.5px] font-semibold text-foreground">{t('legacy.bannerTitle')}</div>
+          <div className="truncate text-[11px] text-muted-foreground">
             {t('legacy.bannerDesc', {
               items: legacyInfo.totalItems,
               favorites: legacyInfo.favoriteItems,
@@ -47,16 +37,12 @@ export const LegacyMigrationBanner: React.FC = () => {
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => setLegacyWizardOpen(true)}
-          className="btn-primary py-1.5 px-3 text-[11.5px] whitespace-nowrap shrink-0"
-        >
+        <Button type="button" variant="primary" size="xs" onClick={() => setLegacyWizardOpen(true)}>
           {t('legacy.openWizard')}
-        </button>
-        <button type="button" onClick={dismissLegacyBanner} className="icon-action shrink-0">
-          <X size={14} />
-        </button>
+        </Button>
+        <Button type="button" variant="ghost" size="icon-xs" onClick={dismissLegacyBanner}>
+          <X className="h-3.5 w-3.5" />
+        </Button>
       </div>
     </div>
   )
@@ -69,14 +55,13 @@ export const LegacyMigrationModal: React.FC = () => {
   const runLegacyMigration = useClipboardStore((s) => s.runLegacyMigration)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
+  const tx = useTx()
 
   const [importHistory, setImportHistory] = useState(true)
   const [importImages, setImportImages] = useState(true)
   const [importSettings, setImportSettings] = useState(true)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  if (!open) return null
 
   const startMigration = async () => {
     setRunning(true)
@@ -104,143 +89,98 @@ export const LegacyMigrationModal: React.FC = () => {
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(6px)' }}
-      onMouseDown={(e) => e.target === e.currentTarget && !running && setOpen(false)}
-    >
-      <div
-        className="w-full max-w-lg rounded-2xl p-5 space-y-4 animate-fade-up"
-        style={{
-          background: 'var(--bg-elevated)',
-          border: '1px solid var(--border-card-hover)',
-          boxShadow: 'var(--shadow-popover)',
-        }}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center"
-              style={{
-                background: 'color-mix(in srgb, var(--color-primary) 18%, transparent)',
-                color: 'var(--color-primary-light)',
-              }}
-            >
-              <DownloadCloud size={18} />
-            </div>
-            <div>
-              <h2 className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {t('legacy.wizardTitle')}
-              </h2>
-              <p className="text-[11px] font-mono truncate max-w-[320px]" style={{ color: 'var(--text-tertiary)' }}>
-                {legacyInfo?.legacyDir}
-              </p>
+    <Dialog open={open} onOpenChange={(next) => !running && setOpen(next)}>
+      <DialogContent className="max-w-[520px] p-0 overflow-hidden">
+        <DialogHeader>
+          <div className="flex items-center gap-2.5 pr-8">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
+              <DownloadCloud className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <DialogTitle>{t('legacy.wizardTitle')}</DialogTitle>
+              {legacyInfo?.legacyDir && (
+                <DialogDescription className="font-mono text-[11px] truncate">
+                  {legacyInfo.legacyDir}
+                </DialogDescription>
+              )}
             </div>
           </div>
-          <button type="button" disabled={running} onClick={() => setOpen(false)} className="icon-action">
-            <X size={16} />
-          </button>
-        </div>
+        </DialogHeader>
 
-        {/* Zero-touch guarantee box */}
-        <div
-          className="p-3 rounded-xl flex items-start gap-2.5 text-[11.5px] leading-relaxed"
-          style={{
-            background: 'color-mix(in srgb, var(--color-success) 10%, var(--bg-surface))',
-            border: '1px solid color-mix(in srgb, var(--color-success) 32%, transparent)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          <ShieldCheck size={16} className="shrink-0 mt-0.5" style={{ color: 'var(--color-success)' }} />
-          <span>{t('legacy.safePromise')}</span>
-        </div>
+        <div className="space-y-4 p-5">
+          <div className="flex items-start gap-2.5 rounded-lg border border-success/25 bg-success/10 p-3 text-[12px] leading-relaxed text-foreground/90">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+            <span>{t('legacy.safePromise')}</span>
+          </div>
 
-        {/* Detected Summary Stats */}
-        {legacyInfo && (
-          <div className="grid grid-cols-4 gap-2">
+          {legacyInfo && (
+            <div className="grid grid-cols-4 divide-x divide-border rounded-lg border border-border bg-foreground/[0.02] py-2.5 text-center">
+              {[
+                { label: tx('历史条目', 'Items'), value: legacyInfo.totalItems },
+                { label: tx('收藏条目', 'Favorites'), value: legacyInfo.favoriteItems },
+                { label: tx('置顶条目', 'Pinned'), value: legacyInfo.pinnedItems },
+                { label: tx('加密图片', 'Images'), value: legacyInfo.imageFilesCount },
+              ].map((s) => (
+                <div key={s.label} className="px-2">
+                  <div className="text-[16px] font-bold tabular-nums text-foreground">{s.value}</div>
+                  <div className="text-[11px] text-muted-foreground">{s.label}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
             {[
-              { label: '历史条目', value: legacyInfo.totalItems },
-              { label: '收藏条目', value: legacyInfo.favoriteItems },
-              { label: '置顶条目', value: legacyInfo.pinnedItems },
-              { label: '加密图片', value: legacyInfo.imageFilesCount },
-            ].map((s) => (
-              <div
-                key={s.label}
-                className="p-2.5 rounded-xl text-center"
-                style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
-              >
-                <div className="text-[17px] font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                  {s.value}
-                </div>
-                <div className="text-[10.5px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
-                  {s.label}
-                </div>
-              </div>
+              { checked: importHistory, set: setImportHistory, label: t('legacy.optHistory') },
+              { checked: importImages, set: setImportImages, label: t('legacy.optImages') },
+              { checked: importSettings, set: setImportSettings, label: t('legacy.optSettings') },
+            ].map((opt) => (
+              <label key={opt.label} className="flex cursor-pointer items-start gap-2.5 text-[12.5px] text-foreground">
+                <Checkbox
+                  checked={opt.checked}
+                  disabled={running}
+                  onCheckedChange={(v) => opt.set(Boolean(v))}
+                  className="mt-0.5"
+                />
+                <span className="leading-snug">{opt.label}</span>
+              </label>
             ))}
           </div>
-        )}
 
-        {/* Options */}
-        <div className="space-y-2">
-          {[
-            { checked: importHistory, set: setImportHistory, label: t('legacy.optHistory') },
-            { checked: importImages, set: setImportImages, label: t('legacy.optImages') },
-            { checked: importSettings, set: setImportSettings, label: t('legacy.optSettings') },
-          ].map((opt) => (
-            <label
-              key={opt.label}
-              className="flex items-start gap-2.5 p-2.5 rounded-xl cursor-pointer text-[12px]"
-              style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
-            >
-              <input
-                type="checkbox"
-                checked={opt.checked}
-                disabled={running}
-                onChange={(e) => opt.set(e.target.checked)}
-                className="mt-0.5 accent-[var(--color-primary)]"
-              />
-              <span style={{ color: 'var(--text-primary)' }}>{opt.label}</span>
-            </label>
-          ))}
+          {legacyInfo?.alreadyMigratedAt && (
+            <div className="flex items-center gap-1.5 text-[11.5px] text-success">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>
+                {tx('上次导入时间：', 'Last imported: ')}
+                {new Date(legacyInfo.alreadyMigratedAt).toLocaleString()}
+                {tx('（再次导入会自动去重）', ' (re-importing deduplicates automatically)')}
+              </span>
+            </div>
+          )}
+
+          {(error || legacyInfo?.error) && (
+            <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-[12px] text-destructive">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error || legacyInfo?.error}</span>
+            </div>
+          )}
         </div>
 
-        {legacyInfo?.alreadyMigratedAt && (
-          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--color-success)' }}>
-            <CheckCircle2 size={13} />
-            <span>
-              上次导入时间：{new Date(legacyInfo.alreadyMigratedAt).toLocaleString()}（再次导入会自动去重）
-            </span>
-          </div>
-        )}
-
-        {(error || legacyInfo?.error) && (
-          <div
-            className="p-2.5 rounded-xl flex items-start gap-2 text-[11.5px]"
-            style={{
-              background: 'color-mix(in srgb, var(--color-danger) 12%, transparent)',
-              color: 'var(--color-danger)',
-            }}
-          >
-            <AlertCircle size={15} className="shrink-0 mt-0.5" />
-            <span>{error || legacyInfo?.error}</span>
-          </div>
-        )}
-
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <button type="button" disabled={running} onClick={() => setOpen(false)} className="btn-secondary">
-            取消
-          </button>
-          <button
+        <DialogFooter>
+          <Button type="button" variant="ghost" disabled={running} onClick={() => setOpen(false)}>
+            {tx('取消', 'Cancel')}
+          </Button>
+          <Button
             type="button"
+            variant="primary"
             disabled={running || (!importHistory && !importSettings)}
             onClick={() => void startMigration()}
-            className="btn-primary disabled:opacity-50"
           >
-            {running ? <Loader2 size={14} className="animate-spin" /> : <DownloadCloud size={14} />}
+            {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <DownloadCloud className="h-3.5 w-3.5" />}
             <span>{running ? t('legacy.importing') : t('legacy.startImport')}</span>
-          </button>
-        </div>
-      </div>
-    </div>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

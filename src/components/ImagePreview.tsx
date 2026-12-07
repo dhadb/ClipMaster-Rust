@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
-import { clipmasterAPI, isTauriRuntime } from '../api/bridge'
+import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
+import { cn } from '@/lib/cn'
 
 const imageCache = new Map<string, string>()
 const MAX_CACHE_ENTRIES = 120
@@ -55,32 +56,17 @@ const ImagePreview: React.FC<Props> = ({ imagePath, size = 'thumb', className = 
 
   if (failed || !imagePath) {
     return (
-      <div
-        className={`flex items-center justify-center rounded-lg ${className}`}
-        style={{ background: 'var(--bg-elevated)', color: 'var(--text-tertiary)' }}
-      >
-        <ImageIcon size={size === 'thumb' ? 16 : 28} />
+      <div className={cn('flex items-center justify-center rounded-md bg-muted/60 text-muted-foreground', className)}>
+        <ImageIcon className={size === 'thumb' ? 'h-4 w-4' : 'h-6 w-6'} strokeWidth={1.5} />
       </div>
     )
   }
 
   if (!src) {
-    return (
-      <div
-        className={`animate-pulse rounded-lg ${className}`}
-        style={{ background: 'var(--bg-elevated)' }}
-      />
-    )
+    return <div className={cn('animate-pulse rounded-md bg-muted/70', className)} />
   }
 
-  return (
-    <img
-      src={src}
-      alt={alt}
-      draggable={false}
-      className={`rounded-lg object-contain ${className}`}
-    />
-  )
+  return <img src={src} alt={alt} draggable={false} className={cn('rounded-md object-contain', className)} />
 }
 
 export default ImagePreview

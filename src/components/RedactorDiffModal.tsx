@@ -1,27 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Copy, ShieldCheck, X, Zap } from 'lucide-react'
-import { clipmasterAPI, isTauriRuntime } from '../api/bridge'
-import { useClipboardStore } from '../store/clipboardStore'
-import type { RedactionResult, RedactionSpan, RedactorRules } from '../types/clipboard'
+import { Copy, ShieldCheck, Zap } from 'lucide-react'
+import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
+import { useClipboardStore } from '@/store/clipboardStore'
+import type { RedactionResult, RedactionSpan, RedactorRules } from '@/types/clipboard'
+import { cn } from '@/lib/cn'
+import { useTx } from '@/lib/text'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
-const RULE_OPTIONS: Array<{ key: keyof RedactorRules; label: string }> = [
-  { key: 'apiKeys', label: 'API Key / Token' },
-  { key: 'jwt', label: 'JWT' },
-  { key: 'kvSecrets', label: '密钥 / 密码' },
-  { key: 'privateKeys', label: 'PEM 私钥' },
-  { key: 'emails', label: '邮箱' },
-  { key: 'phones', label: '手机号' },
-  { key: 'ipAddresses', label: 'IP 地址' },
-  { key: 'userPaths', label: '路径用户名' },
-  { key: 'paymentCards', label: '银行卡' },
-  { key: 'idNumbers', label: '身份证号' },
+const RULE_OPTIONS: Array<{ key: keyof RedactorRules; zh: string; en: string }> = [
+  { key: 'apiKeys', zh: 'API Key / Token', en: 'API Keys' },
+  { key: 'jwt', zh: 'JWT', en: 'JWT' },
+  { key: 'kvSecrets', zh: '密钥 / 密码', en: 'Passwords' },
+  { key: 'privateKeys', zh: 'PEM 私钥', en: 'Private Keys' },
+  { key: 'emails', zh: '邮箱', en: 'Emails' },
+  { key: 'phones', zh: '手机号', en: 'Phones' },
+  { key: 'ipAddresses', zh: 'IP 地址', en: 'IPv4' },
+  { key: 'userPaths', zh: '路径用户名', en: 'User Paths' },
+  { key: 'paymentCards', zh: '银行卡', en: 'Cards' },
+  { key: 'idNumbers', zh: '身份证号', en: 'ID Numbers' },
 ]
 
-function renderHighlightedSpans(
-  text: string,
-  spans: RedactionSpan[],
-  side: 'original' | 'redacted',
-): React.ReactNode {
+function renderSpans(text: string, spans: RedactionSpan[], side: 'original' | 'redacted'): React.ReactNode {
   if (spans.length === 0) return text
   const parts: React.ReactNode[] = []
   let cursor = 0
@@ -31,30 +32,23 @@ function renderHighlightedSpans(
     if (start > cursor) {
       parts.push(<React.Fragment key={`t-${idx}`}>{text.slice(cursor, start)}</React.Fragment>)
     }
-    const bg =
-      side === 'original'
-        ? 'color-mix(in srgb, var(--color-danger) 28%, transparent)'
-        : 'color-mix(in srgb, var(--color-success) 26%, transparent)'
-    const fg = side === 'original' ? '#fecaca' : '#bbf7d0'
-    const border =
-      side === 'original'
-        ? '1px solid color-mix(in srgb, var(--color-danger) 55%, transparent)'
-        : '1px solid color-mix(in srgb, var(--color-success) 55%, transparent)'
     parts.push(
       <mark
         key={`m-${idx}`}
         title={`${sp.label}: ${sp.originalText} → ${sp.replacement}`}
-        className="rounded px-1 py-0.5 font-semibold"
-        style={{ background: bg, color: fg, border }}
+        className={cn(
+          'rounded px-1 py-0.5 font-semibold border',
+          side === 'original'
+            ? 'bg-destructive/20 text-destructive border-destructive/40'
+            : 'bg-success/20 text-success border-success/40',
+        )}
       >
         {text.slice(start, end)}
       </mark>,
     )
     cursor = end
   })
-  if (cursor < text.length) {
-    parts.push(<React.Fragment key="tail">{text.slice(cursor)}</React.Fragment>)
-  }
+  if (cursor < text.length) parts.push(<React.Fragment key="tail">{text.slice(cursor)}</React.Fragment>)
   return parts
 }
 
@@ -64,8 +58,8 @@ const RedactorDiffModal: React.FC = () => {
   const history = useClipboardStore((s) => s.history)
   const defaultRules = useClipboardStore((s) => s.settings.redactorRules)
   const redactHotkey = useClipboardStore((s) => s.settings.redactHotkey)
-  const viewMode = useClipboardStore((s) => s.viewMode)
   const notify = useClipboardStore((s) => s.notify)
+  const tx = useTx()
 
   const item = useMemo(() => (itemId ? history.find((i) => i.id === itemId) ?? null : null), [history, itemId])
   const sourceText = item ? (item.type === 'image' ? item.ocrText || '' : item.content) : ''
@@ -94,18 +88,6 @@ const RedactorDiffModal: React.FC = () => {
     }
   }, [item, rules, sourceText])
 
-  useEffect(() => {
-    if (!item) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setRedactorModalItemId(null)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [item, setRedactorModalItemId])
-
   if (!item) return null
 
   const runCopy = async (pasteAfter: boolean) => {
@@ -119,78 +101,42 @@ const RedactorDiffModal: React.FC = () => {
       setRedactorModalItemId(null)
       notify(
         pasteAfter
-          ? `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`
-          : `已脱敏 ${res.totalRedactions} 处敏感信息并复制`,
+          ? tx(`已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`, `Redacted ${res.totalRedactions} item(s) & pasted`)
+          : tx(`已脱敏 ${res.totalRedactions} 处敏感信息并复制`, `Redacted ${res.totalRedactions} item(s) & copied`),
         'success',
       )
     } catch (err) {
-      notify(`脱敏复制失败: ${String(err)}`, 'danger')
+      notify(`${tx('脱敏复制失败', 'Redaction failed')}: ${String(err)}`, 'danger')
     }
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.58)', backdropFilter: 'blur(8px)' }}
-      onMouseDown={(e) => e.target === e.currentTarget && setRedactorModalItemId(null)}
-    >
-      <div
-        className="w-full max-w-4xl max-h-[86vh] flex flex-col rounded-2xl overflow-hidden animate-fade-up"
-        style={{
-          background: 'var(--bg-elevated)',
-          border: '1px solid var(--border-card-hover)',
-          boxShadow: 'var(--shadow-popover)',
-        }}
-      >
-        {/* Header */}
-        <div
-          className="px-4 py-3 flex items-center justify-between gap-3 shrink-0"
-          style={{ borderBottom: '1px solid var(--border-divider)' }}
-        >
+    <Dialog open={Boolean(item)} onOpenChange={(open) => !open && setRedactorModalItemId(null)}>
+      <DialogContent className="max-w-[860px] max-h-[86vh] flex flex-col p-0 overflow-hidden">
+        <DialogHeader className="pr-12">
           <div className="flex items-center gap-2.5">
-            <div
-              className="w-8 h-8 rounded-xl flex items-center justify-center"
-              style={{
-                background: 'color-mix(in srgb, var(--color-success) 18%, transparent)',
-                color: 'var(--color-success)',
-              }}
-            >
-              <ShieldCheck size={17} />
-            </div>
-            <div>
-              <div className="text-[13.5px] font-semibold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
-                <span>一键脱敏复制 · Privacy Redactor</span>
-                <span
-                  className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
-                  style={{
-                    background:
-                      (result?.totalRedactions ?? 0) > 0
-                        ? 'color-mix(in srgb, var(--color-warning) 20%, transparent)'
-                        : 'color-mix(in srgb, var(--color-success) 18%, transparent)',
-                    color: (result?.totalRedactions ?? 0) > 0 ? 'var(--color-warning)' : 'var(--color-success)',
-                  }}
-                >
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-success/15 text-success shrink-0">
+              <ShieldCheck className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <DialogTitle className="flex items-center gap-2">
+                <span>{tx('一键脱敏复制 · Privacy Redactor', 'Privacy Redactor')}</span>
+                <Badge variant={(result?.totalRedactions ?? 0) > 0 ? 'warning' : 'success'}>
                   {(result?.totalRedactions ?? 0) > 0
-                    ? `共命中 ${result?.totalRedactions} 处敏感信息`
-                    : '未检测到敏感信息'}
-                </span>
-              </div>
-              <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                全本地脱敏，安全发给 ChatGPT / Claude / DeepSeek 或同事 · 全局快捷键{' '}
-                <span className="font-mono">{redactHotkey.replace('CommandOrControl', 'Ctrl')}</span>
-              </div>
+                    ? tx(`共命中 ${result?.totalRedactions} 处敏感信息`, `${result?.totalRedactions} matches`)
+                    : tx('未检测到敏感信息', 'No sensitive data')}
+                </Badge>
+              </DialogTitle>
+              <p className="mt-0.5 text-[11px] font-normal text-muted-foreground">
+                {tx('全本地脱敏，安全发给 AI 或同事 · 全局快捷键 ', 'Local redaction for safe sharing · Global shortcut ')}
+                <kbd className="kbd-key">{redactHotkey.replace('CommandOrControl', 'Ctrl')}</kbd>
+              </p>
             </div>
           </div>
-          <button type="button" onClick={() => setRedactorModalItemId(null)} className="icon-action">
-            <X size={16} />
-          </button>
-        </div>
+        </DialogHeader>
 
-        {/* Interactive Rule Toggles */}
-        <div
-          className="px-4 py-2.5 flex flex-wrap items-center gap-1.5 shrink-0"
-          style={{ borderBottom: '1px solid var(--border-divider)', background: 'var(--bg-surface)' }}
-        >
+        {/* Rule Toggles */}
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border bg-surface/50 px-5 py-2.5 shrink-0">
           {RULE_OPTIONS.map((opt) => {
             const active = rules[opt.key]
             return (
@@ -198,73 +144,63 @@ const RedactorDiffModal: React.FC = () => {
                 key={opt.key}
                 type="button"
                 onClick={() => setRules((r) => ({ ...r, [opt.key]: !r[opt.key] }))}
-                className={`pill-chip h-6 text-[11px] ${active ? 'active' : ''}`}
+                className={cn(
+                  'h-6 rounded-md px-2 text-[11px] font-medium border transition-colors',
+                  active
+                    ? 'bg-primary text-primary-foreground border-transparent'
+                    : 'bg-foreground/[0.04] text-muted-foreground border-border hover:text-foreground',
+                )}
               >
-                {opt.label}
+                {tx(opt.zh, opt.en)}
               </button>
             )
           })}
         </div>
 
-        {/* Side-by-Side Highlight Diff */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x overflow-hidden" style={{ borderColor: 'var(--border-divider)' }}>
-          <div className="flex flex-col min-h-0 p-3.5">
-            <div className="text-[11px] font-semibold mb-2 flex items-center justify-between" style={{ color: 'var(--color-danger)' }}>
-              <span>原始内容（红色高亮为敏感项）</span>
-              <span className="font-mono opacity-75">{sourceText.length} 字</span>
+        {/* Side-by-side Diff */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border overflow-hidden">
+          <div className="flex flex-col min-h-0 p-4">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-destructive">
+              <span>{tx('原始内容（红色高亮为敏感项）', 'Original (sensitive highlighted)')}</span>
+              <span className="font-mono opacity-75">{sourceText.length}</span>
             </div>
-            <div
-              className="flex-1 overflow-auto p-3 rounded-xl selectable-text"
-              style={{ background: 'var(--bg-input)', border: '1px solid var(--border-card)' }}
-            >
-              <pre className="text-[12px] font-mono leading-relaxed whitespace-pre-wrap break-all" style={{ color: 'var(--text-primary)' }}>
-                {result ? renderHighlightedSpans(result.original, result.spans, 'original') : sourceText}
+            <div className="flex-1 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3 selectable-text">
+              <pre className="text-[12px] font-mono leading-relaxed whitespace-pre-wrap break-all text-foreground">
+                {result ? renderSpans(result.original, result.spans, 'original') : sourceText}
               </pre>
             </div>
           </div>
 
-          <div className="flex flex-col min-h-0 p-3.5">
-            <div className="text-[11px] font-semibold mb-2 flex items-center justify-between" style={{ color: 'var(--color-success)' }}>
-              <span>脱敏结果（绿色高亮为安全占位符）</span>
-              <span className="font-mono opacity-75">{(result?.redacted ?? sourceText).length} 字</span>
+          <div className="flex flex-col min-h-0 p-4">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-success">
+              <span>{tx('脱敏结果（绿色高亮为安全占位符）', 'Redacted Output')}</span>
+              <span className="font-mono opacity-75">{(result?.redacted ?? sourceText).length}</span>
             </div>
-            <div
-              className="flex-1 overflow-auto p-3 rounded-xl selectable-text"
-              style={{ background: 'var(--bg-input)', border: '1px solid var(--border-card)' }}
-            >
-              <pre className="text-[12px] font-mono leading-relaxed whitespace-pre-wrap break-all" style={{ color: 'var(--text-primary)' }}>
-                {result ? renderHighlightedSpans(result.redacted, result.spans, 'redacted') : sourceText}
+            <div className="flex-1 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3 selectable-text">
+              <pre className="text-[12px] font-mono leading-relaxed whitespace-pre-wrap break-all text-foreground">
+                {result ? renderSpans(result.redacted, result.spans, 'redacted') : sourceText}
               </pre>
             </div>
           </div>
         </div>
 
-        {/* Footer */}
-        <div
-          className="px-4 py-3 flex items-center justify-between gap-2 shrink-0"
-          style={{ borderTop: '1px solid var(--border-divider)', background: 'var(--bg-rail)' }}
-        >
-          <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-            不会修改历史库中的原始记录
+        <DialogFooter className="justify-between">
+          <span className="text-[11px] text-muted-foreground">
+            {tx('不会修改历史库中的原始记录', 'Original record in history remains untouched')}
           </span>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => void runCopy(false)} className="btn-secondary">
-              <Copy size={13.5} />
-              <span>一键脱敏复制</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void runCopy(true)}
-              className="btn-primary"
-              title={viewMode === 'quick' ? '脱敏后立即粘贴到当前窗口' : '切回上一个窗口并直接粘贴脱敏文本'}
-            >
-              <Zap size={13.5} />
-              <span>脱敏并直接粘贴</span>
-            </button>
+            <Button type="button" variant="outline" size="sm" onClick={() => void runCopy(false)}>
+              <Copy className="h-3.5 w-3.5" />
+              <span>{tx('一键脱敏复制', 'Copy Redacted')}</span>
+            </Button>
+            <Button type="button" variant="primary" size="sm" onClick={() => void runCopy(true)}>
+              <Zap className="h-3.5 w-3.5" />
+              <span>{tx('脱敏并直接粘贴', 'Redact & Paste')}</span>
+            </Button>
           </div>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

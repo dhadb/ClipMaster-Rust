@@ -1,14 +1,18 @@
 import React, { useMemo } from 'react'
-import { BarChart3, Clock, Database, Heart, Layers, Pin, Shield } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { formatBytes } from '../utils/search'
-import { useI18n } from '../i18n'
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Database, Layers, ShieldCheck } from 'lucide-react'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
+import { formatBytes, typeMeta } from '@/lib/typeMeta'
+import { Badge } from '@/components/ui/badge'
 
 const StatsPanel: React.FC = () => {
   const history = useClipboardStore((s) => s.history)
   const privacy = useClipboardStore((s) => s.privacy)
   const storageHealth = useClipboardStore((s) => s.storageHealth)
-  const { typeLabel } = useI18n()
+  const { t, typeLabel } = useI18n()
+  const tx = useTx()
 
   const stats = useMemo(() => {
     const byType = new Map<string, number>()
@@ -30,166 +34,190 @@ const StatsPanel: React.FC = () => {
       if (item.pinned) pins++
     }
 
+    const hourlyData = byHour.map((count, hour) => ({
+      hour: `${String(hour).padStart(2, '0')}:00`,
+      label: hour % 4 === 0 ? `${hour}h` : '',
+      count,
+    }))
+
     const topTypes = [...byType.entries()].sort((a, b) => b[1] - a[1]).slice(0, 7)
     const topApps = [...byApp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
-    const maxHour = Math.max(1, ...byHour)
 
-    return { topTypes, topApps, byHour, maxHour, totalCopies, favs, pins }
+    return { topTypes, topApps, hourlyData, totalCopies, favs, pins }
   }, [history])
 
   return (
-    <div className="h-full overflow-y-auto p-5 space-y-5">
-      <div>
-        <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-          使用洞察与存储统计
-        </h2>
-        <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
-          所有统计均在本地实时计算，零云端遥测
-        </p>
-      </div>
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-[920px] px-8 py-7 space-y-6 animate-in fade-in-0 duration-200">
+        {/* Editorial Header */}
+        <header className="space-y-1">
+          <h1 className="text-[20px] font-semibold tracking-tight text-foreground">{t('nav.stats')}</h1>
+          <p className="text-[12.5px] text-muted-foreground">
+            {tx('所有统计均在本地实时计算，零云端遥测', 'Computed locally in real time with zero cloud telemetry')}
+          </p>
+        </header>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {[
-          { label: '历史总条目', value: history.length, icon: BarChart3, color: 'var(--color-primary-light)' },
-          { label: '累计复制次数', value: stats.totalCopies, icon: Clock, color: 'var(--type-link)' },
-          { label: '收藏 / 置顶', value: `${stats.favs} / ${stats.pins}`, icon: Heart, color: 'var(--color-favorite)' },
-          { label: '今日隐私拦截', value: privacy.protectedToday, icon: Shield, color: 'var(--color-success)' },
-        ].map((card) => (
-          <div
-            key={card.label}
-            className="p-3.5 rounded-2xl"
-            style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
-                {card.label}
-              </span>
-              <card.icon size={15} style={{ color: card.color }} />
+        {/* Clean Hairline KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border rounded-xl border border-border bg-surface/50">
+          {[
+            { label: tx('历史总条目', 'Total Items'), value: history.length },
+            { label: tx('累计复制次数', 'Total Copies'), value: stats.totalCopies },
+            { label: tx('收藏 / 置顶', 'Favorites / Pinned'), value: `${stats.favs} / ${stats.pins}` },
+            { label: tx('今日隐私拦截', 'Blocked Today'), value: privacy.protectedToday, accent: 'text-success' },
+          ].map((kpi) => (
+            <div key={kpi.label} className="px-5 py-4">
+              <div className="text-[11.5px] font-medium text-muted-foreground">{kpi.label}</div>
+              <div className={`mt-1 text-[24px] font-bold tracking-tight tabular-nums ${kpi.accent ?? 'text-foreground'}`}>
+                {kpi.value}
+              </div>
             </div>
-            <div className="text-[22px] font-bold tabular-nums mt-1.5" style={{ color: 'var(--text-primary)' }}>
-              {card.value}
+          ))}
+        </div>
+
+        {/* Recharts 24-Hour Activity AreaChart */}
+        <section className="rounded-xl border border-border bg-surface/50 p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[13.5px] font-semibold text-foreground">{tx('24 小时活跃曲线', '24-Hour Activity')}</h2>
+              <p className="text-[11.5px] text-muted-foreground">
+                {tx('按最近复制时间分布', 'Distribution by latest copy timestamp')}
+              </p>
             </div>
           </div>
-        ))}
-      </div>
 
-      {/* 24-Hour Activity Bar Chart */}
-      <div
-        className="p-4 rounded-2xl space-y-3"
-        style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
-      >
-        <div className="flex items-center justify-between">
-          <h3 className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-            24 小时活跃分布
-          </h3>
-          <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-            按最近复制时间统计
-          </span>
-        </div>
-        <div className="h-28 flex items-end gap-1 pt-2">
-          {stats.byHour.map((val, hour) => {
-            const pct = Math.max(6, Math.round((val / stats.maxHour) * 100))
-            return (
-              <div key={hour} className="flex-1 flex flex-col items-center gap-1 group">
-                <div
-                  className="w-full rounded-t-md transition-all group-hover:brightness-125"
-                  style={{
-                    height: `${pct}%`,
-                    background:
-                      val > 0
-                        ? 'linear-gradient(180deg, var(--color-primary-light), var(--color-primary))'
-                        : 'color-mix(in srgb, var(--text-tertiary) 16%, transparent)',
-                  }}
-                  title={`${hour}:00 · ${val} 条`}
+          <div className="h-[180px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={stats.hourlyData} margin={{ top: 8, right: 6, left: -24, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="clipActivityFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0.01} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="hsl(var(--border))" strokeDasharray="3 3" vertical={false} />
+                <XAxis
+                  dataKey="hour"
+                  tickFormatter={(v, i) => (i % 4 === 0 ? `${i}h` : '')}
+                  tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
                 />
-                {hour % 4 === 0 && (
-                  <span className="text-[9.5px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                    {hour}h
-                  </span>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Type Distribution & Top Apps */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div
-          className="p-4 rounded-2xl space-y-2.5"
-          style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
-        >
-          <h3 className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-            内容类型分布
-          </h3>
-          <div className="space-y-2">
-            {stats.topTypes.map(([type, count]) => {
-              const pct = history.length ? Math.round((count / history.length) * 100) : 0
-              return (
-                <div key={type} className="space-y-1">
-                  <div className="flex justify-between text-[11.5px]">
-                    <span style={{ color: 'var(--text-secondary)' }}>{typeLabel(type)}</span>
-                    <span className="tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                      {count} ({pct}%)
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--bg-input)' }}>
-                    <div
-                      className="h-full rounded-full"
-                      style={{ width: `${pct}%`, background: 'var(--color-primary)' }}
-                    />
-                  </div>
-                </div>
-              )
-            })}
+                <YAxis
+                  allowDecimals={false}
+                  tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  cursor={{ stroke: 'hsl(var(--border-strong))', strokeWidth: 1 }}
+                  content={({ active, payload }) => {
+                    if (!active || !payload?.length) return null
+                    const row = payload[0].payload as { hour: string; count: number }
+                    return (
+                      <div className="rounded-lg border border-border-strong bg-popover/95 px-2.5 py-1.5 text-[11.5px] shadow-lg backdrop-blur-md">
+                        <div className="font-mono text-muted-foreground">{row.hour}</div>
+                        <div className="font-semibold text-foreground tabular-nums">
+                          {row.count} {tx('条记录', 'items')}
+                        </div>
+                      </div>
+                    )
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="count"
+                  stroke="hsl(var(--primary))"
+                  strokeWidth={2}
+                  fill="url(#clipActivityFill)"
+                  activeDot={{ r: 4, fill: 'hsl(var(--primary))', stroke: 'hsl(var(--background))', strokeWidth: 2 }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
           </div>
-        </div>
+        </section>
 
-        <div
-          className="p-4 rounded-2xl space-y-3"
-          style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-card)' }}
-        >
-          <h3 className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-            <Layers size={14} style={{ color: 'var(--color-primary-light)' }} />
-            高频来源工作区
-          </h3>
-          <div className="space-y-2">
-            {stats.topApps.length === 0 ? (
-              <div className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                暂无工作区记录
-              </div>
+        {/* Breakdown Row */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Content Types */}
+          <section className="rounded-xl border border-border bg-surface/50 p-5 space-y-3.5">
+            <h2 className="text-[13.5px] font-semibold text-foreground">{tx('内容类型分布', 'Content Types')}</h2>
+            {stats.topTypes.length === 0 ? (
+              <p className="text-[12px] text-muted-foreground">{tx('暂无记录', 'No items yet')}</p>
             ) : (
-              stats.topApps.map(([app, count]) => (
-                <div key={app} className="flex items-center justify-between text-[12px]">
-                  <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-                    {app}
+              <div className="space-y-3">
+                {stats.topTypes.map(([type, count]) => {
+                  const pct = history.length ? Math.round((count / history.length) * 100) : 0
+                  const meta = typeMeta(type)
+                  return (
+                    <div key={type} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="flex items-center gap-2 font-medium text-foreground">
+                          <meta.Icon className="h-3.5 w-3.5" style={{ color: meta.color }} />
+                          <span>{typeLabel(type)}</span>
+                        </span>
+                        <span className="tabular-nums text-muted-foreground">
+                          {count} ({pct}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-foreground/[0.06]">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{ width: `${pct}%`, background: meta.color }}
+                        />
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Top Workspaces & Local Storage */}
+          <section className="rounded-xl border border-border bg-surface/50 p-5 flex flex-col justify-between gap-5">
+            <div className="space-y-3">
+              <h2 className="flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
+                <Layers className="h-4 w-4 text-primary" />
+                <span>{tx('高频来源工作区', 'Top Workspaces')}</span>
+              </h2>
+              {stats.topApps.length === 0 ? (
+                <p className="text-[12px] text-muted-foreground">{tx('暂无工作区记录', 'No workspace activity yet')}</p>
+              ) : (
+                <div className="divide-y divide-border/70">
+                  {stats.topApps.map(([app, count]) => (
+                    <div key={app} className="flex items-center justify-between py-2 text-[12.5px]">
+                      <span className="truncate text-foreground/90">{app}</span>
+                      <Badge variant="subtle">{count}</Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {storageHealth && (
+              <div className="border-t border-border pt-4 space-y-2 text-[12px]">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 font-medium text-foreground">
+                    <Database className="h-3.5 w-3.5 text-success" />
+                    <span>{tx('SQLite WAL 加密库', 'Encrypted SQLite WAL')}</span>
                   </span>
-                  <span
-                    className="px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums"
-                    style={{ background: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
-                  >
-                    {count}
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-success">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>{storageHealth.encryption === 'encrypted' ? 'AES-256-GCM' : tx('明文', 'Plain')}</span>
                   </span>
                 </div>
-              ))
+                <div className="flex items-center justify-between text-muted-foreground">
+                  <span>{tx('数据库大小', 'Database size')}</span>
+                  <span className="tabular-nums text-foreground">{formatBytes(storageHealth.dbSizeBytes)}</span>
+                </div>
+                <div className="flex items-center justify-between text-muted-foreground">
+                  <span>{tx('图片加密缓存', 'Image cache')}</span>
+                  <span className="tabular-nums text-foreground">
+                    {storageHealth.imagesCount} · {formatBytes(storageHealth.imagesSizeBytes)}
+                  </span>
+                </div>
+              </div>
             )}
-          </div>
-
-          {storageHealth && (
-            <div
-              className="pt-3 mt-2 text-[11px] space-y-1"
-              style={{ borderTop: '1px solid var(--border-divider)', color: 'var(--text-tertiary)' }}
-            >
-              <div className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
-                <Database size={12.5} style={{ color: 'var(--color-success)' }} />
-                <span>SQLite WAL 加密库：{formatBytes(storageHealth.dbSizeBytes)}</span>
-              </div>
-              <div>
-                图片加密缓存：{storageHealth.imagesCount} 张（{formatBytes(storageHealth.imagesSizeBytes)}）
-              </div>
-            </div>
-          )}
+          </section>
         </div>
       </div>
     </div>

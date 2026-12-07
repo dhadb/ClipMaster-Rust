@@ -13,7 +13,6 @@
     "core:window:allow-show",
     "core:window:allow-set-focus",
     "core:event:default",
-    "dialog:default",
-    "shell:default"
+    "dialog:default"
   ]
 }

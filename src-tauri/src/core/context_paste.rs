@@ -449,9 +449,11 @@ mod tests {
         let mut item = dummy_item("image", "[图片]", None);
         item.image_path = Some(saved.path);
 
-        let mut settings = ContextPasteSettings::default();
-        settings.markdown_assets_dir = assets_dir.to_string_lossy().into_owned();
-        settings.markdown_link_prefix = "assets/".to_string();
+        let settings = ContextPasteSettings {
+            markdown_assets_dir: assets_dir.to_string_lossy().into_owned(),
+            markdown_link_prefix: "assets/".to_string(),
+            ..Default::default()
+        };
 
         let obsidian = dummy_target("obsidian", "Obsidian");
         let res = transform_for_target(&item, item.content.clone(), false, Some(&obsidian), &settings, &images);

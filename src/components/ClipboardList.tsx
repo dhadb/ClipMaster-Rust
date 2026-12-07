@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef } from 'react'
-import { Eye, Sparkles, Wand2 } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { useI18n } from '../i18n'
+import { CornerDownLeft, Eye, Sparkles, Wand2 } from 'lucide-react'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import type { ClipboardItem } from '@/types/clipboard'
+import { useTx } from '@/lib/text'
+import { Button } from '@/components/ui/button'
 import ClipboardItemCard from './ClipboardItemCard'
 import ImagePreview from './ImagePreview'
-import type { ClipboardItem } from '../types/clipboard'
 
 interface Props {
   variant: 'quick' | 'library'
@@ -34,17 +36,14 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
   const selectAllFiltered = useClipboardStore((s) => s.selectAllFiltered)
   const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
   const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
-  const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
-  const smartActionItemId = useClipboardStore((s) => s.smartActionItemId)
-  const redactorModalItemId = useClipboardStore((s) => s.redactorModalItemId)
   const showPreview = useClipboardStore((s) => s.settings.showPreview)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
+  const tx = useTx()
 
   const listRef = useRef<HTMLDivElement>(null)
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map())
 
-  // Auto-select first item when filtered list changes
   useEffect(() => {
     if (filteredHistory.length === 0) {
       setSelectedId(null)
@@ -53,7 +52,6 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
     }
   }, [filteredHistory, selectedId, setSelectedId])
 
-  // Listen to search-bar keyboard scroll events
   useEffect(() => {
     const onScrollIdx = (e: Event) => {
       const idx = (e as CustomEvent<number>).detail
@@ -66,14 +64,12 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
     return () => window.removeEventListener('clipmaster-scroll-index', onScrollIdx)
   }, [filteredHistory])
 
-  // Global keyboard shortcuts when not typing in an editor
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       const isEditing =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
 
-      // Alt+1..9 works even when cursor is inside search bar!
       if (e.altKey && /^[1-9]$/.test(e.key)) {
         e.preventDefault()
         const idx = parseInt(e.key, 10) - 1
@@ -86,18 +82,7 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
         return
       }
 
-      if (isEditing || smartActionItemId || redactorModalItemId) return
-
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'r' && selectedId) {
-        e.preventDefault()
-        setRedactorModalItemId(selectedId)
-        return
-      }
-      if (e.key === 'Tab' && selectedId && !selectionMode) {
-        e.preventDefault()
-        setSmartActionItemId(selectedId)
-        return
-      }
+      if (isEditing) return
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && selectionMode) {
         e.preventDefault()
@@ -134,6 +119,9 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
             notify(e.shiftKey ? t('toast.copiedPlain') : t('toast.copied'), 'success')
           }
         })
+      } else if (e.key === 'Tab' && selectedId && !selectionMode) {
+        e.preventDefault()
+        setSmartActionItemId(selectedId)
       } else if (e.key === ' ' && selectedId && !selectionMode) {
         e.preventDefault()
         setQuickLookId(selectedId)
@@ -151,21 +139,17 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
     deleteItems,
     filteredHistory,
     notify,
-    redactorModalItemId,
     selectAllFiltered,
     selectedId,
     selectionMode,
     setQuickLookId,
-    setRedactorModalItemId,
     setSelectedId,
     setSelectionMode,
     setSmartActionItemId,
-    smartActionItemId,
     t,
     variant,
   ])
 
-  // Group items by date bucket (preserving pin/favorite priority in a dedicated top group when present)
   const grouped = useMemo(() => {
     const sections: Array<{ key: string; label: string; items: Array<{ item: ClipboardItem; globalIdx: number }> }> = []
     const visible = filteredHistory.slice(0, 300)
@@ -176,7 +160,7 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
       if (bucket !== lastBucket) {
         const label =
           bucket === 'pinned'
-            ? '置顶与高频'
+            ? tx('置顶与高频', 'Pinned')
             : bucket === 'today'
               ? t('group.today')
               : bucket === 'yesterday'
@@ -190,7 +174,7 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
       sections[sections.length - 1].items.push({ item, globalIdx })
     })
     return sections
-  }, [filteredHistory, t])
+  }, [filteredHistory, t, tx])
 
   const selectedItem = useMemo(
     () => filteredHistory.find((i) => i.id === selectedId) ?? null,
@@ -201,17 +185,14 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
     <div className="h-full flex flex-col min-h-0">
       <div ref={listRef} role="listbox" className="flex-1 overflow-y-auto px-3 py-2 space-y-3">
         {grouped.map((section) => (
-          <div key={section.key} className="space-y-1.5">
-            <div className="flex items-center gap-2 px-1">
-              <span
-                className="text-[10.5px] font-semibold uppercase tracking-wider"
-                style={{ color: 'var(--text-tertiary)' }}
-              >
+          <div key={section.key} className="space-y-0.5">
+            <div className="sticky top-0 z-10 -mx-1 bg-background/85 px-2.5 py-1 backdrop-blur-md">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground/85">
                 {section.label}
               </span>
-              <span className="flex-1 h-px" style={{ background: 'var(--border-divider)' }} />
             </div>
-            <div className="space-y-1.5">
+
+            <div className="space-y-0.5">
               {section.items.map(({ item, globalIdx }) => (
                 <div
                   key={item.id}
@@ -234,50 +215,64 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
         ))}
       </div>
 
-      {/* Quick Paste Mode: Compact Live Peek Bar at Bottom */}
-      {variant === 'quick' && showPreview && selectedItem && (
-        <div
-          className="px-3 py-2 shrink-0 flex items-center gap-2.5"
-          style={{
-            background: 'var(--bg-surface)',
-            borderTop: '1px solid var(--border-divider)',
-          }}
-        >
-          {selectedItem.type === 'image' && selectedItem.imagePath ? (
-            <ImagePreview imagePath={selectedItem.imagePath} size="thumb" className="w-10 h-10 shrink-0 object-cover" />
-          ) : (
-            <Sparkles size={14} className="shrink-0" style={{ color: 'var(--color-primary-light)' }} />
+      {/* Quick Paste Live Peek + Raycast Action Bar */}
+      {variant === 'quick' && selectedItem && (
+        <div className="shrink-0 border-t border-border bg-surface/80 backdrop-blur-md">
+          {showPreview && (
+            <div className="flex items-center gap-2.5 border-b border-border/70 px-3.5 py-2">
+              {selectedItem.type === 'image' && selectedItem.imagePath ? (
+                <ImagePreview
+                  imagePath={selectedItem.imagePath}
+                  size="thumb"
+                  className="h-9 w-9 shrink-0 object-cover"
+                />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
+              )}
+              <p className="flex-1 min-w-0 line-clamp-2 break-all font-mono text-[11.5px] text-muted-foreground">
+                {selectedItem.type === 'image' ? selectedItem.content : selectedItem.content.slice(0, 220)}
+              </p>
+            </div>
           )}
-          <div className="flex-1 min-w-0">
-            <p
-              className="text-[11.5px] line-clamp-2 break-all font-mono"
-              style={{ color: 'var(--text-secondary)' }}
+
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSmartActionItemId(selectedItem.id)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              >
+                <Wand2 className="h-3 w-3 text-primary" />
+                <span>{tx('转换', 'Actions')}</span>
+                <kbd className="kbd-key">Tab</kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuickLookId(selectedItem.id)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              >
+                <Eye className="h-3 w-3" />
+                <span>{tx('速览', 'Look')}</span>
+                <kbd className="kbd-key">Space</kbd>
+              </button>
+              <span className="hidden sm:inline-flex items-center gap-1">
+                <span>{tx('纯文本', 'Plain')}</span>
+                <kbd className="kbd-key">⇧↵</kbd>
+              </span>
+            </div>
+
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              onClick={() => {
+                void copyItem(selectedItem.id, { pasteAfterCopy: true })
+              }}
             >
-              {selectedItem.type === 'image'
-                ? selectedItem.ocrText
-                  ? `[OCR] ${selectedItem.ocrText.slice(0, 180)}`
-                  : selectedItem.content
-                : selectedItem.content.slice(0, 220)}
-            </p>
+              <CornerDownLeft className="h-3 w-3" />
+              <span>{t('item.paste')}</span>
+            </Button>
           </div>
-          <button
-            type="button"
-            onClick={() => setSmartActionItemId(selectedItem.id)}
-            className="btn-secondary py-1 px-2 text-[11px] shrink-0"
-            title="按 Tab 呼出微型转换管道"
-          >
-            <Wand2 size={12} />
-            <span>Tab 转换</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setQuickLookId(selectedItem.id)}
-            className="btn-secondary py-1 px-2 text-[11px] shrink-0"
-            title="Space 速览详情"
-          >
-            <Eye size={12} />
-            <span>速览</span>
-          </button>
         </div>
       )}
     </div>

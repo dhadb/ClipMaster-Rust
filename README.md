@@ -81,7 +81,6 @@ pnpm run tauri:dev
 
 # 类型检查与前后端测试
 pnpm run typecheck
-pnpm run typecheck:v2
 pnpm test
 cargo test --manifest-path .\src-tauri\Cargo.toml
 

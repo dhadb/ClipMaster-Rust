@@ -9,7 +9,7 @@ use windows::Win32::Security::Cryptography::{
 
 #[cfg(windows)]
 pub fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let mut input = CRYPT_INTEGER_BLOB {
+    let input = CRYPT_INTEGER_BLOB {
         cbData: plaintext.len() as u32,
         pbData: plaintext.as_ptr() as *mut u8,
     };
@@ -20,7 +20,7 @@ pub fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, String> {
 
     unsafe {
         CryptProtectData(
-            &mut input,
+            &input,
             None,
             None,
             None,
@@ -47,7 +47,7 @@ pub fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> 
     if ciphertext.is_empty() {
         return Err("DPAPI ciphertext is empty".to_string());
     }
-    let mut input = CRYPT_INTEGER_BLOB {
+    let input = CRYPT_INTEGER_BLOB {
         cbData: ciphertext.len() as u32,
         pbData: ciphertext.as_ptr() as *mut u8,
     };
@@ -58,7 +58,7 @@ pub fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> 
 
     unsafe {
         CryptUnprotectData(
-            &mut input,
+            &input,
             None,
             None,
             None,

@@ -1,7 +1,10 @@
 import React from 'react'
 import { ChevronLeft, ChevronRight, Layers, Play, Square, Trash2, Zap } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { useI18n } from '../i18n'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 
 const ClipboardStackBar: React.FC = () => {
   const stackIds = useClipboardStore((s) => s.stackIds)
@@ -15,138 +18,122 @@ const ClipboardStackBar: React.FC = () => {
   const stopPasteQueue = useClipboardStore((s) => s.stopPasteQueue)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
+  const tx = useTx()
 
-  // Priority 1: Active Native Auto-Advance Paste Queue (backend-driven)
+  // Priority 1: Backend-driven Auto-Advance Paste Queue
   if (pasteQueue.active && pasteQueue.total > 0) {
     const current = pasteQueue.entries[pasteQueue.currentIndex]
     const next = pasteQueue.entries[pasteQueue.currentIndex + 1]
     return (
-      <div
-        className="mx-3 mt-2 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-[11.5px] shrink-0 animate-fade-up"
-        style={{
-          background: 'color-mix(in srgb, var(--color-success) 13%, var(--bg-surface))',
-          border: '1px solid color-mix(in srgb, var(--color-success) 38%, transparent)',
-        }}
-      >
+      <div className="mx-3.5 mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-success/35 bg-success/[0.09] px-3 py-1.5 shrink-0 animate-in fade-in-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="w-2 h-2 rounded-full pulse-dot shrink-0"
-            style={{ background: 'var(--color-success)' }}
-          />
-          <span className="font-semibold shrink-0 flex items-center gap-1" style={{ color: 'var(--color-success)' }}>
-            <Zap size={12} />
+          <span className="h-2 w-2 rounded-full bg-success pulse-dot shrink-0" />
+          <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-success shrink-0">
+            <Zap className="h-3 w-3" />
             <span>
-              连填中 {pasteQueue.currentIndex + 1}/{pasteQueue.total}
+              {tx('连填中', 'Queue')} {pasteQueue.currentIndex + 1}/{pasteQueue.total}
             </span>
           </span>
           {pasteQueue.autoAdvance && (
-            <span
-              className="px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 hidden sm:inline"
-              style={{
-                background: 'color-mix(in srgb, var(--color-success) 20%, transparent)',
-                color: 'var(--color-success)',
-              }}
-            >
-              Ctrl+V 自动推进
-            </span>
+            <Badge variant="success" className="hidden sm:inline-flex text-[10px] shrink-0">
+              {tx('Ctrl+V 自动推进', 'Ctrl+V Auto')}
+            </Badge>
           )}
-          <div className="min-w-0 truncate" style={{ color: 'var(--text-primary)' }}>
-            当前：{current?.preview || ''}
+          <span className="truncate text-[11.5px] text-foreground">
+            {tx('当前：', 'Now: ')}
+            {current?.preview || ''}
             {next && (
-              <span className="ml-2 opacity-65" style={{ color: 'var(--text-secondary)' }}>
-                → 下条：{next.preview}
+              <span className="ml-2 text-muted-foreground">
+                → {next.preview}
               </span>
             )}
-          </div>
+          </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             disabled={pasteQueue.currentIndex === 0}
             onClick={() => void stepBackPasteQueue()}
-            className="icon-action w-6 h-6 disabled:opacity-35"
-            title="回到上一条"
+            title={tx('回到上一条', 'Previous')}
           >
-            <ChevronLeft size={13.5} />
-          </button>
-          <button
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </Button>
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={() => void advancePasteQueue()}
-            className="icon-action w-6 h-6"
-            title="跳过当前，推入下一条"
+            title={tx('跳过并推入下一条', 'Skip / Next')}
           >
-            <ChevronRight size={13.5} />
-          </button>
-          <button
+            <ChevronRight className="h-3.5 w-3.5" />
+          </Button>
+          <Button
             type="button"
+            variant="destructive"
+            size="xs"
             onClick={() => {
-              void stopPasteQueue().then(() => notify('已停止连填队列', 'neutral'))
+              void stopPasteQueue().then(() => notify(tx('已停止连填队列', 'Paste queue stopped'), 'neutral'))
             }}
-            className="btn-secondary py-1 px-2 text-[11px]"
-            style={{ color: 'var(--color-danger)' }}
-            title="停止连填并卸载键盘监听"
           >
-            <Square size={10.5} />
-            <span>停止</span>
-          </button>
+            <Square className="h-2.5 w-2.5" />
+            <span>{tx('停止', 'Stop')}</span>
+          </Button>
         </div>
       </div>
     )
   }
 
-  // Priority 2: Legacy manual paste stack with 1-click upgrade to Auto-Advance mode
+  // Priority 2: Manual Paste Stack with 1-click upgrade to Auto-Advance
   if (stackIds.length === 0) return null
 
   const nextItem = history.find((i) => i.id === stackIds[0])
 
   return (
-    <div
-      className="mx-3 mt-2 px-3 py-1.5 rounded-xl flex items-center justify-between gap-2 text-[11.5px] shrink-0 animate-fade-up"
-      style={{
-        background: 'color-mix(in srgb, var(--color-primary) 12%, var(--bg-surface))',
-        border: '1px solid color-mix(in srgb, var(--color-primary) 30%, transparent)',
-      }}
-    >
+    <div className="mx-3.5 mt-2.5 flex items-center justify-between gap-3 rounded-lg border border-primary/25 bg-primary/[0.07] px-3 py-1.5 shrink-0 animate-in fade-in-0">
       <div className="flex items-center gap-2 min-w-0">
-        <Layers size={13} style={{ color: 'var(--color-primary-light)' }} className="shrink-0" />
-        <span className="font-semibold shrink-0" style={{ color: 'var(--color-primary-light)' }}>
+        <Layers className="h-3.5 w-3.5 text-primary shrink-0" />
+        <span className="text-[12px] font-semibold text-primary shrink-0">
           {t('stack.title')} ({stackIds.length})
         </span>
         {nextItem && (
-          <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-            下一条：{nextItem.content.replace(/\s+/g, ' ').slice(0, 48)}
+          <span className="truncate text-[11.5px] text-muted-foreground">
+            {tx('下一条：', 'Next: ')}
+            {nextItem.content.replace(/\s+/g, ' ').slice(0, 56)}
           </span>
         )}
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="xs"
           onClick={() => {
             void startPasteQueue(stackIds, true, false).then(() =>
-              notify('已启动自动连填模式，切回表单直接连续按 Ctrl+V', 'success'),
+              notify(tx('已启动自动连填模式，切回表单直接连续按 Ctrl+V', 'Auto-advance queue started'), 'success'),
             )
           }}
-          className="btn-primary py-1 px-2.5 text-[11px]"
-          title="启用原生 Ctrl+V 自动推进连填"
         >
-          <Zap size={11} />
-          <span>开启自动连填</span>
-        </button>
-        <button
+          <Zap className="h-3 w-3" />
+          <span>{tx('开启自动连填', 'Auto-Fill')}</span>
+        </Button>
+        <Button
           type="button"
+          variant="secondary"
+          size="xs"
           onClick={() => {
-            void copyNextStackItem().then(() => notify('已复制队列下一条', 'success'))
+            void copyNextStackItem().then(() => notify(tx('已复制队列下一条', 'Copied next item from queue'), 'success'))
           }}
-          className="btn-secondary py-1 px-2 text-[11px]"
         >
-          <Play size={11} />
+          <Play className="h-3 w-3" />
           <span>{t('stack.next')}</span>
-        </button>
-        <button type="button" onClick={clearStack} className="icon-action" title={t('stack.clear')}>
-          <Trash2 size={13} />
-        </button>
+        </Button>
+        <Button type="button" variant="ghost" size="icon-xs" onClick={clearStack} title={t('stack.clear')}>
+          <Trash2 className="h-3.5 w-3.5" />
+        </Button>
       </div>
     </div>
   )

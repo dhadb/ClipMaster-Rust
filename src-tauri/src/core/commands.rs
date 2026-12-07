@@ -86,10 +86,10 @@ pub fn update_settings(
         }
     }
 
-    if old.window_width != next.window_width || old.window_height != next.window_height {
-        if *state.view_mode.read() == "quick" {
-            apply_window_mode(&app, &state, "quick");
-        }
+    if (old.window_width != next.window_width || old.window_height != next.window_height)
+        && *state.view_mode.read() == "quick"
+    {
+        apply_window_mode(&app, &state, "quick");
     }
 
     let _ = app.emit("settings-updated", &next);

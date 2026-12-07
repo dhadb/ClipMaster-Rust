@@ -1,7 +1,8 @@
 import React from 'react'
 import { Clipboard, DownloadCloud, Plus, RotateCcw } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { useI18n } from '../i18n'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { Button } from '@/components/ui/button'
 
 const EmptyState: React.FC = () => {
   const historyLen = useClipboardStore((s) => s.history.length)
@@ -14,46 +15,35 @@ const EmptyState: React.FC = () => {
   const isFiltered = historyLen > 0
 
   return (
-    <div className="h-full flex flex-col items-center justify-center p-8 text-center animate-fade-up">
-      <div
-        className="w-16 h-16 rounded-2xl flex items-center justify-center mb-4"
-        style={{
-          background: 'color-mix(in srgb, var(--color-primary) 12%, var(--bg-surface))',
-          border: '1px solid color-mix(in srgb, var(--color-primary) 26%, transparent)',
-          color: 'var(--color-primary-light)',
-        }}
-      >
-        <Clipboard size={28} strokeWidth={1.7} />
+    <div className="h-full flex flex-col items-center justify-center p-8 text-center animate-in fade-in-0 duration-200">
+      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-surface text-primary">
+        <Clipboard className="h-5 w-5" strokeWidth={1.6} />
       </div>
 
-      <h3 className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+      <h3 className="text-[14px] font-semibold text-foreground">
         {isFiltered ? t('empty.filteredTitle') : t('empty.title')}
       </h3>
-      <p className="text-[12px] mt-1.5 max-w-[290px] leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+      <p className="mt-1.5 max-w-[300px] text-[12px] leading-relaxed text-muted-foreground">
         {isFiltered ? t('empty.filteredDesc') : t('empty.desc')}
       </p>
 
-      <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
         {isFiltered ? (
-          <button type="button" onClick={resetFilters} className="btn-secondary">
-            <RotateCcw size={13.5} />
+          <Button type="button" variant="outline" size="sm" onClick={resetFilters}>
+            <RotateCcw className="h-3.5 w-3.5" />
             <span>{t('search.reset')}</span>
-          </button>
+          </Button>
         ) : (
           <>
-            <button type="button" onClick={() => setQuickAddOpen(true)} className="btn-primary">
-              <Plus size={14} />
+            <Button type="button" variant="primary" size="sm" onClick={() => setQuickAddOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
               <span>{t('empty.createBtn')}</span>
-            </button>
+            </Button>
             {legacyInfo?.found && (
-              <button
-                type="button"
-                onClick={() => setLegacyWizardOpen(true)}
-                className="btn-secondary"
-              >
-                <DownloadCloud size={14} style={{ color: 'var(--color-primary-light)' }} />
+              <Button type="button" variant="outline" size="sm" onClick={() => setLegacyWizardOpen(true)}>
+                <DownloadCloud className="h-3.5 w-3.5 text-primary" />
                 <span>{t('empty.importLegacyBtn')}</span>
-              </button>
+              </Button>
             )}
           </>
         )}

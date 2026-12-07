@@ -1,8 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Copy, ShieldCheck, Sparkles, Wand2, X, Zap } from 'lucide-react'
-import { clipmasterAPI, isTauriRuntime } from '../api/bridge'
-import { useClipboardStore } from '../store/clipboardStore'
-import type { SmartActionPreview } from '../types/clipboard'
+import { Copy, ShieldCheck, Sparkles, Wand2, Zap } from 'lucide-react'
+import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
+import { useClipboardStore } from '@/store/clipboardStore'
+import type { SmartActionPreview } from '@/types/clipboard'
+import { cn } from '@/lib/cn'
+import { useTx } from '@/lib/text'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
 const SmartActionMenu: React.FC = () => {
   const itemId = useClipboardStore((s) => s.smartActionItemId)
@@ -11,6 +16,7 @@ const SmartActionMenu: React.FC = () => {
   const history = useClipboardStore((s) => s.history)
   const viewMode = useClipboardStore((s) => s.viewMode)
   const notify = useClipboardStore((s) => s.notify)
+  const tx = useTx()
 
   const item = useMemo(() => (itemId ? history.find((i) => i.id === itemId) ?? null : null), [history, itemId])
 
@@ -54,9 +60,9 @@ const SmartActionMenu: React.FC = () => {
         pasteAfter,
       })
       setSmartActionItemId(null)
-      notify(res.pasted ? `${res.title}并已粘贴` : res.title, 'success')
+      notify(res.pasted ? `${res.title}${tx('并已粘贴', ' & pasted')}` : res.title, 'success')
     } catch (err) {
-      notify(`转换失败: ${String(err)}`, 'danger')
+      notify(`${tx('转换失败', 'Transform failed')}: ${String(err)}`, 'danger')
     }
   }
 
@@ -92,84 +98,57 @@ const SmartActionMenu: React.FC = () => {
   }, [actions, activeIdx, item, setSmartActionItemId, viewMode])
 
   if (!item) return null
-
   const activeAction = actions[activeIdx] ?? null
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.52)', backdropFilter: 'blur(6px)' }}
-      onMouseDown={(e) => e.target === e.currentTarget && setSmartActionItemId(null)}
-    >
-      <div
-        className="w-full max-w-2xl max-h-[80vh] flex flex-col rounded-2xl overflow-hidden animate-fade-up"
-        style={{
-          background: 'var(--bg-elevated)',
-          border: '1px solid var(--border-card-hover)',
-          boxShadow: 'var(--shadow-popover)',
-        }}
-      >
-        {/* Header */}
-        <div
-          className="px-4 py-3 flex items-center justify-between gap-2 shrink-0"
-          style={{ borderBottom: '1px solid var(--border-divider)' }}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <div
-              className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-              style={{
-                background: 'color-mix(in srgb, var(--color-primary) 18%, transparent)',
-                color: 'var(--color-primary-light)',
-              }}
-            >
-              <Wand2 size={14} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[13px] font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-                <span>微型转换管道 · Smart Actions</span>
-                <span className="kbd-badge">Tab</span>
-              </div>
-              <div className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>
-                {item.type === 'image' ? item.ocrText?.slice(0, 60) || item.content : item.content.replace(/\s+/g, ' ').slice(0, 72)}
+    <Dialog open={Boolean(item)} onOpenChange={(open) => !open && setSmartActionItemId(null)}>
+      <DialogContent className="max-w-[700px] max-h-[82vh] flex flex-col p-0 overflow-hidden">
+        <DialogHeader className="pr-12">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/15 text-primary shrink-0">
+                <Wand2 className="h-3.5 w-3.5" />
+              </span>
+              <div className="min-w-0">
+                <DialogTitle className="flex items-center gap-2">
+                  <span>{tx('微型转换管道 · Smart Actions', 'Smart Actions Pipeline')}</span>
+                  <kbd className="kbd-key">Tab</kbd>
+                </DialogTitle>
+                <p className="mt-0.5 truncate text-[11px] font-normal text-muted-foreground">
+                  {item.type === 'image'
+                    ? item.ocrText?.slice(0, 64) || item.content
+                    : item.content.replace(/\s+/g, ' ').slice(0, 72)}
+                </p>
               </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
             {item.type !== 'image' && (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="xs"
                 onClick={() => {
                   setSmartActionItemId(null)
                   setRedactorModalItemId(item.id)
                 }}
-                className="btn-secondary py-1 px-2 text-[11px]"
-                title="打开脱敏左右高亮对比"
               >
-                <ShieldCheck size={12} />
-                <span>脱敏对比</span>
-              </button>
+                <ShieldCheck className="h-3 w-3" />
+                <span>{tx('脱敏对比', 'Redact Diff')}</span>
+              </Button>
             )}
-            <button type="button" onClick={() => setSmartActionItemId(null)} className="icon-action">
-              <X size={15} />
-            </button>
           </div>
-        </div>
+        </DialogHeader>
 
-        {/* Body: Left Action List + Right Live Output Preview */}
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
-          <div
-            className="sm:w-[54%] overflow-y-auto p-2 space-y-1"
-            style={{ borderRight: '1px solid var(--border-divider)' }}
-          >
+          <div className="sm:w-[54%] overflow-y-auto border-b sm:border-b-0 sm:border-r border-border p-2 space-y-1">
             {loading ? (
-              <div className="py-10 text-center text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                正在本地嗅探可用转换...
+              <div className="py-10 text-center text-[12px] text-muted-foreground">
+                {tx('正在本地嗅探可用转换...', 'Analyzing available transforms...')}
               </div>
             ) : actions.length === 0 ? (
-              <div className="py-10 text-center text-[12px] space-y-1.5" style={{ color: 'var(--text-tertiary)' }}>
-                <Sparkles size={18} className="mx-auto opacity-60" />
-                <div>当前条目暂无推荐的瞬时转换动作</div>
+              <div className="py-10 text-center text-[12px] text-muted-foreground space-y-1.5">
+                <Sparkles className="h-5 w-5 mx-auto opacity-60" />
+                <div>{tx('当前条目暂无推荐的瞬时转换动作', 'No instant transforms available for this item')}</div>
               </div>
             ) : (
               actions.map((act, idx) => {
@@ -180,45 +159,26 @@ const SmartActionMenu: React.FC = () => {
                     type="button"
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => void execute(act, viewMode === 'quick')}
-                    className="w-full text-left px-3 py-2 rounded-xl transition-all flex items-start justify-between gap-2"
-                    style={{
-                      background: selected
-                        ? 'color-mix(in srgb, var(--color-primary) 18%, var(--bg-surface))'
-                        : 'transparent',
-                      border: selected
-                        ? '1px solid color-mix(in srgb, var(--color-primary) 42%, transparent)'
-                        : '1px solid transparent',
-                    }}
+                    className={cn(
+                      'w-full text-left px-3 py-2 rounded-lg transition-colors flex items-start justify-between gap-2',
+                      selected
+                        ? 'bg-primary/[0.12] ring-1 ring-primary/35'
+                        : 'hover:bg-foreground/[0.04]',
+                    )}
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span
-                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
-                          style={{
-                            background: 'var(--bg-surface)',
-                            color: 'var(--color-primary-light)',
-                          }}
-                        >
+                        <Badge variant="subtle" className="text-[10px] text-primary">
                           {act.category}
-                        </span>
-                        <span className="text-[12.5px] font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                          {act.title}
-                        </span>
+                        </Badge>
+                        <span className="text-[12.5px] font-medium text-foreground truncate">{act.title}</span>
                       </div>
-                      <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
-                        {act.subtitle}
-                      </div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5 truncate">{act.subtitle}</div>
                     </div>
                     {act.badge && (
-                      <span
-                        className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md shrink-0 mt-0.5"
-                        style={{
-                          background: 'color-mix(in srgb, var(--color-success) 16%, transparent)',
-                          color: 'var(--color-success)',
-                        }}
-                      >
+                      <Badge variant="success" className="shrink-0 text-[10px]">
                         {act.badge}
-                      </span>
+                      </Badge>
                     )}
                   </button>
                 )
@@ -226,56 +186,39 @@ const SmartActionMenu: React.FC = () => {
             )}
           </div>
 
-          {/* Right Live Preview Pane */}
-          <div className="sm:w-[46%] flex flex-col min-h-[160px] p-3" style={{ background: 'var(--bg-surface)' }}>
-            <div className="text-[11px] font-semibold mb-2 flex items-center justify-between" style={{ color: 'var(--text-secondary)' }}>
-              <span>实时输出预览（纯本地 Rust 计算）</span>
+          <div className="sm:w-[46%] flex flex-col min-h-[180px] bg-surface/50 p-3">
+            <div className="text-[11px] font-semibold text-muted-foreground mb-2">
+              {tx('实时输出预览（本地 Rust 计算）', 'Live Preview (Local Rust)')}
             </div>
-            <div
-              className="flex-1 overflow-auto p-2.5 rounded-xl selectable-text"
-              style={{ background: 'var(--bg-input)', border: '1px solid var(--border-card)' }}
-            >
-              <pre
-                className="text-[11.5px] font-mono leading-relaxed whitespace-pre-wrap break-all"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {activeAction?.preview || '选择左侧任意动作查看瞬时转换结果'}
+            <div className="flex-1 overflow-auto rounded-lg border border-border bg-background/70 p-2.5 selectable-text">
+              <pre className="text-[11.5px] font-mono leading-relaxed whitespace-pre-wrap break-all text-foreground">
+                {activeAction?.preview || tx('选择左侧任意动作查看瞬时转换结果', 'Select an action to preview')}
               </pre>
             </div>
           </div>
         </div>
 
-        {/* Footer */}
-        <div
-          className="px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 text-[11px]"
-          style={{ borderTop: '1px solid var(--border-divider)', background: 'var(--bg-rail)', color: 'var(--text-tertiary)' }}
-        >
-          <span>↑↓ 选择 · Enter {viewMode === 'quick' ? '转换并粘贴' : '转换并复制'} · Shift+Enter 仅复制 · Esc 关闭</span>
+        <DialogFooter className="justify-between">
+          <span className="text-[11px] text-muted-foreground">
+            {tx('↑↓ 选择 · Enter 执行 · Shift+Enter 仅复制 · Esc 关闭', '↑↓ Select · Enter Run · Shift+Enter Copy · Esc Close')}
+          </span>
           {activeAction && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => void execute(activeAction, false)}
-                className="btn-secondary py-1 px-2.5 text-[11px]"
-              >
-                <Copy size={12} />
-                <span>复制结果</span>
-              </button>
+            <div className="flex items-center gap-1.5">
+              <Button type="button" variant="outline" size="xs" onClick={() => void execute(activeAction, false)}>
+                <Copy className="h-3 w-3" />
+                <span>{tx('复制结果', 'Copy')}</span>
+              </Button>
               {viewMode === 'quick' && (
-                <button
-                  type="button"
-                  onClick={() => void execute(activeAction, true)}
-                  className="btn-primary py-1 px-2.5 text-[11px]"
-                >
-                  <Zap size={12} />
-                  <span>直接贴出</span>
-                </button>
+                <Button type="button" variant="primary" size="xs" onClick={() => void execute(activeAction, true)}>
+                  <Zap className="h-3 w-3" />
+                  <span>{tx('直接贴出', 'Paste')}</span>
+                </Button>
               )}
             </div>
           )}
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

@@ -447,8 +447,10 @@ mod tests {
 
     #[test]
     fn respects_disabled_rule_toggles() {
-        let mut rules = RedactorRules::default();
-        rules.ip_addresses = false;
+        let rules = RedactorRules {
+            ip_addresses: false,
+            ..Default::default()
+        };
         let res = redact_text("ip=10.0.0.5 email=a@b.com", &rules);
         assert!(res.redacted.contains("10.0.0.5"));
         assert!(res.redacted.contains("<EMAIL>"));

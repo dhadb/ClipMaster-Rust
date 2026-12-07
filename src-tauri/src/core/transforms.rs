@@ -77,9 +77,7 @@ pub fn clean_tracking_url(raw: &str) -> Option<String> {
         Some(idx) => (&trimmed[..idx], Some(&trimmed[idx..])),
         None => (trimmed, None),
     };
-    let Some(q_idx) = before_hash.find('?') else {
-        return None;
-    };
+    let q_idx = before_hash.find('?')?;
     let base = &before_hash[..q_idx];
     let query = &before_hash[q_idx + 1..];
     if query.is_empty() {

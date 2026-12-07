@@ -1,7 +1,10 @@
 import React, { useState } from 'react'
-import { CheckSquare, Heart, ListOrdered, Pin, Tag, Trash2, X } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { useI18n } from '../i18n'
+import { CheckSquare, Heart, Pin, Tag, Trash2, X, Zap } from 'lucide-react'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 
 const BulkActionBar: React.FC = () => {
   const selectionMode = useClipboardStore((s) => s.selectionMode)
@@ -9,10 +12,11 @@ const BulkActionBar: React.FC = () => {
   const selectAllFiltered = useClipboardStore((s) => s.selectAllFiltered)
   const clearSelection = useClipboardStore((s) => s.clearSelection)
   const batchUpdateItems = useClipboardStore((s) => s.batchUpdateItems)
-  const deleteItems = useClipboardStore((s) => s.deleteItems)
   const startPasteQueue = useClipboardStore((s) => s.startPasteQueue)
+  const deleteItems = useClipboardStore((s) => s.deleteItems)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
+  const tx = useTx()
 
   const [tagDraft, setTagDraft] = useState('')
   const [showTagInput, setShowTagInput] = useState(false)
@@ -25,116 +29,111 @@ const BulkActionBar: React.FC = () => {
     void batchUpdateItems(selectedIds, { addTags: [clean] })
     setTagDraft('')
     setShowTagInput(false)
-    notify(`已为 ${selectedIds.length} 条记录添加标签 #${clean}`, 'success')
+    notify(
+      tx(`已为 ${selectedIds.length} 条记录添加标签 #${clean}`, `Added #${clean} to ${selectedIds.length} item(s)`),
+      'success',
+    )
   }
 
   return (
-    <div
-      className="mx-3 my-2 px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2 animate-fade-up shrink-0"
-      style={{
-        background: 'color-mix(in srgb, var(--color-primary) 14%, var(--bg-elevated))',
-        border: '1px solid color-mix(in srgb, var(--color-primary) 40%, transparent)',
-      }}
-    >
-      <div className="flex items-center gap-2 text-[12px] font-medium">
-        <span style={{ color: 'var(--color-primary-light)' }}>
+    <div className="mx-3.5 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/[0.08] px-3 py-1.5 shrink-0 animate-in fade-in-0 slide-in-from-top-1">
+      <div className="flex items-center gap-2">
+        <span className="text-[12px] font-semibold text-primary">
           {t('bulk.selected', { count: selectedIds.length })}
         </span>
-        <button type="button" onClick={selectAllFiltered} className="btn-secondary py-1 px-2 text-[11px]">
-          <CheckSquare size={12} />
+        <Button type="button" variant="secondary" size="xs" onClick={selectAllFiltered}>
+          <CheckSquare className="h-3 w-3" />
           <span>{t('bulk.selectAll')}</span>
-        </button>
+        </Button>
       </div>
 
-      <div className="flex items-center gap-1.5 flex-wrap">
+      <div className="flex flex-wrap items-center gap-1.5">
         {showTagInput && (
-          <div className="flex items-center gap-1">
-            <input
-              type="text"
+          <div className="flex items-center gap-1.5">
+            <Input
               value={tagDraft}
               onChange={(e) => setTagDraft(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && applyTag()}
-              placeholder="标签名..."
-              className="w-24 px-2 py-1 rounded-lg text-[11px] outline-none selectable-text"
-              style={{
-                background: 'var(--bg-input)',
-                border: '1px solid var(--border-card)',
-                color: 'var(--text-primary)',
-              }}
+              placeholder={tx('标签名...', 'Tag...')}
+              className="h-6 w-28 text-[11.5px]"
               autoFocus
             />
-            <button type="button" onClick={applyTag} className="btn-primary py-1 px-2 text-[11px]">
-              确定
-            </button>
+            <Button type="button" variant="primary" size="xs" onClick={applyTag}>
+              {tx('确定', 'Apply')}
+            </Button>
           </div>
         )}
 
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="xs"
           disabled={selectedIds.length === 0}
           onClick={() => {
-            const count = selectedIds.length
-            void startPasteQueue(selectedIds, true, false)
-              .then(() =>
-                notify(`已开启连填模式（共 ${count} 条）· 切回目标窗口直接连续 Ctrl+V 即可`, 'success'),
+            void startPasteQueue(selectedIds, true, false).then(() => {
+              clearSelection()
+              notify(
+                tx('已启动自动连填队列，切回表单连续按 Ctrl+V 即可逐条粘贴', 'Auto-advance paste queue started — press Ctrl+V repeatedly'),
+                'success',
               )
-              .catch((err) => notify(`开启连填失败: ${String(err)}`, 'danger'))
+            })
           }}
-          className="btn-primary py-1 px-2.5 text-[11px] disabled:opacity-40"
-          title="按勾选顺序依次推送到剪贴板，每次原生 Ctrl+V 后自动顶入下一条"
         >
-          <ListOrdered size={12.5} />
-          <span>连填模式 ({selectedIds.length})</span>
-        </button>
+          <Zap className="h-3 w-3" />
+          <span>{tx('开启连填', 'Auto-Fill Queue')}</span>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="xs"
           disabled={selectedIds.length === 0}
           onClick={() => void batchUpdateItems(selectedIds, { pinned: true })}
-          className="btn-secondary py-1 px-2 text-[11px] disabled:opacity-40"
         >
-          <Pin size={12} />
+          <Pin className="h-3 w-3" />
           <span>{t('bulk.pin')}</span>
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="xs"
           disabled={selectedIds.length === 0}
           onClick={() => void batchUpdateItems(selectedIds, { favorited: true })}
-          className="btn-secondary py-1 px-2 text-[11px] disabled:opacity-40"
         >
-          <Heart size={12} />
+          <Heart className="h-3 w-3" />
           <span>{t('bulk.favorite')}</span>
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="xs"
           disabled={selectedIds.length === 0}
           onClick={() => setShowTagInput((v) => !v)}
-          className="btn-secondary py-1 px-2 text-[11px] disabled:opacity-40"
         >
-          <Tag size={12} />
+          <Tag className="h-3 w-3" />
           <span>{t('bulk.addTag')}</span>
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="destructive"
+          size="xs"
           disabled={selectedIds.length === 0}
           onClick={() => {
             void deleteItems(selectedIds).then((count) => {
               if (count > 0) notify(t('toast.deleted', { count }), 'success', 'undo-delete')
             })
           }}
-          className="btn-secondary py-1 px-2 text-[11px] disabled:opacity-40"
-          style={{ color: 'var(--color-danger)' }}
         >
-          <Trash2 size={12} />
+          <Trash2 className="h-3 w-3" />
           <span>{t('bulk.delete')}</span>
-        </button>
+        </Button>
 
-        <button type="button" onClick={clearSelection} className="icon-action" title={t('bulk.exit')}>
-          <X size={14} />
-        </button>
+        <Button type="button" variant="ghost" size="icon-xs" onClick={clearSelection} title={t('bulk.exit')}>
+          <X className="h-3.5 w-3.5" />
+        </Button>
       </div>
     </div>
   )

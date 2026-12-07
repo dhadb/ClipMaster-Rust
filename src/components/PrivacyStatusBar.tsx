@@ -1,7 +1,18 @@
-import React, { memo, useEffect, useRef, useState } from 'react'
-import { ChevronUp, Shield, ShieldAlert, Play, Pause, Keyboard } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { useI18n } from '../i18n'
+import React, { memo } from 'react'
+import { ChevronUp, Keyboard, Pause, Play, Shield, ShieldAlert } from 'lucide-react'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
+import { cn } from '@/lib/cn'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 
 const PrivacyStatusBar: React.FC = memo(() => {
   const privacy = useClipboardStore((s) => s.privacy)
@@ -13,18 +24,7 @@ const PrivacyStatusBar: React.FC = memo(() => {
   const setActiveTab = useClipboardStore((s) => s.setActiveTab)
   const setViewMode = useClipboardStore((s) => s.setViewMode)
   const { t } = useI18n()
-
-  const [menuOpen, setMenuOpen] = useState(false)
-  const menuRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!menuOpen) return
-    const onDown = (e: MouseEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [menuOpen])
+  const tx = useTx()
 
   const statusLabel = !privacy.paused
     ? t('privacy.active')
@@ -37,34 +37,26 @@ const PrivacyStatusBar: React.FC = memo(() => {
   const displayHotkey = (hotkeyStatus?.hotkey || settingsHotkey).replace('CommandOrControl', 'Ctrl')
 
   return (
-    <footer
-      className="h-9 px-3.5 flex items-center justify-between text-[11px] shrink-0 select-none relative"
-      style={{
-        background: 'var(--bg-rail)',
-        borderTop: '1px solid var(--border-divider)',
-        color: 'var(--text-tertiary)',
-      }}
-    >
+    <footer className="h-8 px-3 flex items-center justify-between border-t border-border bg-sidebar app-sidebar text-[11px] text-muted-foreground shrink-0 select-none">
       <div className="flex items-center gap-2 min-w-0 whitespace-nowrap overflow-hidden">
-        <span className="flex items-center gap-1.5 font-medium shrink-0" style={{ color: privacy.paused ? 'var(--color-warning)' : 'var(--text-secondary)' }}>
+        <span className={cn('flex items-center gap-1.5 font-medium shrink-0', privacy.paused ? 'text-warning' : 'text-foreground/80')}>
           <span
-            className={`w-2 h-2 rounded-full shrink-0 ${privacy.paused ? '' : 'pulse-dot'}`}
-            style={{ background: privacy.paused ? 'var(--color-warning)' : 'var(--color-success)' }}
+            className={cn(
+              'h-1.5 w-1.5 rounded-full shrink-0',
+              privacy.paused ? 'bg-warning' : 'bg-success animate-pulse',
+            )}
           />
           <span className="truncate">{statusLabel}</span>
         </span>
 
-        <span className="opacity-35 shrink-0">·</span>
-        <span className="tabular-nums shrink-0">{historyLen} 条记录</span>
+        <span className="opacity-40 shrink-0">·</span>
+        <span className="tabular-nums shrink-0">{t('search.totalCount', { count: historyLen })}</span>
 
         {privacy.protectedToday > 0 && (
           <>
-            <span className="opacity-35 hidden md:inline shrink-0">·</span>
-            <span
-              className="hidden md:inline-flex items-center gap-1 font-medium shrink-0"
-              style={{ color: 'var(--color-success)' }}
-            >
-              <Shield size={11.5} />
+            <span className="opacity-40 hidden md:inline shrink-0">·</span>
+            <span className="hidden md:inline-flex items-center gap-1 font-medium text-success shrink-0">
+              <Shield className="h-3 w-3" />
               {t('privacy.protected', { count: privacy.protectedToday })}
             </span>
           </>
@@ -78,85 +70,63 @@ const PrivacyStatusBar: React.FC = memo(() => {
             setViewMode('library')
             setActiveTab('settings')
           }}
-          className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors hover:brightness-110"
-          style={{
-            background: hotkeyStatus?.conflictMessage
-              ? 'color-mix(in srgb, var(--color-warning) 18%, transparent)'
-              : 'var(--bg-surface)',
-            color: hotkeyStatus?.conflictMessage ? 'var(--color-warning)' : 'var(--text-tertiary)',
-            border: '1px solid var(--border-card)',
-          }}
-          title={hotkeyStatus?.conflictMessage || `全局唤起快捷键: ${displayHotkey}`}
+          className={cn(
+            'hidden sm:inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 transition-colors hover:bg-foreground/[0.06]',
+            hotkeyStatus?.conflictMessage ? 'text-warning' : 'text-muted-foreground',
+          )}
+          title={hotkeyStatus?.conflictMessage || `${tx('全局唤起快捷键', 'Global shortcut')}: ${displayHotkey}`}
         >
-          <Keyboard size={11} />
-          <span className="font-mono text-[10px]">{displayHotkey}</span>
+          <Keyboard className="h-3 w-3" />
+          <kbd className="kbd-key">{displayHotkey}</kbd>
         </button>
 
-        {/* Pause / Resume Control */}
-        <div ref={menuRef} className="relative">
-          {privacy.paused ? (
-            <button
-              type="button"
-              onClick={() => void resumeMonitoring()}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium transition-all"
-              style={{
-                background: 'color-mix(in srgb, var(--color-warning) 20%, transparent)',
-                color: 'var(--color-warning)',
-              }}
-            >
-              <Play size={11} />
-              <span>{t('privacy.resume')}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setMenuOpen((v) => !v)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition-all"
-              style={{
-                background: 'var(--bg-surface)',
-                border: '1px solid var(--border-card)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <Pause size={11} />
-              <span>暂停监控</span>
-              <ChevronUp size={11} className={`transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
-            </button>
-          )}
-
-          {menuOpen && (
-            <div
-              className="absolute right-0 bottom-9 w-48 p-1.5 rounded-xl z-50 space-y-0.5 animate-fade-up"
-              style={{
-                background: 'var(--bg-elevated)',
-                border: '1px solid var(--border-card-hover)',
-                boxShadow: 'var(--shadow-popover)',
-              }}
-            >
-              {[
-                { label: t('privacy.pause5'), action: () => void pauseMonitoring('timed', 5) },
-                { label: t('privacy.pause30'), action: () => void pauseMonitoring('timed', 30) },
-                { label: t('privacy.pause60'), action: () => void pauseMonitoring('timed', 60) },
-                { label: t('privacy.pauseApp'), action: () => void pauseMonitoring('current-application') },
-                { label: t('privacy.pauseManual'), action: () => void pauseMonitoring('until-resume') },
-              ].map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => {
-                    opt.action()
-                    setMenuOpen(false)
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[11.5px] transition-colors hover:bg-white/10"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  <ShieldAlert size={12} style={{ color: 'var(--color-warning)' }} />
-                  <span>{opt.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        {privacy.paused ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => void resumeMonitoring()}
+            className="border-warning/40 text-warning hover:bg-warning/15"
+          >
+            <Play className="h-3 w-3" />
+            <span>{t('privacy.resume')}</span>
+          </Button>
+        ) : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="ghost" size="xs" className="gap-1">
+                <Pause className="h-3 w-3" />
+                <span>{tx('暂停监控', 'Pause')}</span>
+                <ChevronUp className="h-3 w-3 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="end" className="w-52">
+              <DropdownMenuLabel>{tx('隐私暂停选项', 'Privacy Pause')}</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void pauseMonitoring('timed', 5)}>
+                <ShieldAlert className="h-3.5 w-3.5 text-warning" />
+                <span>{t('privacy.pause5')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void pauseMonitoring('timed', 30)}>
+                <ShieldAlert className="h-3.5 w-3.5 text-warning" />
+                <span>{t('privacy.pause30')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void pauseMonitoring('timed', 60)}>
+                <ShieldAlert className="h-3.5 w-3.5 text-warning" />
+                <span>{t('privacy.pause60')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void pauseMonitoring('current-application')}>
+                <ShieldAlert className="h-3.5 w-3.5 text-warning" />
+                <span>{t('privacy.pauseApp')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void pauseMonitoring('until-resume')}>
+                <ShieldAlert className="h-3.5 w-3.5 text-warning" />
+                <span>{t('privacy.pauseManual')}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
     </footer>
   )

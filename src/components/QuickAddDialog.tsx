@@ -1,30 +1,39 @@
 import React, { useState } from 'react'
-import { Heart, Pin, Plus, Sparkles, X } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { useI18n } from '../i18n'
+import { Plus, Sparkles } from 'lucide-react'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 
 const TEMPLATE_VARS = [
-  { token: '{{clipboard}}', label: '当前剪贴板' },
-  { token: '{{clipboard_redacted}}', label: '脱敏剪贴板' },
-  { token: '{{date}}', label: '日期' },
-  { token: '{{datetime}}', label: '日期时间' },
-  { token: '{{uuid}}', label: 'UUID' },
-  { token: '{{app}}', label: '目标应用' },
+  { token: '{{clipboard}}', zh: '当前剪贴板', en: 'Clipboard' },
+  { token: '{{clipboard_redacted}}', zh: '脱敏剪贴板', en: 'Redacted' },
+  { token: '{{date}}', zh: '日期', en: 'Date' },
+  { token: '{{datetime}}', zh: '日期时间', en: 'DateTime' },
+  { token: '{{uuid}}', zh: 'UUID', en: 'UUID' },
+  { token: '{{app}}', zh: '目标应用', en: 'App' },
 ]
 
 const STARTER_PROMPTS = [
   {
-    label: 'AI 代码审查（自动脱敏）',
+    zh: 'AI 代码审查（自动脱敏）',
+    en: 'AI Code Review (Redacted)',
     tags: 'AI, 模板, 代码审查',
     content: '请帮我审查下面这段代码，指出潜在 Bug、边界条件问题与性能优化建议：\n\n```\n{{clipboard_redacted}}\n```',
   },
   {
-    label: 'AI 报错排查',
+    zh: 'AI 报错排查',
+    en: 'AI Error Debug',
     tags: 'AI, 模板, Debug',
     content: '下面是一段报错日志（已自动脱敏，时间 {{datetime}}），请分析根本原因并给出修复步骤：\n\n{{clipboard_redacted}}',
   },
   {
-    label: '技术文档中英互译',
+    zh: '技术文档中英互译',
+    en: 'Tech Translation',
     tags: 'AI, 模板, 翻译',
     content: '请将以下内容翻译为自然、专业的技术中文（保留专业术语英文原文）：\n\n{{clipboard}}',
   },
@@ -36,6 +45,7 @@ const QuickAddDialog: React.FC = () => {
   const addItem = useClipboardStore((s) => s.addItem)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
+  const tx = useTx()
 
   const [content, setContent] = useState('')
   const [tagsRaw, setTagsRaw] = useState('')
@@ -43,15 +53,8 @@ const QuickAddDialog: React.FC = () => {
   const [favorited, setFavorited] = useState(true)
   const [saving, setSaving] = useState(false)
 
-  if (!open) return null
-
-  const insertToken = (token: string) => {
-    setContent((prev) => (prev ? `${prev}${token}` : token))
-  }
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!content.trim()) return
+  const submit = async () => {
+    if (!content.trim() || saving) return
     setSaving(true)
     try {
       const tags = tagsRaw
@@ -68,137 +71,105 @@ const QuickAddDialog: React.FC = () => {
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0,0,0,0.52)', backdropFilter: 'blur(6px)' }}
-      onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}
-    >
-      <form
-        onSubmit={(e) => void submit(e)}
-        className="w-full max-w-lg rounded-2xl p-5 space-y-3.5 animate-fade-up"
-        style={{
-          background: 'var(--bg-elevated)',
-          border: '1px solid var(--border-card-hover)',
-          boxShadow: 'var(--shadow-popover)',
-        }}
-      >
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-[14.5px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-              {t('search.addSnippet')} / 动态 Prompt 模板
-            </h2>
-            <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
-              支持动态变量，粘贴时自动拼入实时剪贴板、脱敏文本、日期或 UUID
-            </p>
+    <Dialog open={open} onOpenChange={(next) => !saving && setOpen(next)}>
+      <DialogContent className="max-w-[540px] p-0 overflow-hidden">
+        <DialogHeader>
+          <DialogTitle>{tx(`${t('search.addSnippet')} / 动态 Prompt 模板`, `${t('search.addSnippet')} / Dynamic Template`)}</DialogTitle>
+          <DialogDescription>
+            {tx('支持动态变量，粘贴时自动拼入实时剪贴板、脱敏文本、日期或 UUID', 'Supports dynamic variables expanded automatically on paste')}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3 p-5">
+          {/* Starter Presets */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+              <Sparkles className="h-3 w-3 text-primary" />
+              {tx('预设：', 'Presets:')}
+            </span>
+            {STARTER_PROMPTS.map((tpl) => (
+              <button
+                key={tpl.zh}
+                type="button"
+                onClick={() => {
+                  setContent(tpl.content)
+                  setTagsRaw(tpl.tags)
+                }}
+                className="rounded-md border border-border bg-foreground/[0.04] px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
+              >
+                {tx(tpl.zh, tpl.en)}
+              </button>
+            ))}
           </div>
-          <button type="button" onClick={() => setOpen(false)} className="icon-action">
-            <X size={16} />
-          </button>
+
+          <Textarea
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault()
+                void submit()
+              }
+            }}
+            rows={6}
+            className="font-mono text-[12px]"
+            placeholder={tx('输入常用回复、开发命令或动态模板，如：{{clipboard_redacted}}', 'Enter a snippet, command, or template like {{clipboard_redacted}}')}
+            autoFocus
+          />
+
+          {/* Variable Insertion */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground">{tx('插入变量：', 'Variables:')}</span>
+            {TEMPLATE_VARS.map((v) => (
+              <button
+                key={v.token}
+                type="button"
+                onClick={() => setContent((prev) => `${prev}${v.token}`)}
+                className="rounded border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-[10.5px] text-primary transition-colors hover:bg-primary/20"
+                title={tx(v.zh, v.en)}
+              >
+                + {v.token}
+              </button>
+            ))}
+          </div>
+
+          <Input
+            value={tagsRaw}
+            onChange={(e) => setTagsRaw(e.target.value)}
+            placeholder={tx('标签（逗号或空格分隔，如：AI, 模板, 常用命令）', 'Tags (comma or space separated)')}
+          />
+
+          <div className="flex items-center gap-6 pt-1">
+            <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-foreground">
+              <Checkbox checked={pinned} onCheckedChange={(v) => setPinned(Boolean(v))} />
+              <span>{t('item.pin')}</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-foreground">
+              <Checkbox checked={favorited} onCheckedChange={(v) => setFavorited(Boolean(v))} />
+              <span>{t('item.favorite')}</span>
+            </label>
+          </div>
         </div>
 
-        {/* Starter AI Prompt Templates */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10.5px] flex items-center gap-1" style={{ color: 'var(--text-tertiary)' }}>
-            <Sparkles size={11} />
-            预设：
-          </span>
-          {STARTER_PROMPTS.map((tpl) => (
-            <button
-              key={tpl.label}
-              type="button"
-              onClick={() => {
-                setContent(tpl.content)
-                setTagsRaw(tpl.tags)
-              }}
-              className="pill-chip h-6 text-[10.5px]"
-            >
-              {tpl.label}
-            </button>
-          ))}
-        </div>
-
-        <textarea
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          rows={6}
-          placeholder="输入常用回复、开发命令或动态 Prompt 模板，如：请审查下面代码：\n\n{{clipboard_redacted}}"
-          className="w-full p-3 rounded-xl text-[12.5px] font-mono outline-none resize-y selectable-text"
-          style={{
-            background: 'var(--bg-input)',
-            border: '1px solid var(--border-card)',
-            color: 'var(--text-primary)',
-          }}
-          autoFocus
-        />
-
-        {/* Variable Insertion Chips */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10.5px]" style={{ color: 'var(--text-tertiary)' }}>
-            插入变量：
-          </span>
-          {TEMPLATE_VARS.map((v) => (
-            <button
-              key={v.token}
-              type="button"
-              onClick={() => insertToken(v.token)}
-              className="px-2 py-0.5 rounded-md text-[10.5px] font-mono transition-colors hover:brightness-110"
-              style={{
-                background: 'color-mix(in srgb, var(--color-primary) 14%, var(--bg-surface))',
-                color: 'var(--color-primary-light)',
-                border: '1px solid color-mix(in srgb, var(--color-primary) 28%, transparent)',
-              }}
-              title={v.label}
-            >
-              + {v.token}
-            </button>
-          ))}
-        </div>
-
-        <input
-          type="text"
-          value={tagsRaw}
-          onChange={(e) => setTagsRaw(e.target.value)}
-          placeholder="标签（逗号或空格分隔，如：AI, 模板, 常用命令）"
-          className="w-full px-3 py-2 rounded-xl text-[12px] outline-none selectable-text"
-          style={{
-            background: 'var(--bg-input)',
-            border: '1px solid var(--border-card)',
-            color: 'var(--text-primary)',
-          }}
-        />
-
-        <div className="flex items-center justify-between">
+        <DialogFooter className="justify-between">
+          <span className="text-[11px] text-muted-foreground">Ctrl+Enter</span>
           <div className="flex items-center gap-2">
-            <button
+            <Button type="button" variant="ghost" disabled={saving} onClick={() => setOpen(false)}>
+              {tx('取消', 'Cancel')}
+            </Button>
+            <Button
               type="button"
-              onClick={() => setPinned((v) => !v)}
-              className={`pill-chip ${pinned ? 'active' : ''}`}
+              variant="primary"
+              disabled={saving || !content.trim()}
+              onClick={() => void submit()}
             >
-              <Pin size={12} />
-              <span>置顶</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFavorited((v) => !v)}
-              className={`pill-chip ${favorited ? 'active' : ''}`}
-            >
-              <Heart size={12} />
-              <span>收藏</span>
-            </button>
+              <Plus className="h-3.5 w-3.5" />
+              <span>{tx('保存片段', 'Save snippet')}</span>
+            </Button>
           </div>
-
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={() => setOpen(false)} className="btn-secondary">
-              取消
-            </button>
-            <button type="submit" disabled={saving || !content.trim()} className="btn-primary disabled:opacity-45">
-              <Plus size={14} />
-              <span>保存片段</span>
-            </button>
-          </div>
-        </div>
-      </form>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

@@ -304,7 +304,6 @@ pub fn run() {
             Some(vec!["--silent"]),
         ))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let handle = app.handle().clone();
 
@@ -349,12 +348,12 @@ pub fn run() {
                 let win_handle = handle.clone();
                 let win_state = state.clone();
                 win.on_window_event(move |event| match event {
-                    WindowEvent::CloseRequested { api, .. } => {
-                        if win_state.get_settings().minimize_to_tray {
-                            api.prevent_close();
-                            if let Some(w) = win_handle.get_webview_window("main") {
-                                let _ = w.hide();
-                            }
+                    WindowEvent::CloseRequested { api, .. }
+                        if win_state.get_settings().minimize_to_tray =>
+                    {
+                        api.prevent_close();
+                        if let Some(w) = win_handle.get_webview_window("main") {
+                            let _ = w.hide();
                         }
                     }
                     WindowEvent::Focused(false) => {

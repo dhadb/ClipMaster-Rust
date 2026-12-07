@@ -1,27 +1,30 @@
 import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react'
-import { Clipboard } from 'lucide-react'
-import { clipmasterAPI, isTauriRuntime } from './api/bridge'
-import { useClipboardStore } from './store/clipboardStore'
-import { accentPalettes, resolveTheme } from './theme'
-import { useI18n } from './i18n'
-import TitleBar from './components/TitleBar'
-import WorkspaceRail from './components/WorkspaceRail'
-import SearchBar from './components/SearchBar'
-import ClipboardList from './components/ClipboardList'
-import ClipboardInspector from './components/ClipboardInspector'
-import EmptyState from './components/EmptyState'
-import BulkActionBar from './components/BulkActionBar'
-import ClipboardStackBar from './components/ClipboardStackBar'
-import PrivacyStatusBar from './components/PrivacyStatusBar'
-import ToastCenter from './components/ToastCenter'
-import QuickAddDialog from './components/QuickAddDialog'
-import QuickLookModal from './components/QuickLookModal'
-import SmartActionMenu from './components/SmartActionMenu'
-import RedactorDiffModal from './components/RedactorDiffModal'
-import CollectionsPanel from './components/CollectionsPanel'
-import StatsPanel from './components/StatsPanel'
-import SettingsPanel from './components/SettingsPanel'
-import { LegacyMigrationBanner, LegacyMigrationModal } from './components/LegacyMigrationModal'
+import { MotionConfig } from 'framer-motion'
+import { Loader2 } from 'lucide-react'
+import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { useI18n } from '@/i18n'
+import { applyAccent, resolveTheme } from '@/lib/theme'
+import { seedDemoData } from '@/demo/seed'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import TitleBar from '@/components/TitleBar'
+import WorkspaceRail from '@/components/WorkspaceRail'
+import SearchBar from '@/components/SearchBar'
+import ClipboardList from '@/components/ClipboardList'
+import ClipboardInspector from '@/components/ClipboardInspector'
+import EmptyState from '@/components/EmptyState'
+import BulkActionBar from '@/components/BulkActionBar'
+import ClipboardStackBar from '@/components/ClipboardStackBar'
+import PrivacyStatusBar from '@/components/PrivacyStatusBar'
+import ToastCenter from '@/components/ToastCenter'
+import QuickAddDialog from '@/components/QuickAddDialog'
+import QuickLookModal from '@/components/QuickLookModal'
+import SmartActionMenu from '@/components/SmartActionMenu'
+import RedactorDiffModal from '@/components/RedactorDiffModal'
+import CollectionsPanel from '@/components/CollectionsPanel'
+import StatsPanel from '@/components/StatsPanel'
+import SettingsPanel from '@/components/SettingsPanel'
+import { LegacyMigrationBanner, LegacyMigrationModal } from '@/components/LegacyMigrationModal'
 
 function App() {
   const activeTab = useClipboardStore((s) => s.activeTab)
@@ -46,6 +49,7 @@ function App() {
   const { t } = useI18n()
 
   const [loaded, setLoaded] = useState(false)
+  const [navCollapsed, setNavCollapsed] = useState(false)
 
   const resolvedTheme = useMemo(
     () => resolveTheme(settings.theme, window.matchMedia('(prefers-color-scheme: dark)').matches),
@@ -53,24 +57,15 @@ function App() {
   )
 
   useLayoutEffect(() => {
-    document.documentElement.setAttribute('data-theme', resolvedTheme)
-  }, [resolvedTheme])
+    const root = document.documentElement
+    root.setAttribute('data-theme', resolvedTheme)
+    root.setAttribute('data-vibrancy', isTauriRuntime() && settings.vibrancyEnabled ? 'on' : 'off')
+    applyAccent(root, resolvedTheme, settings.accentColor)
+  }, [resolvedTheme, settings.accentColor, settings.vibrancyEnabled])
 
   useLayoutEffect(() => {
     document.documentElement.style.fontSize = `${settings.fontSize}px`
   }, [settings.fontSize])
-
-  useLayoutEffect(() => {
-    const root = document.documentElement
-    if (settings.accentColor === 'theme') {
-      root.style.removeProperty('--color-primary')
-      root.style.removeProperty('--color-primary-light')
-      return
-    }
-    const p = accentPalettes[settings.accentColor]
-    root.style.setProperty('--color-primary', p.primary)
-    root.style.setProperty('--color-primary-light', p.light)
-  }, [settings.accentColor, resolvedTheme])
 
   useEffect(() => {
     let mounted = true
@@ -78,25 +73,12 @@ function App() {
 
     const boot = async () => {
       if (!isTauriRuntime()) {
+        seedDemoData()
         if (mounted) setLoaded(true)
         return
       }
       try {
-        const [
-          u1,
-          u2,
-          u3,
-          u4,
-          u5,
-          u6,
-          u7,
-          u8,
-          u9,
-          u10,
-          u11,
-          u12,
-          u13,
-        ] = await Promise.all([
+        const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13] = await Promise.all([
           clipmasterAPI.onHistoryUpdated((h) => mounted && setHistory(h)),
           clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
           clipmasterAPI.onPrivacyUpdated((p) => mounted && setPrivacy(p)),
@@ -159,7 +141,6 @@ function App() {
         if (ocr) setOcrStatus(ocr)
         setLoaded(true)
 
-        // Non-blocking background read-only scan for legacy Electron ClipMaster data
         void refreshLegacyInfo()
       } catch (err) {
         console.error('Boot failed:', err)
@@ -172,7 +153,7 @@ function App() {
       mounted = false
       unlisteners.forEach((fn) => fn())
     }
-    }, [
+  }, [
     notify,
     refreshLegacyInfo,
     setActiveTab,
@@ -188,7 +169,6 @@ function App() {
     setViewMode,
   ])
 
-  // Global in-app shortcuts (Ctrl+N new snippet, Esc hide in quick mode)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -223,72 +203,66 @@ function App() {
 
   if (!loaded) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center app-shell rounded-2xl">
-        <div className="flex flex-col items-center gap-3 animate-fade-up">
-          <div
-            className="w-11 h-11 rounded-2xl flex items-center justify-center"
-            style={{
-              background: 'var(--color-primary)',
-              color: '#fff',
-              boxShadow: '0 8px 24px color-mix(in srgb, var(--color-primary) 35%, transparent)',
-            }}
-          >
-            <Clipboard size={22} />
-          </div>
-          <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-            {t('app.loading')}
-          </span>
+      <div className="h-screen w-screen flex items-center justify-center app-frame rounded-xl">
+        <div className="flex flex-col items-center gap-3 text-muted-foreground">
+          <Loader2 className="h-6 w-6 animate-spin text-primary" />
+          <span className="text-[12px]">{t('app.loading')}</span>
         </div>
       </div>
     )
   }
 
   const isListTab = activeTab === 'history' || activeTab === 'favorites'
+  const isLibrary = viewMode === 'library'
 
   return (
-    <div
-      className="h-screen w-screen overflow-hidden rounded-2xl app-shell flex flex-col relative"
-      style={{ opacity: settings.opacity }}
-    >
-      <TitleBar />
-
-      <div className="flex flex-1 min-h-0">
-        {viewMode === 'library' && <WorkspaceRail />}
-
-        <main className="flex-1 min-w-0 flex flex-col">
-          <LegacyMigrationBanner />
-          <ClipboardStackBar />
-          {isListTab && <SearchBar />}
-          {viewMode === 'library' && isListTab && <BulkActionBar />}
+    <MotionConfig reducedMotion="user">
+      <TooltipProvider delayDuration={350}>
+        <div
+          className="h-screen w-screen app-frame rounded-xl overflow-hidden flex flex-col relative"
+          style={{ opacity: settings.opacity }}
+        >
+          <TitleBar navCollapsed={navCollapsed} onToggleNav={() => setNavCollapsed((v) => !v)} />
 
           <div className="flex flex-1 min-h-0">
-            <div className="flex-1 min-w-0 overflow-hidden">
-              {activeTab === 'settings' ? (
-                <SettingsPanel />
-              ) : activeTab === 'stats' ? (
-                <StatsPanel />
-              ) : activeTab === 'collections' ? (
-                <CollectionsPanel />
-              ) : filteredLen === 0 ? (
-                <EmptyState />
-              ) : (
-                <ClipboardList variant={viewMode} />
-              )}
-            </div>
+            {isLibrary && <WorkspaceRail collapsed={navCollapsed} />}
 
-            {viewMode === 'library' && isListTab && !selectionMode && <ClipboardInspector />}
+            <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-background">
+              <LegacyMigrationBanner />
+              <ClipboardStackBar />
+              {isListTab && <SearchBar />}
+              {isLibrary && isListTab && <BulkActionBar />}
+
+              <div className="flex flex-1 min-h-0">
+                <div className="flex-1 min-w-0 overflow-hidden">
+                  {activeTab === 'settings' ? (
+                    <SettingsPanel />
+                  ) : activeTab === 'stats' ? (
+                    <StatsPanel />
+                  ) : activeTab === 'collections' ? (
+                    <CollectionsPanel />
+                  ) : filteredLen === 0 ? (
+                    <EmptyState />
+                  ) : (
+                    <ClipboardList variant={viewMode} />
+                  )}
+                </div>
+
+                {isLibrary && isListTab && !selectionMode && <ClipboardInspector />}
+              </div>
+            </main>
           </div>
-        </main>
-      </div>
 
-      <PrivacyStatusBar />
-      <QuickAddDialog />
-      <QuickLookModal />
-      <SmartActionMenu />
-      <RedactorDiffModal />
-      <LegacyMigrationModal />
-      <ToastCenter />
-    </div>
+          <PrivacyStatusBar />
+          <QuickAddDialog />
+          <QuickLookModal />
+          <SmartActionMenu />
+          <RedactorDiffModal />
+          <LegacyMigrationModal />
+          <ToastCenter />
+        </div>
+      </TooltipProvider>
+    </MotionConfig>
   )
 }
 

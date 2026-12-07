@@ -4,10 +4,10 @@
   "version": "2.0.0",
   "identifier": "com.clipmaster.rust",
   "build": {
-    "beforeDevCommand": "pnpm run dev:v2",
+    "beforeDevCommand": "pnpm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm run build:v2",
-    "frontendDist": "../dist-v2"
+    "beforeBuildCommand": "pnpm run build",
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": false,

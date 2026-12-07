@@ -108,7 +108,7 @@ fn record_item_copy(item: &mut ClipboardItem, now: i64) {
 
 pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
     let mut sorted = items;
-    sorted.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    sorted.sort_by_key(|b| std::cmp::Reverse(b.timestamp));
 
     let mut map: HashMap<String, ClipboardItem> = HashMap::new();
     for item in sorted {
@@ -158,9 +158,11 @@ pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
     out
 }
 
+pub type ForegroundChangeCallback = Arc<dyn Fn(&ForegroundTarget) + Send + Sync>;
+
 impl AppState {
     pub fn initialize(
-        on_foreground_change: Option<Arc<dyn Fn(&ForegroundTarget) + Send + Sync>>,
+        on_foreground_change: Option<ForegroundChangeCallback>,
     ) -> Result<Self, String> {
         let data_dir = isolated_rust_data_dir();
         std::fs::create_dir_all(&data_dir)

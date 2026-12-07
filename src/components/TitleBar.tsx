@@ -1,20 +1,31 @@
 import React, { memo } from 'react'
+import { motion } from 'framer-motion'
 import {
+  CheckSquare,
+  DownloadCloud,
+  LayoutGrid,
   Minus,
-  Maximize2,
-  X,
+  PanelLeft,
   Plus,
   Settings,
+  Square,
+  X,
   Zap,
-  LayoutGrid,
-  DownloadCloud,
-  CheckSquare,
 } from 'lucide-react'
-import { useClipboardStore } from '../store/clipboardStore'
-import { clipmasterAPI, isTauriRuntime } from '../api/bridge'
-import { useI18n } from '../i18n'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
+import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
+import { cn } from '@/lib/cn'
+import { Button } from '@/components/ui/button'
+import { ActionTooltip } from '@/components/ui/tooltip'
 
-const TitleBar: React.FC = memo(() => {
+interface TitleBarProps {
+  navCollapsed?: boolean
+  onToggleNav?: () => void
+}
+
+const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) => {
   const viewMode = useClipboardStore((s) => s.viewMode)
   const activeTab = useClipboardStore((s) => s.activeTab)
   const setViewMode = useClipboardStore((s) => s.setViewMode)
@@ -27,8 +38,11 @@ const TitleBar: React.FC = memo(() => {
   const setSelectionMode = useClipboardStore((s) => s.setSelectionMode)
   const hotkeyStatus = useClipboardStore((s) => s.hotkeyStatus)
   const { t } = useI18n()
+  const tx = useTx()
 
   const isQuick = viewMode === 'quick'
+  const isListTab = activeTab === 'history' || activeTab === 'favorites'
+  const showLegacyDot = Boolean(legacyInfo?.found && !legacyInfo.alreadyMigratedAt && legacyInfo.totalItems > 0)
 
   const onDragStart = (e: React.MouseEvent) => {
     if (e.buttons !== 1) return
@@ -61,197 +75,194 @@ const TitleBar: React.FC = memo(() => {
     }
   }
 
-  const showLegacyDot = legacyInfo?.found && !legacyInfo.alreadyMigratedAt && legacyInfo.totalItems > 0
-
   return (
     <header
       onMouseDown={onDragStart}
       onDoubleClick={() => !isQuick && isTauriRuntime() && void clipmasterAPI.toggleMaximize()}
-      className="h-12 flex items-center justify-between gap-2 px-3 shrink-0 select-none overflow-hidden"
-      style={{ borderBottom: '1px solid var(--border-divider)' }}
+      className={cn(
+        'h-10 flex items-center justify-between gap-2 pl-2.5 shrink-0 select-none border-b border-border',
+        isQuick ? 'bg-background' : 'bg-sidebar app-sidebar',
+      )}
     >
-      {/* Left: Brand */}
-      <button
-        type="button"
-        onClick={() => setActiveTab('history')}
-        className="flex items-center gap-2 text-left cursor-pointer group shrink-0 min-w-0"
-      >
-        <div className="relative w-6 h-6 rounded-md overflow-visible shrink-0">
-          <img
-            src="/icon.png"
-            alt="ClipMaster"
-            draggable={false}
-            className="w-6 h-6 rounded-md transition-transform duration-200 group-hover:scale-105"
-            style={{
-              boxShadow: '0 2px 8px color-mix(in srgb, var(--color-primary) 28%, transparent)',
-            }}
-          />
-          <span
-            className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ${privacy.paused ? '' : 'pulse-dot'}`}
-            style={{
-              background: privacy.paused ? 'var(--color-warning)' : 'var(--color-success)',
-              border: '1.5px solid var(--bg-root)',
-            }}
-          />
-        </div>
-        <div className="flex flex-col justify-center min-w-0">
-          <div className="flex items-center gap-1.5 whitespace-nowrap">
-            <span className="text-[13.5px] font-semibold tracking-tight leading-none" style={{ color: 'var(--text-primary)' }}>
-              ClipMaster
-            </span>
-          </div>
-          {!isQuick && (
-            <span
-              className="text-[10px] leading-tight mt-0.5 whitespace-nowrap truncate"
-              style={{ color: privacy.paused ? 'var(--color-warning)' : 'var(--text-tertiary)' }}
+      {/* Left: Nav Toggle + Brand + Paused Pill */}
+      <div className="flex items-center gap-1.5 min-w-0">
+        {!isQuick && onToggleNav && (
+          <ActionTooltip
+            label={navCollapsed ? tx('展开侧栏', 'Expand sidebar') : tx('收起侧栏', 'Collapse sidebar')}
+            side="bottom"
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={onToggleNav}
+              aria-label={navCollapsed ? tx('展开侧栏', 'Expand sidebar') : tx('收起侧栏', 'Collapse sidebar')}
             >
-              {privacy.paused ? t('app.paused') : t('app.subtitle')}
-            </span>
-          )}
-        </div>
-      </button>
+              <PanelLeft className="h-4 w-4" strokeWidth={1.6} />
+            </Button>
+          </ActionTooltip>
+        )}
 
-      {/* Center: Segmented Mode Switcher (Library wide mode only) */}
-      {!isQuick && (
-        <div
-          className="flex items-center p-0.5 rounded-xl shrink-0"
-          style={{
-            background: 'var(--bg-input)',
-            border: '1px solid var(--border-card)',
-          }}
+        <button
+          type="button"
+          onClick={() => setActiveTab('history')}
+          className="flex items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-foreground/[0.05] min-w-0"
         >
-          <button
-            type="button"
-            onClick={() => switchMode('quick')}
-            title={t('mode.switchToQuick')}
-            className="flex items-center gap-1.5 px-3 h-7 rounded-[9px] text-[11.5px] font-medium whitespace-nowrap shrink-0 transition-all"
-            style={{
-              background: 'transparent',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <Zap size={12.5} className="shrink-0" />
-            <span>{t('mode.quick')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchMode('library')}
-            title={t('mode.switchToLibrary')}
-            className="flex items-center gap-1.5 px-3 h-7 rounded-[9px] text-[11.5px] font-medium whitespace-nowrap shrink-0 transition-all"
-            style={{
-              background: 'var(--color-primary)',
-              color: '#fff',
-              boxShadow: '0 2px 10px color-mix(in srgb, var(--color-primary) 35%, transparent)',
-            }}
-          >
-            <LayoutGrid size={12.5} className="shrink-0" />
-            <span>{t('mode.library')}</span>
-          </button>
+          <img src="/icon.png" alt="ClipMaster" draggable={false} className="h-[18px] w-[18px] rounded-[4px] shrink-0" />
+          <span className="text-[12.5px] font-semibold tracking-tight text-foreground whitespace-nowrap">
+            ClipMaster
+          </span>
+        </button>
+
+        {privacy.paused && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning shrink-0">
+            <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+            <span>{t('app.paused')}</span>
+          </span>
+        )}
+      </div>
+
+      {/* Center: Framer Motion Segmented Switcher (Library mode) */}
+      {!isQuick && (
+        <div className="flex items-center rounded-lg border border-border bg-foreground/[0.03] p-0.5 shrink-0">
+          {(
+            [
+              { id: 'quick' as const, label: t('mode.quick'), tip: t('mode.switchToQuick'), Icon: Zap },
+              { id: 'library' as const, label: t('mode.library'), tip: t('mode.switchToLibrary'), Icon: LayoutGrid },
+            ] as const
+          ).map(({ id, label, tip, Icon }) => {
+            const active = viewMode === id
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => switchMode(id)}
+                title={tip}
+                className={cn(
+                  'relative flex h-6 items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium transition-colors',
+                  active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="view-mode-pill"
+                    transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                    className="absolute inset-0 rounded-md bg-elevated shadow-sm border border-border-strong/50"
+                  />
+                )}
+                <Icon className="relative z-10 h-3 w-3" strokeWidth={1.75} />
+                <span className="relative z-10">{label}</span>
+              </button>
+            )
+          })}
         </div>
       )}
 
-      {/* Right: Actions + Window Controls */}
-      <div className="flex items-center gap-1 shrink-0">
-        {/* Compact Library Switch Pill in Quick Mode */}
-        {isQuick && (
-          <button
-            type="button"
-            onClick={() => switchMode('library')}
-            title={t('mode.switchToLibrary')}
-            className="flex items-center gap-1 px-2.5 h-7 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-all hover:brightness-110"
-            style={{
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border-card)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <LayoutGrid size={12.5} className="shrink-0" />
-            <span>{t('mode.library')}</span>
-          </button>
-        )}
-
-        {showLegacyDot && (
-          <button
-            type="button"
-            onClick={() => setLegacyWizardOpen(true)}
-            className={`flex items-center justify-center gap-1.5 h-7 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-all ${
-              isQuick ? 'w-7 px-0' : 'px-2.5'
-            }`}
-            style={{
-              background: 'color-mix(in srgb, var(--color-primary) 16%, transparent)',
-              color: 'var(--color-primary-light)',
-              border: '1px solid color-mix(in srgb, var(--color-primary) 35%, transparent)',
-            }}
-            title={t('legacy.openWizard')}
-          >
-            <DownloadCloud size={13.5} className="shrink-0" />
-            {!isQuick && <span>{t('legacy.openWizard')}</span>}
-          </button>
-        )}
-
-        {!isQuick && (activeTab === 'history' || activeTab === 'favorites') && (
-          <button
-            type="button"
-            onClick={() => setSelectionMode(!selectionMode)}
-            className={`win-btn shrink-0 ${selectionMode ? 'active' : ''}`}
-            title={t('bulk.selectAll')}
-          >
-            <CheckSquare size={14} />
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => setQuickAddOpen(true)}
-          className="win-btn shrink-0"
-          title={`${t('search.addSnippet')} (Ctrl+N)`}
-        >
-          <Plus size={15} />
-        </button>
-
-        <button
-          type="button"
-          onClick={toggleSettings}
-          className={`win-btn relative shrink-0 ${activeTab === 'settings' ? 'active' : ''}`}
-          title={t('nav.settings')}
-        >
-          <Settings size={14} />
-          {hotkeyStatus?.conflictMessage && (
-            <span
-              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
-              style={{ background: 'var(--color-warning)' }}
-            />
+      {/* Right: Actions + Native Caption Controls */}
+      <div className="flex items-center h-full shrink-0">
+        <div className="flex items-center gap-1 pr-2">
+          {isQuick && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              onClick={() => switchMode('library')}
+              title={t('mode.switchToLibrary')}
+            >
+              <LayoutGrid className="h-3 w-3" strokeWidth={1.75} />
+              <span>{t('mode.library')}</span>
+            </Button>
           )}
-        </button>
 
-        <div className="w-px h-4 mx-0.5 shrink-0" style={{ background: 'var(--border-divider)' }} />
+          {showLegacyDot && (
+            <Button
+              type="button"
+              variant="outline"
+              size={isQuick ? 'icon-xs' : 'xs'}
+              onClick={() => setLegacyWizardOpen(true)}
+              className="border-primary/30 text-primary hover:bg-primary/10"
+              title={t('legacy.openWizard')}
+            >
+              <DownloadCloud className="h-3.5 w-3.5" strokeWidth={1.75} />
+              {!isQuick && <span>{t('legacy.openWizard')}</span>}
+            </Button>
+          )}
 
-        <button
-          type="button"
-          onClick={() => isTauriRuntime() && void clipmasterAPI.minimizeWindow()}
-          className="win-btn shrink-0"
-          title="最小化"
-        >
-          <Minus size={14} />
-        </button>
-        {!isQuick && (
+          {!isQuick && isListTab && (
+            <ActionTooltip label={t('bulk.selectAll')} side="bottom">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setSelectionMode(!selectionMode)}
+                className={selectionMode ? 'bg-primary/15 text-primary hover:bg-primary/20' : undefined}
+                aria-label={t('bulk.selectAll')}
+              >
+                <CheckSquare className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </Button>
+            </ActionTooltip>
+          )}
+
+          <ActionTooltip label={t('search.addSnippet')} shortcut="Ctrl+N" side="bottom">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => setQuickAddOpen(true)}
+              aria-label={t('search.addSnippet')}
+            >
+              <Plus className="h-4 w-4" strokeWidth={1.75} />
+            </Button>
+          </ActionTooltip>
+
+          <ActionTooltip label={t('nav.settings')} side="bottom">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={toggleSettings}
+              className={cn('relative', activeTab === 'settings' && 'bg-primary/15 text-primary hover:bg-primary/20')}
+              aria-label={t('nav.settings')}
+            >
+              <Settings className="h-3.5 w-3.5" strokeWidth={1.75} />
+              {hotkeyStatus?.conflictMessage && (
+                <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-warning" />
+              )}
+            </Button>
+          </ActionTooltip>
+        </div>
+
+        <div className="flex h-full items-stretch border-l border-border/60">
           <button
             type="button"
-            onClick={() => isTauriRuntime() && void clipmasterAPI.toggleMaximize()}
-            className="win-btn shrink-0"
-            title="最大化"
+            onClick={() => isTauriRuntime() && void clipmasterAPI.minimizeWindow()}
+            className="flex w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+            title={tx('最小化', 'Minimize')}
+            aria-label={tx('最小化', 'Minimize')}
           >
-            <Maximize2 size={12} />
+            <Minus className="h-3.5 w-3.5" strokeWidth={1.6} />
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => isTauriRuntime() && void clipmasterAPI.closeWindow()}
-          className="win-btn close shrink-0"
-          title="收起到托盘"
-        >
-          <X size={14} />
-        </button>
+          {!isQuick && (
+            <button
+              type="button"
+              onClick={() => isTauriRuntime() && void clipmasterAPI.toggleMaximize()}
+              className="flex w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+              title={tx('最大化', 'Maximize')}
+              aria-label={tx('最大化', 'Maximize')}
+            >
+              <Square className="h-3 w-3" strokeWidth={1.6} />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => isTauriRuntime() && void clipmasterAPI.closeWindow()}
+            className="flex w-10 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+            title={tx('收起到托盘', 'Hide to tray')}
+            aria-label={tx('收起到托盘', 'Hide to tray')}
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+          </button>
+        </div>
       </div>
     </header>
   )
