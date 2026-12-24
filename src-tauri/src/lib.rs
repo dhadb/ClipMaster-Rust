@@ -4,7 +4,7 @@ pub mod storage;
 pub mod win32;
 
 use crate::core::commands;
-use crate::core::redactor::redact_text;
+use crate::core::redactor::{redact_panic_payload, redact_text};
 use crate::core::state::AppState;
 use crate::core::updater;
 use crate::models::{HotkeyStatus, Settings};
@@ -298,7 +298,13 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 /// logging backend before the process aborts (`panic = "abort"` in release).
 /// The previously installed (default) hook is still invoked so the stderr output
 /// and abort behaviour are preserved — this only adds a durable log entry.
-fn install_panic_hook() {
+///
+/// The payload is redacted and truncated before it is written, so clipboard text
+/// or secrets carried by a panic message never land on disk verbatim. The hook
+/// runs mid-panic, so it only uses non-blocking accessors (`try_state` /
+/// `try_read`): if the state or its lock is unavailable it falls back to a
+/// conservative built-in redaction instead of risking a deadlock.
+fn install_panic_hook(app: AppHandle) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let location = info
@@ -312,7 +318,11 @@ fn install_panic_hook() {
         } else {
             "<non-string panic payload>".to_string()
         };
-        log::error!("panic at {location}: {payload}");
+        let rules = app
+            .try_state::<Arc<AppState>>()
+            .and_then(|st| st.settings.try_read().map(|s| s.redactor_rules.clone()));
+        let safe = redact_panic_payload(&payload, rules.as_ref());
+        log::error!("panic at {location}: {safe}");
         previous(info);
     }));
 }
@@ -340,13 +350,18 @@ pub fn run() {
                     }),
                 ])
                 .level(log::LevelFilter::Info)
+                // Cap log growth: roll the file at 5 MB and keep the 3 newest
+                // rotated files, using local time for timestamps/filenames.
+                .max_file_size(5 * 1024 * 1024)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(3))
+                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
                 .build(),
         )
         .setup(|app| {
             // Logging backend is initialized by the plugin before setup runs, so a
             // panic from here on (including the state/db init below) is persisted.
-            install_panic_hook();
             let handle = app.handle().clone();
+            install_panic_hook(handle.clone());
 
             let fg_handle = handle.clone();
             let on_fg_change =
