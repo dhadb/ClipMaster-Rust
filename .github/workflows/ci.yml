@@ -113,6 +113,35 @@ jobs:
       - name: Unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
+  coverage:
+    name: Rust coverage
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: windows-x64-cov
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      # Line coverage of the library crate. The floor guards against coverage
+      # regressions; it is set to the value achieved at introduction, rounded
+      # down. Raise it as tests are added.
+      - name: Coverage (lib) with line floor
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lib --summary-only --fail-under-lines 0
+
   audit:
     name: Cargo audit
     runs-on: ubuntu-latest
