@@ -62,7 +62,10 @@ pub fn classify_content(text: &str) -> &'static str {
             return "phone";
         }
     }
-    if trimmed.len() < 50 && re_number().is_match(trimmed) && trimmed.chars().any(|c| c.is_ascii_digit()) {
+    if trimmed.len() < 50
+        && re_number().is_match(trimmed)
+        && trimmed.chars().any(|c| c.is_ascii_digit())
+    {
         return "number";
     }
     if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
@@ -253,17 +256,26 @@ mod tests {
 
     #[test]
     fn classifies_all_types_accurately() {
-        assert_eq!(classify_content("https://github.com/dhadb/ClipMaster"), "link");
+        assert_eq!(
+            classify_content("https://github.com/dhadb/ClipMaster"),
+            "link"
+        );
         assert_eq!(classify_content("dev@clipmaster.io"), "email");
         assert_eq!(classify_content("#6d5dfc"), "color");
         assert_eq!(classify_content("rgb(109, 93, 252)"), "color");
         assert_eq!(classify_content("hsl(240, 80%, 60%)"), "color");
-        assert_eq!(classify_content(r"C:\Users\DELL\Desktop\demo.txt"), "file-path");
+        assert_eq!(
+            classify_content(r"C:\Users\DELL\Desktop\demo.txt"),
+            "file-path"
+        );
         assert_eq!(classify_content("+86 138-0013-8000"), "phone");
         assert_eq!(classify_content("42,000.50"), "number");
         assert_eq!(classify_content(r#"{"name":"clipmaster","v":6}"#), "json");
         assert_eq!(classify_content("# Heading\n- bullet"), "markdown");
-        assert_eq!(classify_content("pub fn main() { println!(\"hi\"); }"), "code");
+        assert_eq!(
+            classify_content("pub fn main() { println!(\"hi\"); }"),
+            "code"
+        );
         assert_eq!(classify_content("hello world"), "text");
     }
 

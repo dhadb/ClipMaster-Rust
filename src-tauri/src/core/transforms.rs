@@ -259,9 +259,8 @@ pub fn decode_jwt(raw: &str) -> Option<DecodedJwt> {
     } else {
         notes.join(" · ")
     };
-    let full_report = format!(
-        "// JWT Header\n{header_pretty}\n\n// JWT Payload ({summary})\n{payload_pretty}"
-    );
+    let full_report =
+        format!("// JWT Header\n{header_pretty}\n\n// JWT Payload ({summary})\n{payload_pretty}");
     Some(DecodedJwt {
         header_pretty,
         payload_pretty,
@@ -326,7 +325,13 @@ fn to_pascal_case(key: &str) -> String {
             cap = true;
         }
     }
-    if out.is_empty() || out.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+    if out.is_empty()
+        || out
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
+    {
         format!("Item{out}")
     } else {
         out
@@ -354,13 +359,30 @@ fn to_snake_case(key: &str) -> String {
     let cleaned = out.trim_matches('_').to_string();
     let rust_kw = matches!(
         cleaned.as_str(),
-        "type" | "match" | "ref" | "mod" | "fn" | "struct" | "enum" | "in" | "as" | "loop" | "move" | "use" | "self"
+        "type"
+            | "match"
+            | "ref"
+            | "mod"
+            | "fn"
+            | "struct"
+            | "enum"
+            | "in"
+            | "as"
+            | "loop"
+            | "move"
+            | "use"
+            | "self"
     );
     if cleaned.is_empty() {
         "field".to_string()
     } else if rust_kw {
         format!("r#{cleaned}")
-    } else if cleaned.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+    } else if cleaned
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false)
+    {
         format!("f_{cleaned}")
     } else {
         cleaned
@@ -384,11 +406,7 @@ fn ts_ident(key: &str) -> String {
     }
 }
 
-fn infer_ts_type(
-    val: &Value,
-    hint_name: &str,
-    interfaces: &mut Vec<(String, String)>,
-) -> String {
+fn infer_ts_type(val: &Value, hint_name: &str, interfaces: &mut Vec<(String, String)>) -> String {
     match val {
         Value::Null => "null".to_string(),
         Value::Bool(_) => "boolean".to_string(),
@@ -460,11 +478,7 @@ pub fn json_to_typescript(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn infer_rust_type(
-    val: &Value,
-    hint_name: &str,
-    structs: &mut Vec<(String, String)>,
-) -> String {
+fn infer_rust_type(val: &Value, hint_name: &str, structs: &mut Vec<(String, String)>) -> String {
     match val {
         Value::Null => "Option<serde_json::Value>".to_string(),
         Value::Bool(_) => "bool".to_string(),
@@ -707,13 +721,19 @@ fn is_list_or_heading(line: &str) -> bool {
         || t.starts_with("#")
         || t.starts_with("> ")
         || (t.len() >= 3
-            && t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+            && t.chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
             && (t.contains(". ") || t.contains(") ") || t.contains("、")))
 }
 
 /// Remove spurious PDF/web hard line wraps, collapse weird whitespace, and apply Pangu CJK-Latin spacing.
 pub fn clean_pdf_and_web_text(input: &str) -> String {
-    let normalized = input.replace("\r\n", "\n").replace('\r', "\n").replace('\u{3000}', " ");
+    let normalized = input
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\u{3000}', " ");
     let raw_lines: Vec<&str> = normalized.split('\n').collect();
     let mut paragraphs: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -754,7 +774,10 @@ pub fn clean_pdf_and_web_text(input: &str) -> String {
             let last_c = current.chars().last().unwrap_or(' ');
             let first_c = trimmed.chars().next().unwrap_or(' ');
             let both_cjk = is_han(last_c) && is_han(first_c);
-            let ends_cjk_punct = matches!(last_c, '，' | '。' | '！' | '？' | '：' | '；' | '、' | '）' | '】' | '》');
+            let ends_cjk_punct = matches!(
+                last_c,
+                '，' | '。' | '！' | '？' | '：' | '；' | '、' | '）' | '】' | '》'
+            );
             if !both_cjk && !ends_cjk_punct && !current.ends_with(' ') {
                 current.push(' ');
             }
@@ -796,9 +819,7 @@ pub fn normalize_fullwidth_for_code(input: &str) -> String {
             '！' => '!',
             '？' => '?',
             '\u{3000}' => ' ',
-            '\u{FF01}'..='\u{FF5E}' => {
-                char::from_u32((c as u32) - 0xFEE0).unwrap_or(c)
-            }
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
             _ => c,
         })
         .collect()
@@ -891,7 +912,12 @@ pub fn detect_smart_actions(
                 id: "ts_to_local".to_string(),
                 category: "时间".to_string(),
                 title: format!("转为本地时间：{local}"),
-                subtitle: if is_ms { "13 位毫秒时间戳" } else { "10 位秒级时间戳" }.to_string(),
+                subtitle: if is_ms {
+                    "13 位毫秒时间戳"
+                } else {
+                    "10 位秒级时间戳"
+                }
+                .to_string(),
                 preview: local,
                 badge: Some("时间戳".to_string()),
             });
@@ -1153,30 +1179,32 @@ pub fn execute_smart_action(
         }
         "redact_copy" => {
             let r = redact_text(raw_text, redactor_rules);
-            Ok((format!("已脱敏 {} 处敏感信息", r.total_redactions), r.redacted))
+            Ok((
+                format!("已脱敏 {} 处敏感信息", r.total_redactions),
+                r.redacted,
+            ))
         }
         "ts_to_local" => {
-            let (v, is_ms) = parse_unix_timestamp(trimmed)
-                .ok_or_else(|| "不是有效的时间戳".to_string())?;
-            let out = format_timestamp_local(v, is_ms)
-                .ok_or_else(|| "时间戳超出范围".to_string())?;
+            let (v, is_ms) =
+                parse_unix_timestamp(trimmed).ok_or_else(|| "不是有效的时间戳".to_string())?;
+            let out =
+                format_timestamp_local(v, is_ms).ok_or_else(|| "时间戳超出范围".to_string())?;
             Ok(("已转为本地时间".to_string(), out))
         }
         "ts_to_iso" => {
-            let (v, is_ms) = parse_unix_timestamp(trimmed)
-                .ok_or_else(|| "不是有效的时间戳".to_string())?;
-            let out = format_timestamp_iso(v, is_ms)
-                .ok_or_else(|| "时间戳超出范围".to_string())?;
+            let (v, is_ms) =
+                parse_unix_timestamp(trimmed).ok_or_else(|| "不是有效的时间戳".to_string())?;
+            let out = format_timestamp_iso(v, is_ms).ok_or_else(|| "时间戳超出范围".to_string())?;
             Ok(("已转为 ISO 8601".to_string(), out))
         }
         "date_to_ts_sec" => {
-            let (sec, _) = parse_datetime_to_unix(trimmed)
-                .ok_or_else(|| "无法解析日期时间".to_string())?;
+            let (sec, _) =
+                parse_datetime_to_unix(trimmed).ok_or_else(|| "无法解析日期时间".to_string())?;
             Ok(("已转为秒级时间戳".to_string(), sec.to_string()))
         }
         "date_to_ts_ms" => {
-            let (_, ms) = parse_datetime_to_unix(trimmed)
-                .ok_or_else(|| "无法解析日期时间".to_string())?;
+            let (_, ms) =
+                parse_datetime_to_unix(trimmed).ok_or_else(|| "无法解析日期时间".to_string())?;
             Ok(("已转为毫秒时间戳".to_string(), ms.to_string()))
         }
         "jwt_decode_payload" => {
@@ -1187,16 +1215,24 @@ pub fn execute_smart_action(
             let jwt = decode_jwt(trimmed).ok_or_else(|| "不是有效的 JWT".to_string())?;
             Ok(("已解码完整 JWT".to_string(), jwt.full_report))
         }
-        "json_to_ts" => Ok(("JSON → TypeScript".to_string(), json_to_typescript(trimmed)?)),
-        "json_to_rust" => Ok(("JSON → Rust Struct".to_string(), json_to_rust_struct(trimmed)?)),
+        "json_to_ts" => Ok((
+            "JSON → TypeScript".to_string(),
+            json_to_typescript(trimmed)?,
+        )),
+        "json_to_rust" => Ok((
+            "JSON → Rust Struct".to_string(),
+            json_to_rust_struct(trimmed)?,
+        )),
         "json_to_yaml" => Ok(("JSON → YAML".to_string(), json_to_yaml(trimmed)?)),
         "json_pretty" => {
-            let v: Value = serde_json::from_str(trimmed).map_err(|e| format!("Invalid JSON: {e}"))?;
+            let v: Value =
+                serde_json::from_str(trimmed).map_err(|e| format!("Invalid JSON: {e}"))?;
             let out = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
             Ok(("已格式化 JSON".to_string(), out))
         }
         "json_minify" => {
-            let v: Value = serde_json::from_str(trimmed).map_err(|e| format!("Invalid JSON: {e}"))?;
+            let v: Value =
+                serde_json::from_str(trimmed).map_err(|e| format!("Invalid JSON: {e}"))?;
             let out = serde_json::to_string(&v).map_err(|e| e.to_string())?;
             Ok(("已压缩 JSON".to_string(), out))
         }
@@ -1252,17 +1288,22 @@ mod tests {
         let (v, is_ms) = parse_unix_timestamp("1733456000").unwrap();
         assert_eq!(v, 1733456000);
         assert!(!is_ms);
-        assert!(format_timestamp_local(v, is_ms).unwrap().starts_with("2024-"));
+        assert!(format_timestamp_local(v, is_ms)
+            .unwrap()
+            .starts_with("2024-"));
 
         let (v_ms, is_ms2) = parse_unix_timestamp("1733456000123").unwrap();
         assert_eq!(v_ms, 1733456000123);
         assert!(is_ms2);
-        assert!(format_timestamp_local(v_ms, is_ms2).unwrap().ends_with(".123"));
+        assert!(format_timestamp_local(v_ms, is_ms2)
+            .unwrap()
+            .ends_with(".123"));
     }
 
     #[test]
     fn converts_json_to_ts_rust_and_yaml() {
-        let sample = r#"{"userId": 42, "displayName": "ClipMaster", "active": true, "tags": ["a", "b"]}"#;
+        let sample =
+            r#"{"userId": 42, "displayName": "ClipMaster", "active": true, "tags": ["a", "b"]}"#;
         let ts = json_to_typescript(sample).unwrap();
         assert!(ts.contains("export interface Root"));
         assert!(ts.contains("userId: number;"));
@@ -1295,7 +1336,8 @@ mod tests {
 
     #[test]
     fn cleans_pdf_breaks_and_adds_pangu_spacing() {
-        let messy = "使用Rust编写的\nClipMaster支持Windows11原生\nOCR识别。\n\n第二段English与中文混排。";
+        let messy =
+            "使用Rust编写的\nClipMaster支持Windows11原生\nOCR识别。\n\n第二段English与中文混排。";
         let cleaned = clean_pdf_and_web_text(messy);
         assert_eq!(
             cleaned,

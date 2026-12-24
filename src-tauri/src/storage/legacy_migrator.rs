@@ -48,7 +48,9 @@ fn read_file_strictly_read_only(path: &Path) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn read_legacy_document(legacy_dir: &Path) -> Result<(LegacyAppData, bool, LegacyElectronCrypto), String> {
+fn read_legacy_document(
+    legacy_dir: &Path,
+) -> Result<(LegacyAppData, bool, LegacyElectronCrypto), String> {
     let primary = legacy_dir.join("clipmaster-data.json");
     let backup = legacy_dir.join("clipmaster-data.json.bak");
     let data_file = if primary.exists() {
@@ -64,8 +66,8 @@ fn read_legacy_document(legacy_dir: &Path) -> Result<(LegacyAppData, bool, Legac
         .map_err(|e| format!("Legacy data file is not valid UTF-8: {e}"))?;
     let legacy_crypto = LegacyElectronCrypto::load_read_only(legacy_dir)?;
 
-    let envelope: LegacyEnvelope = serde_json::from_str(&raw_str)
-        .map_err(|e| format!("Legacy data JSON parse error: {e}"))?;
+    let envelope: LegacyEnvelope =
+        serde_json::from_str(&raw_str).map_err(|e| format!("Legacy data JSON parse error: {e}"))?;
 
     if envelope.format.as_deref() == Some(ENCRYPTED_STORAGE_FORMAT) {
         let payload_b64 = envelope
@@ -85,7 +87,10 @@ fn read_legacy_document(legacy_dir: &Path) -> Result<(LegacyAppData, bool, Legac
     }
 }
 
-pub fn inspect_legacy_dir(legacy_dir: &Path, already_migrated_at: Option<i64>) -> LegacyInspectResult {
+pub fn inspect_legacy_dir(
+    legacy_dir: &Path,
+    already_migrated_at: Option<i64>,
+) -> LegacyInspectResult {
     let legacy_dir_str = legacy_dir.to_string_lossy().into_owned();
     let data_file = legacy_dir.join("clipmaster-data.json");
     let backup_file = legacy_dir.join("clipmaster-data.json.bak");
@@ -129,7 +134,11 @@ pub fn inspect_legacy_dir(legacy_dir: &Path, already_migrated_at: Option<i64>) -
             let favorite_items = data
                 .history
                 .iter()
-                .filter(|v| v.get("favorited").and_then(|b| b.as_bool()).unwrap_or(false))
+                .filter(|v| {
+                    v.get("favorited")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+                })
                 .count();
             let pinned_items = data
                 .history
@@ -242,10 +251,7 @@ pub fn migrate_legacy_dir(
             if content.trim().is_empty() || content.len() > MAX_TEXT_BYTES {
                 continue;
             }
-            let raw_type = obj
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("text");
+            let raw_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("text");
             let item_type = if CLIPBOARD_TYPES.contains(&raw_type) {
                 raw_type.to_string()
             } else {
@@ -445,8 +451,15 @@ mod tests {
         let result = inspect_legacy_dir(&legacy_dir, None);
         assert!(result.found);
         assert!(result.data_file_exists);
-        assert!(result.error.is_none(), "Legacy read-only decrypt failed: {:?}", result.error);
-        assert!(result.total_items > 0, "Expected items in legacy clipmaster-data.json");
+        assert!(
+            result.error.is_none(),
+            "Legacy read-only decrypt failed: {:?}",
+            result.error
+        );
+        assert!(
+            result.total_items > 0,
+            "Expected items in legacy clipmaster-data.json"
+        );
 
         let after_meta = std::fs::metadata(&data_file).unwrap();
         assert_eq!(before_modified, after_meta.modified().unwrap());

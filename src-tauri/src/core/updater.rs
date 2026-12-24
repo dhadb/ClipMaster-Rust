@@ -174,9 +174,12 @@ fn pick_setup_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> 
 }
 
 fn pick_checksums_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> {
-    assets
-        .iter()
-        .find(|a| a["name"].as_str().map(|n| n.eq_ignore_ascii_case("checksums.sha256")).unwrap_or(false))
+    assets.iter().find(|a| {
+        a["name"]
+            .as_str()
+            .map(|n| n.eq_ignore_ascii_case("checksums.sha256"))
+            .unwrap_or(false)
+    })
 }
 
 /// Build an `UpdateInfo` from a GitHub "latest release" JSON payload.
@@ -190,10 +193,17 @@ pub fn parse_release(json: &serde_json::Value, current_version: &str) -> UpdateI
     let setup = pick_setup_asset(&assets);
     let checksums = pick_checksums_asset(&assets);
 
-    let latest_opt = if latest.is_empty() { None } else { Some(latest.clone()) };
+    let latest_opt = if latest.is_empty() {
+        None
+    } else {
+        Some(latest.clone())
+    };
 
     UpdateInfo {
-        available: latest_opt.as_deref().map(|l| is_newer(l, current_version)).unwrap_or(false),
+        available: latest_opt
+            .as_deref()
+            .map(|l| is_newer(l, current_version))
+            .unwrap_or(false),
         current_version: current_version.to_string(),
         latest_version: latest_opt,
         published_at: json["published_at"].as_str().map(|s| s.to_string()),
@@ -209,12 +219,17 @@ pub fn parse_release(json: &serde_json::Value, current_version: &str) -> UpdateI
 }
 
 fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    match agent.get(url).set("Accept", "application/vnd.github+json").call() {
+    match agent
+        .get(url)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+    {
         Ok(resp) => {
             if resp.status() != 200 {
                 return Err(format!("HTTP {}", resp.status()));
             }
-            resp.into_string().map_err(|e| format!("failed to read response: {e}"))
+            resp.into_string()
+                .map_err(|e| format!("failed to read response: {e}"))
         }
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
@@ -283,7 +298,9 @@ fn html_to_text(html: &str) -> String {
 
 fn atom_first_capture(re: &str, text: &str) -> Option<String> {
     let re = regex::Regex::new(re).ok()?;
-    re.captures(text).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
+    re.captures(text)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
 }
 
 /// Fallback for when the GitHub REST API is rate-limited/unavailable: parse the
@@ -309,7 +326,8 @@ fn parse_atom(atom: &str, current_version: &str) -> Result<UpdateInfo, String> {
     let updated = atom_first_capture(r"(?s)<updated>(.*?)</updated>", entry);
     let html_url = atom_first_capture(r#"<link[^>]*rel="alternate"[^>]*href="([^"]+)""#, entry)
         .or_else(|| atom_first_capture(r#"<link[^>]*href="([^"]+)"[^>]*rel="alternate""#, entry));
-    let raw_content = atom_first_capture(r"(?s)<content[^>]*>(.*?)</content>", entry).unwrap_or_default();
+    let raw_content =
+        atom_first_capture(r"(?s)<content[^>]*>(.*?)</content>", entry).unwrap_or_default();
     let text = html_to_text(&unescape_html(&raw_content));
     let (notes_zh, notes_en) = split_notes(&text);
 
@@ -346,17 +364,25 @@ pub fn fetch_latest(current_version: &str) -> Result<UpdateInfo, String> {
 
     match api_result {
         Ok(info) => Ok(info),
-        Err(api_err) => match fetch_text(&agent, ATOM_URL).and_then(|body| parse_atom(&body, current_version)) {
-            Ok(info) => Ok(info),
-            Err(atom_err) => Err(format!("{api_err}; atom fallback failed: {atom_err}")),
-        },
+        Err(api_err) => {
+            match fetch_text(&agent, ATOM_URL).and_then(|body| parse_atom(&body, current_version)) {
+                Ok(info) => Ok(info),
+                Err(atom_err) => Err(format!("{api_err}; atom fallback failed: {atom_err}")),
+            }
+        }
     }
 }
 
 fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         "update-installer.exe".to_string()
@@ -367,15 +393,25 @@ fn sanitize_filename(name: &str) -> String {
 
 /// Stream the installer to `dir`, reporting progress, then verify its SHA-256
 /// against the release's `checksums.sha256`. On mismatch the file is deleted.
-pub fn run_download<F>(info: &UpdateInfo, dir: &Path, mut on_progress: F) -> Result<DownloadResult, String>
+pub fn run_download<F>(
+    info: &UpdateInfo,
+    dir: &Path,
+    mut on_progress: F,
+) -> Result<DownloadResult, String>
 where
     F: FnMut(&DownloadProgress),
 {
     if !info.available {
         return Err("no update available".to_string());
     }
-    let url = info.asset_url.clone().ok_or("release has no installer asset")?;
-    let asset_name = info.asset_name.clone().ok_or("release has no installer name")?;
+    let url = info
+        .asset_url
+        .clone()
+        .ok_or("release has no installer asset")?;
+    let asset_name = info
+        .asset_name
+        .clone()
+        .ok_or("release has no installer name")?;
 
     // Only trust asset URLs from this repository's own release downloads.
     const GH_RELEASES: &str = "https://github.com/dhadb/ClipMaster-Rust/releases/download/";
@@ -562,7 +598,10 @@ mod tests {
         let info = parse_release(&json, "2.0.0");
         assert!(info.available);
         assert_eq!(info.latest_version.as_deref(), Some("2.1.0"));
-        assert_eq!(info.asset_name.as_deref(), Some("ClipMaster_2.1.0_x64-setup.exe"));
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("ClipMaster_2.1.0_x64-setup.exe")
+        );
         assert_eq!(info.asset_size, Some(3159127));
         assert!(info.checksums_url.is_some());
         assert!(info.notes_zh.as_deref().unwrap().contains("性能优化"));
@@ -579,9 +618,20 @@ mod tests {
         let info = parse_atom(atom, "2.0.0").expect("parse atom");
         assert!(info.available);
         assert_eq!(info.latest_version.as_deref(), Some("2.1.0"));
-        assert_eq!(info.asset_name.as_deref(), Some("ClipMaster_2.1.0_x64-setup.exe"));
-        assert!(info.asset_url.as_deref().unwrap().contains("/releases/download/v2.1.0/"));
-        assert!(info.checksums_url.as_deref().unwrap().ends_with("checksums.sha256"));
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("ClipMaster_2.1.0_x64-setup.exe")
+        );
+        assert!(info
+            .asset_url
+            .as_deref()
+            .unwrap()
+            .contains("/releases/download/v2.1.0/"));
+        assert!(info
+            .checksums_url
+            .as_deref()
+            .unwrap()
+            .ends_with("checksums.sha256"));
         assert!(info.notes_zh.as_deref().unwrap().contains("性能优化"));
         assert!(info.notes_en.as_deref().unwrap().contains("Performance"));
     }
@@ -603,7 +653,10 @@ mod tests {
         let info = fetch_latest("0.0.1").expect("fetch latest release");
         let dir = std::env::temp_dir().join("clipmaster-update-live-test");
         let result = run_download(&info, &dir, |_| {}).expect("download installer");
-        assert!(result.verified, "checksum should verify against checksums.sha256");
+        assert!(
+            result.verified,
+            "checksum should verify against checksums.sha256"
+        );
         assert!(Path::new(&result.path).exists());
         let _ = fs::remove_dir_all(&dir);
     }

@@ -55,8 +55,8 @@ impl ImagePipeline {
 
     pub fn resolve_safe_path(&self, image_path: &str) -> Option<PathBuf> {
         let candidate = PathBuf::from(image_path);
-        let canonical_root = std::fs::canonicalize(&self.images_dir)
-            .unwrap_or_else(|_| self.images_dir.clone());
+        let canonical_root =
+            std::fs::canonicalize(&self.images_dir).unwrap_or_else(|_| self.images_dir.clone());
         let resolved = if candidate.exists() {
             std::fs::canonicalize(&candidate).ok()?
         } else {
@@ -132,8 +132,8 @@ impl ImagePipeline {
 
     /// Constrain, hash, encrypt, and persist PNG bytes into ClipMaster Rust's isolated `images/` dir.
     pub fn import_raw_image_bytes(&self, raw_bytes: &[u8]) -> Result<SavedImage, String> {
-        let mut img = image::load_from_memory(raw_bytes)
-            .map_err(|e| format!("Invalid image data: {e}"))?;
+        let mut img =
+            image::load_from_memory(raw_bytes).map_err(|e| format!("Invalid image data: {e}"))?;
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
             return Err("Empty image dimensions".to_string());
@@ -262,9 +262,7 @@ impl ImagePipeline {
             return;
         }
         let deadline = Instant::now() + Duration::from_millis(delay_ms);
-        self.pending_deletes
-            .lock()
-            .insert(p.to_string(), deadline);
+        self.pending_deletes.lock().insert(p.to_string(), deadline);
     }
 
     pub fn cancel_delete(&self, image_path: Option<&str>) {

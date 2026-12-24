@@ -219,7 +219,9 @@ impl AppState {
         }
 
         let today = local_date_key();
-        let saved_date = db.get_meta("protected_date").unwrap_or_else(|| today.clone());
+        let saved_date = db
+            .get_meta("protected_date")
+            .unwrap_or_else(|| today.clone());
         let saved_count: u64 = if saved_date == today {
             db.get_meta("protected_today")
                 .and_then(|s| s.parse().ok())
@@ -649,7 +651,14 @@ impl AppState {
         // Snapshot only the few settings fields the hot path reads, instead of
         // cloning the whole Settings struct (saved filters, context-paste strings,
         // recent searches, ...) on every clipboard update.
-        let (record_images, blocked_applications, ignore_sensitive, sensitive_rules, auto_clean_urls, ocr_enabled) = {
+        let (
+            record_images,
+            blocked_applications,
+            ignore_sensitive,
+            sensitive_rules,
+            auto_clean_urls,
+            ocr_enabled,
+        ) = {
             let s = self.settings.read();
             (
                 s.record_images,
@@ -738,7 +747,8 @@ impl AppState {
         let now = chrono::Utc::now().timestamp_millis();
 
         // 1. Handle text / rich / file-list
-        if (!text.trim().is_empty() || !files.is_empty()) && *self.last_format_hash.lock() != fmt_hash
+        if (!text.trim().is_empty() || !files.is_empty())
+            && *self.last_format_hash.lock() != fmt_hash
         {
             // Optional Auto-Purify URL on copy: strip utm_*, spm, vd_source and write clean URL back to clipboard
             let mut text = text;
@@ -828,9 +838,9 @@ impl AppState {
 
                     let content_label = format!("[图片] {}", saved.hash);
                     let mut list = self.history.read().clone();
-                    let existing_idx = list
-                        .iter()
-                        .position(|item| item.item_type == "image" && item.content == content_label);
+                    let existing_idx = list.iter().position(|item| {
+                        item.item_type == "image" && item.content == content_label
+                    });
 
                     let (changed_id, ocr_job_id): (String, Option<String>) =
                         if let Some(idx) = existing_idx {
@@ -878,7 +888,8 @@ impl AppState {
                         };
                     self.apply_retention_impl(list, Some(&[changed_id]));
                     if ocr_enabled {
-                        if let (Some(id), Some(worker)) = (ocr_job_id, self.ocr_worker.read().clone())
+                        if let (Some(id), Some(worker)) =
+                            (ocr_job_id, self.ocr_worker.read().clone())
                         {
                             worker.enqueue(id, png_bytes);
                         }
@@ -998,13 +1009,15 @@ impl AppState {
             *self.last_format_hash.lock() = format_hash(&transformed.text, html, rtf);
         }
 
-        let notice = transformed.applied_rule.map(|rule_label| ContextPasteNotice {
-            target_app: target
-                .as_ref()
-                .map(|t| t.workspace.clone())
-                .unwrap_or_default(),
-            rule_label,
-        });
+        let notice = transformed
+            .applied_rule
+            .map(|rule_label| ContextPasteNotice {
+                target_app: target
+                    .as_ref()
+                    .map(|t| t.workspace.clone())
+                    .unwrap_or_default(),
+                rule_label,
+            });
 
         let now = chrono::Utc::now().timestamp_millis();
         record_item_copy(&mut item, now);
@@ -1075,7 +1088,11 @@ impl AppState {
         })
     }
 
-    pub fn update_item(&self, id: &str, patch: UpdateItemPatch) -> Result<Vec<ClipboardItem>, String> {
+    pub fn update_item(
+        &self,
+        id: &str,
+        patch: UpdateItemPatch,
+    ) -> Result<Vec<ClipboardItem>, String> {
         let mut list = self.history.read().clone();
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
             if let Some(content) = patch.content {
@@ -1253,7 +1270,8 @@ impl AppState {
 
         if let Some(next_settings) = settings_patch {
             let _ = self.db.lock().save_settings(&next_settings);
-            *self.ignored_regexes.write() = compile_ignored_regexes(&next_settings.ignored_patterns);
+            *self.ignored_regexes.write() =
+                compile_ignored_regexes(&next_settings.ignored_patterns);
             *self.settings.write() = next_settings;
         }
 

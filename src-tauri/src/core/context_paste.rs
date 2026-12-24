@@ -132,7 +132,16 @@ fn looks_like_messy_pdf_or_fullwidth(text: &str) -> bool {
     let has_fullwidth = text.chars().any(|c| {
         matches!(
             c,
-            '，' | '。' | '：' | '；' | '（' | '）' | '【' | '】' | '“' | '”' | '\u{3000}'
+            '，' | '。'
+                | '：'
+                | '；'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '“'
+                | '”'
+                | '\u{3000}'
                 | '\u{FF01}'..='\u{FF5E}'
         )
     });
@@ -226,7 +235,8 @@ pub fn transform_for_target(
                     applied_rule: None,
                 };
             }
-            let had_rich = settings.strip_rich_in_chat && (item.html.is_some() || item.rtf.is_some());
+            let had_rich =
+                settings.strip_rich_in_chat && (item.html.is_some() || item.rtf.is_some());
             TransformedPaste {
                 text: base_text,
                 html: if settings.strip_rich_in_chat {
@@ -341,15 +351,15 @@ pub fn transform_for_target(
                 applied_rule: None,
             }
         }
-        TargetAppProfile::OfficeRichText | TargetAppProfile::Browser | TargetAppProfile::General => {
-            TransformedPaste {
-                text: base_text,
-                html: default_html,
-                rtf: default_rtf,
-                paste_as_image: item.item_type == "image" && !plain_text_only,
-                applied_rule: None,
-            }
-        }
+        TargetAppProfile::OfficeRichText
+        | TargetAppProfile::Browser
+        | TargetAppProfile::General => TransformedPaste {
+            text: base_text,
+            html: default_html,
+            rtf: default_rtf,
+            paste_as_image: item.item_type == "image" && !plain_text_only,
+            applied_rule: None,
+        },
     }
 }
 
@@ -400,7 +410,14 @@ mod tests {
 
         let rich = dummy_item("text", "hello", Some("<b>hello</b>"));
         let wechat = dummy_target("wechat", "WeChat");
-        let res = transform_for_target(&rich, "hello".to_string(), false, Some(&wechat), &settings, &images);
+        let res = transform_for_target(
+            &rich,
+            "hello".to_string(),
+            false,
+            Some(&wechat),
+            &settings,
+            &images,
+        );
         assert!(res.html.is_none());
         assert!(res.applied_rule.is_some());
 
@@ -436,7 +453,8 @@ mod tests {
     fn saves_markdown_image_asset_for_obsidian() {
         let dir = std::env::temp_dir().join(format!("cm-md-test-{}", uuid::Uuid::new_v4()));
         let assets_dir = dir.join("md_assets");
-        let images = ImagePipeline::new(dir.join("cache"), AppCipher::from_raw_key([2u8; 32])).unwrap();
+        let images =
+            ImagePipeline::new(dir.join("cache"), AppCipher::from_raw_key([2u8; 32])).unwrap();
 
         // Generate a tiny valid 2x2 PNG in memory
         let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
@@ -456,7 +474,14 @@ mod tests {
         };
 
         let obsidian = dummy_target("obsidian", "Obsidian");
-        let res = transform_for_target(&item, item.content.clone(), false, Some(&obsidian), &settings, &images);
+        let res = transform_for_target(
+            &item,
+            item.content.clone(),
+            false,
+            Some(&obsidian),
+            &settings,
+            &images,
+        );
         assert!(!res.paste_as_image);
         assert!(res.text.starts_with("![img](assets/clip-"));
         assert!(res.text.ends_with(".png)"));

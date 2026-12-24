@@ -69,16 +69,12 @@ fn re_email() -> &'static Regex {
 
 fn re_cn_phone() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?:\+?86[- ]?)?\b1[3-9]\d[- ]?\d{4}[- ]?\d{4}\b").unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r"(?:\+?86[- ]?)?\b1[3-9]\d[- ]?\d{4}[- ]?\d{4}\b").unwrap())
 }
 
 fn re_intl_phone() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"\+\d{1,3}[- ]\d{2,4}[- ]\d{3,4}[- ]\d{3,4}\b").unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r"\+\d{1,3}[- ]\d{2,4}[- ]\d{3,4}[- ]\d{3,4}\b").unwrap())
 }
 
 fn re_card_candidate() -> &'static Regex {
@@ -94,7 +90,10 @@ fn re_cn_id() -> &'static Regex {
 fn re_ipv4() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b").unwrap()
+        Regex::new(
+            r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b",
+        )
+        .unwrap()
     })
 }
 
@@ -438,8 +437,10 @@ mod tests {
         let orig_u16: Vec<u16> = res.original.encode_utf16().collect();
         let red_u16: Vec<u16> = res.redacted.encode_utf16().collect();
         for sp in &res.spans {
-            let orig_slice = String::from_utf16(&orig_u16[sp.original_start..sp.original_end]).unwrap();
-            let red_slice = String::from_utf16(&red_u16[sp.redacted_start..sp.redacted_end]).unwrap();
+            let orig_slice =
+                String::from_utf16(&orig_u16[sp.original_start..sp.original_end]).unwrap();
+            let red_slice =
+                String::from_utf16(&red_u16[sp.redacted_start..sp.redacted_end]).unwrap();
             assert_eq!(orig_slice, sp.original_text);
             assert_eq!(red_slice, sp.replacement);
         }

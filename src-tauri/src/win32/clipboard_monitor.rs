@@ -223,7 +223,9 @@ fn dib_to_png(dib_bytes: &[u8]) -> Option<Vec<u8>> {
         clr_used * 4
     };
 
-    let pixel_offset = 14u32.saturating_add(header_size).saturating_add(color_table_bytes);
+    let pixel_offset = 14u32
+        .saturating_add(header_size)
+        .saturating_add(color_table_bytes);
     let file_size = 14u32.saturating_add(dib_bytes.len() as u32);
 
     let mut bmp = Vec::with_capacity(file_size as usize);
@@ -291,8 +293,7 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
             || unsafe {
                 IsClipboardFormatAvailable(cf_png()).is_ok()
                     || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok()
-            })
-    {
+            }) {
         read_clipboard_image_png()
     } else {
         None
@@ -310,8 +311,8 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
 
 #[cfg(windows)]
 unsafe fn set_clipboard_bytes(format: u32, data: &[u8]) -> Result<(), String> {
-    let hglobal = GlobalAlloc(GMEM_MOVEABLE, data.len())
-        .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+    let hglobal =
+        GlobalAlloc(GMEM_MOVEABLE, data.len()).map_err(|e| format!("GlobalAlloc failed: {e}"))?;
     let ptr = GlobalLock(hglobal);
     if ptr.is_null() {
         return Err("GlobalLock returned null".to_string());
@@ -358,8 +359,7 @@ pub fn write_clipboard_text(
 
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         wide.push(0);
-        let wide_bytes =
-            std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+        let wide_bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
         set_clipboard_bytes(CF_UNICODETEXT.0 as u32, wide_bytes)?;
 
         if let Some(html_str) = html {

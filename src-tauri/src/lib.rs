@@ -5,8 +5,8 @@ pub mod win32;
 
 use crate::core::commands;
 use crate::core::redactor::redact_text;
-use crate::core::updater;
 use crate::core::state::AppState;
+use crate::core::updater;
 use crate::models::{HotkeyStatus, Settings};
 use crate::win32::clipboard_monitor::start_clipboard_listener;
 use crate::win32::ocr::OcrWorker;
@@ -212,11 +212,14 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let quick_item = MenuItem::with_id(app, "tray-quick", "快速粘贴面板", true, None::<&str>)?;
     let library_item = MenuItem::with_id(app, "tray-library", "打开资料库", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let pause5_item = MenuItem::with_id(app, "tray-pause-5", "暂停监控 5 分钟", true, None::<&str>)?;
+    let pause5_item =
+        MenuItem::with_id(app, "tray-pause-5", "暂停监控 5 分钟", true, None::<&str>)?;
     let resume_item = MenuItem::with_id(app, "tray-resume", "恢复剪贴板监控", true, None::<&str>)?;
-    let stop_queue_item = MenuItem::with_id(app, "tray-stop-queue", "停止连填队列", true, None::<&str>)?;
+    let stop_queue_item =
+        MenuItem::with_id(app, "tray-stop-queue", "停止连填队列", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let settings_item = MenuItem::with_id(app, "tray-settings", "设置与数据导入", true, None::<&str>)?;
+    let settings_item =
+        MenuItem::with_id(app, "tray-settings", "设置与数据导入", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "tray-quit", "退出 ClipMaster", true, None::<&str>)?;
 
     let menu = Menu::with_items(
@@ -309,13 +312,14 @@ pub fn run() {
             let handle = app.handle().clone();
 
             let fg_handle = handle.clone();
-            let on_fg_change = Arc::new(move |target: &crate::win32::foreground::ForegroundTarget| {
-                if let Some(state) = fg_handle.try_state::<Arc<AppState>>() {
-                    if state.check_pause_auto_resume(Some(target)) {
-                        let _ = fg_handle.emit("privacy-updated", state.get_privacy_state());
+            let on_fg_change =
+                Arc::new(move |target: &crate::win32::foreground::ForegroundTarget| {
+                    if let Some(state) = fg_handle.try_state::<Arc<AppState>>() {
+                        if state.check_pause_auto_resume(Some(target)) {
+                            let _ = fg_handle.emit("privacy-updated", state.get_privacy_state());
+                        }
                     }
-                }
-            });
+                });
 
             let state = Arc::new(
                 AppState::initialize(Some(on_fg_change))
@@ -406,7 +410,8 @@ pub fn run() {
                         let _ = bg_handle.emit("privacy-updated", bg_state.get_privacy_state());
                     }
                     if bg_state.paste_queue.check_idle_timeout() {
-                        let _ = bg_handle.emit("paste-queue-updated", bg_state.paste_queue.snapshot());
+                        let _ =
+                            bg_handle.emit("paste-queue-updated", bg_state.paste_queue.snapshot());
                     }
                 })
                 .ok();
@@ -450,8 +455,7 @@ pub fn run() {
                                 // Retry sooner than a full interval after a failure
                                 // (offline / rate limited).
                                 next_due = Some(
-                                    std::time::Instant::now()
-                                        + std::time::Duration::from_secs(300),
+                                    std::time::Instant::now() + std::time::Duration::from_secs(300),
                                 );
                             }
                         }

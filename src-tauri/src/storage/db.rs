@@ -203,7 +203,9 @@ impl Database {
     }
 
     pub fn db_size_bytes(&self) -> u64 {
-        std::fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0)
+        std::fs::metadata(&self.db_path)
+            .map(|m| m.len())
+            .unwrap_or(0)
     }
 
     pub fn load_all_items(&self) -> Result<Vec<ClipboardItem>, String> {
@@ -517,9 +519,11 @@ impl Database {
 
     pub fn get_meta(&self, key: &str) -> Option<String> {
         self.conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
             .optional()
             .ok()
             .flatten()

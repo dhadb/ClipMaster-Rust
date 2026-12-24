@@ -18,7 +18,10 @@ pub struct TextMetadataBackup {
     pub settings: Settings,
 }
 
-pub fn create_text_metadata_backup(items: &[ClipboardItem], settings: &Settings) -> TextMetadataBackup {
+pub fn create_text_metadata_backup(
+    items: &[ClipboardItem],
+    settings: &Settings,
+) -> TextMetadataBackup {
     let mut images_excluded = 0usize;
     let mut local_file_records_excluded = 0usize;
     let mut exported_items = Vec::new();
@@ -133,7 +136,12 @@ pub fn parse_import_payload(
         let mut copy_timestamps: Vec<i64> = obj
             .get("copyTimestamps")
             .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_i64()).filter(|&t| t > 0).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_i64())
+                    .filter(|&t| t > 0)
+                    .collect()
+            })
             .unwrap_or_default();
         if !copy_timestamps.contains(&timestamp) {
             copy_timestamps.push(timestamp);
@@ -184,7 +192,10 @@ pub fn parse_import_payload(
             let mut merged = serde_json::to_value(current_settings).ok()?;
             if let (Some(dst), Some(src)) = (merged.as_object_mut(), raw_s.as_object()) {
                 for (k, v) in src {
-                    if matches!(k.as_str(), "hotkey" | "searchHotkey" | "clearHotkey" | "autoStart") {
+                    if matches!(
+                        k.as_str(),
+                        "hotkey" | "searchHotkey" | "clearHotkey" | "autoStart"
+                    ) {
                         continue;
                     }
                     dst.insert(k.clone(), v.clone());

@@ -7,6 +7,9 @@ on:
         description: 'Version being built (x.y.z), used for artifact names and verification'
         required: true
         default: '2.1.2'
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
@@ -19,6 +22,25 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v7
+
+      # workflow_dispatch uses the input; a tag push uses the tag name minus a
+      # leading "v". Both resolve to a bare x.y.z version.
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version='${{ inputs.version }}'
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::Could not resolve a version from the dispatch input or tag."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $version"
 
       - uses: pnpm/action-setup@v6
         with:
@@ -38,6 +60,9 @@ jobs:
           workspaces: src-tauri -> target
           key: windows-x64
 
+      - name: Verify version consistency against tag
+        run: node scripts/check-version.mjs "v${{ steps.version.outputs.version }}"
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -53,7 +78,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version='${{ inputs.version }}'
+          version='${{ steps.version.outputs.version }}'
           mkdir -p dist-release
           setup_exe=$(ls src-tauri/target/release/bundle/nsis/ClipMaster_"$version"_x64-setup.exe)
           cp "$setup_exe" "dist-release/ClipMaster_${version}_x64-setup.exe"
@@ -65,7 +90,7 @@ jobs:
       - name: Verify embedded version
         shell: pwsh
         run: |
-          $version = '${{ inputs.version }}'
+          $version = '${{ steps.version.outputs.version }}'
           $failed = $false
           foreach ($file in Get-ChildItem dist-release/*.exe) {
             $info = (Get-Item $file).VersionInfo
@@ -79,6 +104,6 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ClipMaster_${{ inputs.version }}_windows_x64
+          name: ClipMaster_${{ steps.version.outputs.version }}_windows_x64
           path: dist-release/*
           if-no-files-found: error
