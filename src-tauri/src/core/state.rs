@@ -1404,3 +1404,81 @@ impl AppState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::dedupe_history;
+    use crate::models::ClipboardItem;
+
+    fn item(id: &str, content: &str, ts: i64) -> ClipboardItem {
+        ClipboardItem {
+            id: id.to_string(),
+            content: content.to_string(),
+            html: None,
+            rtf: None,
+            item_type: "text".to_string(),
+            timestamp: ts,
+            pinned: false,
+            favorited: false,
+            copy_count: 1,
+            first_timestamp: ts,
+            copy_timestamps: vec![ts],
+            workspace: None,
+            workspace_manual: false,
+            source_application: None,
+            image_path: None,
+            files: None,
+            tags: Vec::new(),
+            ocr_text: None,
+        }
+    }
+
+    #[test]
+    fn dedupe_collapses_identical_content_and_merges_metadata() {
+        let mut older = item("old", "same content", 100);
+        older.copy_count = 3;
+        older.first_timestamp = 50;
+        let mut newer = item("new", "same content", 200);
+        newer.pinned = true;
+
+        let out = dedupe_history(vec![newer, older]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].timestamp, 200);
+        assert!(out[0].pinned);
+        assert_eq!(out[0].copy_count, 3);
+        assert_eq!(out[0].first_timestamp, 50);
+    }
+
+    #[test]
+    fn dedupe_preserves_distinct_entries() {
+        let mut link = item("l1", "https://example.com", 250);
+        link.item_type = "link".to_string();
+        let all = vec![
+            item("t1", "https://example.com", 300),
+            item("t2", "https://example.com", 200),
+            item("t3", "another string", 100),
+            link,
+        ];
+
+        let out = dedupe_history(all);
+        // t1/t2 collapse (identical type+content); t3 is distinct content; the
+        // link shares content with t1 but has a different item_type -> distinct.
+        assert_eq!(out.len(), 3);
+        let ids: Vec<&str> = out.iter().map(|i| i.id.as_str()).collect();
+        assert!(ids.contains(&"t3"));
+        assert!(ids.contains(&"l1"));
+    }
+
+    #[test]
+    fn dedupe_orders_pinned_then_favorited_then_newest() {
+        let mut pinned = item("p", "pinned item", 10);
+        pinned.pinned = true;
+        let mut fav = item("f", "favorited item", 20);
+        fav.favorited = true;
+        let fresh = item("n", "plain item", 999);
+
+        let out = dedupe_history(vec![fresh, fav, pinned]);
+        let ids: Vec<&str> = out.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["p", "f", "n"]);
+    }
+}

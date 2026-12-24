@@ -50,6 +50,11 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
+      # jsdom smoke flow that mounts the real App with the Tauri IPC layer
+      # shimmed (no native window/clipboard needed). See e2e/app.smoke.test.tsx.
+      - name: Smoke flow (jsdom, mocked IPC)
+        run: pnpm test:e2e
+
       - name: Build
         run: pnpm run build
 

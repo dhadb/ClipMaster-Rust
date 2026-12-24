@@ -253,6 +253,30 @@ pub fn retain_history_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::ClipboardItem;
+
+    fn item(id: &str, content: &str, ts: i64) -> ClipboardItem {
+        ClipboardItem {
+            id: id.to_string(),
+            content: content.to_string(),
+            html: None,
+            rtf: None,
+            item_type: "text".to_string(),
+            timestamp: ts,
+            pinned: false,
+            favorited: false,
+            copy_count: 1,
+            first_timestamp: ts,
+            copy_timestamps: vec![ts],
+            workspace: None,
+            workspace_manual: false,
+            source_application: None,
+            image_path: None,
+            files: None,
+            tags: Vec::new(),
+            ocr_text: None,
+        }
+    }
 
     #[test]
     fn classifies_all_types_accurately() {
@@ -288,5 +312,84 @@ mod tests {
         assert!(!is_verification_code("4321"));
         assert!(is_verification_code("4829"));
         assert!(is_verification_code("839201"));
+    }
+
+    #[test]
+    fn classifies_empty_and_long_text() {
+        assert_eq!(classify_content("   "), "text");
+        let long = "x".repeat(150);
+        assert_eq!(classify_content(&long), "long-text");
+    }
+
+    #[test]
+    fn retention_drops_items_past_auto_delete_window() {
+        let day = 24 * 60 * 60 * 1000;
+        let now = 100 * day;
+        let items = vec![
+            item("fresh", "recent text", now - day),
+            item("stale", "old text", now - 40 * day),
+        ];
+        let (retained, removed) = retain_history_items(items, 1000, 30, 0, now);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].id, "fresh");
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].id, "stale");
+    }
+
+    #[test]
+    fn retention_prunes_beyond_max_history_keeping_newest() {
+        let items: Vec<ClipboardItem> = (1..=5)
+            .map(|n| item(&format!("i{n}"), "text", n * 1000))
+            .collect();
+        let (retained, removed) = retain_history_items(items, 3, 0, 0, 10_000);
+        let kept: Vec<&str> = retained.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(kept, vec!["i5", "i4", "i3"]);
+        assert_eq!(removed.len(), 2);
+    }
+
+    #[test]
+    fn retention_never_drops_pinned_or_favorited_items() {
+        let day = 24 * 60 * 60 * 1000;
+        let now = 200 * day;
+        let mut pinned = item("pinned", "keep me", now - 100 * day);
+        pinned.pinned = true;
+        let mut fav = item("fav", "keep me too", now - 100 * day);
+        fav.favorited = true;
+        let mut items = vec![pinned, fav];
+        items.extend([
+            item("a", "a", now - day),
+            item("b", "b", now - day),
+            item("c", "c", now - day),
+        ]);
+
+        let (retained, removed) = retain_history_items(items, 2, 30, 0, now);
+        let kept: Vec<&str> = retained.iter().map(|i| i.id.as_str()).collect();
+        // Pinned and favorited items survive both the age and max-history limits;
+        // the three normal items are pruned to fit the remaining budget of zero.
+        assert!(kept.contains(&"pinned"));
+        assert!(kept.contains(&"fav"));
+        assert_eq!(retained.len(), 2);
+        assert_eq!(removed.len(), 3);
+    }
+
+    #[test]
+    fn retention_applies_shorter_ttl_to_verification_codes() {
+        let min = 60 * 1000;
+        let now = 10 * 24 * 60 * min;
+        let items = vec![
+            // 4-digit code older than the 10-minute TTL -> removed.
+            item("code-stale", "4829", now - 20 * min),
+            // 6-digit code within the TTL -> kept.
+            item("code-fresh", "593817", now - 5 * min),
+            // Plain text 20 minutes old, far younger than the 30-day window -> kept.
+            item("text-stale", "hello world", now - 20 * min),
+        ];
+        let (retained, removed) = retain_history_items(items, 1000, 30, 10, now);
+        let kept: Vec<&str> = retained.iter().map(|i| i.id.as_str()).collect();
+        assert!(kept.contains(&"code-fresh"));
+        assert!(kept.contains(&"text-stale"));
+        assert!(!kept.contains(&"code-stale"));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].id, "code-stale");
     }
 }
