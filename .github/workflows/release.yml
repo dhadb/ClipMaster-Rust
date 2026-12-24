@@ -7,6 +7,10 @@ on:
         description: 'Version being built (x.y.z), used for artifact names and verification'
         required: true
         default: '2.1.2'
+      create_release:
+        description: 'Create/refresh a draft GitHub release after the build (disable to test the build without a release)'
+        type: boolean
+        default: true
   push:
     tags:
       - 'v*'
@@ -17,6 +21,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    # Needed to create the draft release and upload assets with GITHUB_TOKEN.
+    permissions:
+      contents: write
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
       CARGO_TERM_COLOR: always
@@ -101,6 +108,47 @@ jobs:
             }
           }
           if ($failed) { exit 1 }
+
+      # Create (or refresh) a DRAFT GitHub release for the tag and attach the
+      # assets. Idempotent so re-running the workflow is safe, and it never
+      # publishes: publishing is left for a human to do after review.
+      # Skipped on a workflow_dispatch run with create_release=false.
+      - name: Create or refresh draft release
+        if: ${{ github.event_name == 'push' || inputs.create_release == true || inputs.create_release == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version='${{ steps.version.outputs.version }}'
+          tag="v${version}"
+          assets=(
+            "dist-release/ClipMaster_${version}_x64-setup.exe"
+            "dist-release/ClipMaster_${version}_x64-portable.exe"
+            "dist-release/checksums.sha256"
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Never touch an already-published release (e.g. v2.1.2). Only
+            # refresh a release that is still a draft.
+            is_draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::release $tag already exists and is published; refusing to modify it."
+              exit 1
+            fi
+            echo "Draft release $tag exists; refreshing notes and assets."
+            gh release edit "$tag" --draft \
+              --title "ClipMaster Rust v${version}" \
+              --notes-file RELEASE_NOTES.md
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            echo "Creating draft release $tag at ${GITHUB_SHA}."
+            gh release create "$tag" --draft \
+              --title "ClipMaster Rust v${version}" \
+              --notes-file RELEASE_NOTES.md \
+              --target "${GITHUB_SHA}" \
+              "${assets[@]}"
+          fi
+          echo "::notice::Draft release $tag is ready for human review (not published)."
 
       - uses: actions/upload-artifact@v7
         with:
