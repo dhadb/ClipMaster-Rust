@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Version consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Check version consistency across manifests
+        run: node scripts/check-version.mjs
+
+  frontend:
+    name: Frontend (typecheck, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.5.3
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Build
+        run: pnpm run build
+
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: windows-x64
+
+      - name: Format check
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+  audit:
+    name: Cargo audit
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      # Distinguish a real advisory finding (exit 1 -> fail) from an advisory
+      # database outage / transient error (exit 2 -> warn and skip). A DB outage
+      # must never mask an actual vulnerability, and must not turn the pipeline red.
+      - name: Audit dependencies
+        shell: bash
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            echo "cargo audit attempt ${attempt}/3"
+            cargo audit --file src-tauri/Cargo.lock
+            code=$?
+            if [ "$code" -eq 0 ]; then
+              echo "No vulnerable dependencies found."
+              exit 0
+            fi
+            if [ "$code" -eq 1 ]; then
+              echo "::error::cargo audit reported vulnerable dependencies."
+              exit 1
+            fi
+            # code 2 (or anything else) => advisory DB fetch / tool error.
+            echo "::warning::cargo audit could not complete (attempt ${attempt}, exit ${code})."
+            sleep $((attempt * 10))
+          done
+          echo "::warning::Skipping cargo audit: advisory database unavailable after retries."
+          exit 0

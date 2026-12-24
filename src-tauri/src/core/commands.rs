@@ -1,8 +1,8 @@
 use crate::core::redactor::redact_text;
 use crate::core::state::AppState;
 use crate::core::template::render_template;
-use crate::core::updater::{self, DownloadResult, UpdateInfo};
 use crate::core::transforms::{detect_smart_actions, execute_smart_action};
+use crate::core::updater::{self, DownloadResult, UpdateInfo};
 use crate::models::{
     BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft, CopyOptions, CreateItemResult,
     DataSecurityStatus, DeleteItemsResult, HotkeyStatus, ImageCacheCleanupResult, ImageInfoPayload,
@@ -637,19 +637,11 @@ pub fn get_smart_actions(
     raw_text: Option<String>,
 ) -> Vec<SmartActionPreview> {
     let settings = state.get_settings();
-    let item = item_id.as_deref().and_then(|id| {
-        state
-            .history
-            .read()
-            .iter()
-            .find(|i| i.id == id)
-            .cloned()
-    });
-    let content = raw_text.unwrap_or_else(|| {
-        item.as_ref()
-            .map(|i| i.content.clone())
-            .unwrap_or_default()
-    });
+    let item = item_id
+        .as_deref()
+        .and_then(|id| state.history.read().iter().find(|i| i.id == id).cloned());
+    let content =
+        raw_text.unwrap_or_else(|| item.as_ref().map(|i| i.content.clone()).unwrap_or_default());
     let live_clip = state.read_live_clipboard_text(Some(&content));
     let active_app = state
         .foreground
@@ -675,19 +667,11 @@ pub fn run_smart_action(
     paste_after: Option<bool>,
 ) -> Result<SmartActionExecResult, String> {
     let settings = state.get_settings();
-    let item = item_id.as_deref().and_then(|id| {
-        state
-            .history
-            .read()
-            .iter()
-            .find(|i| i.id == id)
-            .cloned()
-    });
-    let content = raw_text.unwrap_or_else(|| {
-        item.as_ref()
-            .map(|i| i.content.clone())
-            .unwrap_or_default()
-    });
+    let item = item_id
+        .as_deref()
+        .and_then(|id| state.history.read().iter().find(|i| i.id == id).cloned());
+    let content =
+        raw_text.unwrap_or_else(|| item.as_ref().map(|i| i.content.clone()).unwrap_or_default());
     let live_clip = state.read_live_clipboard_text(Some(&content));
     let active_app = state
         .foreground

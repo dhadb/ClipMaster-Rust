@@ -134,7 +134,8 @@ impl LegacyElectronCrypto {
         let raw = BASE64
             .decode(enc_key_b64.trim())
             .map_err(|e| format!("Invalid base64 in legacy encrypted_key: {e}"))?;
-        if raw.len() <= DPAPI_KEY_PREFIX.len() || &raw[..DPAPI_KEY_PREFIX.len()] != DPAPI_KEY_PREFIX {
+        if raw.len() <= DPAPI_KEY_PREFIX.len() || &raw[..DPAPI_KEY_PREFIX.len()] != DPAPI_KEY_PREFIX
+        {
             return Err("Legacy encrypted_key does not start with DPAPI prefix".to_string());
         }
         let unwrapped = dpapi_unprotect(&raw[DPAPI_KEY_PREFIX.len()..])?;

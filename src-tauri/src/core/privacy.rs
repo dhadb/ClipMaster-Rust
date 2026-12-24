@@ -63,13 +63,14 @@ pub fn is_valid_chinese_id(value: &str) -> bool {
     let Ok(day) = value[12..14].parse::<u32>() else {
         return false;
     };
-    if !(1900..=2100).contains(&year)
-        || chrono::NaiveDate::from_ymd_opt(year, month, day).is_none()
+    if !(1900..=2100).contains(&year) || chrono::NaiveDate::from_ymd_opt(year, month, day).is_none()
     {
         return false;
     }
     const WEIGHTS: [u32; 17] = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
-    const CHECKS: [u8; 11] = [b'1', b'0', b'X', b'9', b'8', b'7', b'6', b'5', b'4', b'3', b'2'];
+    const CHECKS: [u8; 11] = [
+        b'1', b'0', b'X', b'9', b'8', b'7', b'6', b'5', b'4', b'3', b'2',
+    ];
     let mut sum = 0u32;
     for i in 0..17 {
         let Some(d) = (bytes[i] as char).to_digit(10) else {
@@ -110,21 +111,26 @@ pub fn matches_blocked_application(blocked: &[String], app_name: Option<&str>) -
     let Some(app) = app_name else {
         return false;
     };
-    let normalized = app.trim().to_lowercase().trim_end_matches(".exe").to_string();
+    let normalized = app
+        .trim()
+        .to_lowercase()
+        .trim_end_matches(".exe")
+        .to_string();
     if normalized.is_empty() {
         return false;
     }
     blocked.iter().any(|entry| {
-        let key = entry.trim().to_lowercase().trim_end_matches(".exe").to_string();
+        let key = entry
+            .trim()
+            .to_lowercase()
+            .trim_end_matches(".exe")
+            .to_string();
         !key.is_empty() && (normalized == key || normalized.contains(&key))
     })
 }
 
 pub fn compile_ignored_regexes(patterns: &[String]) -> Vec<Regex> {
-    patterns
-        .iter()
-        .filter_map(|p| Regex::new(p).ok())
-        .collect()
+    patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()
 }
 
 pub fn local_date_key() -> String {
@@ -138,10 +144,7 @@ mod tests {
     #[test]
     fn detects_credentials_cards_and_cn_id() {
         let rules = SensitiveContentRules::default();
-        assert!(is_sensitive_content(
-            "password=SuperSecretValue123",
-            &rules
-        ));
+        assert!(is_sensitive_content("password=SuperSecretValue123", &rules));
         assert!(is_sensitive_content(
             "-----BEGIN RSA PRIVATE KEY-----\nabc",
             &rules

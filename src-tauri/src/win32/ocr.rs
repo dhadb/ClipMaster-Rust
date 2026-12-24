@@ -39,7 +39,11 @@ pub fn clean_cjk_ocr_line(line: &str) -> String {
                 if is_cjk(p) && is_cjk(n) {
                     continue;
                 }
-                if (is_cjk(p) && matches!(n, '，' | '。' | '！' | '？' | '：' | '；' | '、' | '）' | '】' | '》'))
+                if (is_cjk(p)
+                    && matches!(
+                        n,
+                        '，' | '。' | '！' | '？' | '：' | '；' | '、' | '）' | '】' | '》'
+                    ))
                     || (matches!(p, '（' | '【' | '《') && is_cjk(n))
                 {
                     continue;
