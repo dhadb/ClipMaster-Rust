@@ -78,7 +78,7 @@ pub fn collect_log_tail(log_dir: &Path, max_bytes: usize) -> String {
             }
         }
     }
-    entries.sort_by(|a, b| b.0.cmp(&a.0)); // newest first
+    entries.sort_by_key(|e| std::cmp::Reverse(e.0)); // newest first
 
     let mut remaining = max_bytes;
     let mut chunks: Vec<Vec<u8>> = Vec::new();
