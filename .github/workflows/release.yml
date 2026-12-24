@@ -128,7 +128,14 @@ jobs:
             "dist-release/checksums.sha256"
           )
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Draft release $tag already exists; refreshing notes and assets."
+            # Never touch an already-published release (e.g. v2.1.2). Only
+            # refresh a release that is still a draft.
+            is_draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::release $tag already exists and is published; refusing to modify it."
+              exit 1
+            fi
+            echo "Draft release $tag exists; refreshing notes and assets."
             gh release edit "$tag" --draft \
               --title "ClipMaster Rust v${version}" \
               --notes-file RELEASE_NOTES.md
