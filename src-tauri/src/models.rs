@@ -254,6 +254,8 @@ pub struct Settings {
     pub context_paste: ContextPasteSettings,
     #[serde(default)]
     pub auto_clean_urls: bool,
+    #[serde(default)]
+    pub legacy_banner_dismissed: bool,
 }
 
 impl Default for Settings {
@@ -296,6 +298,7 @@ impl Default for Settings {
             redactor_rules: RedactorRules::default(),
             context_paste: ContextPasteSettings::default(),
             auto_clean_urls: false,
+            legacy_banner_dismissed: false,
         }
     }
 }

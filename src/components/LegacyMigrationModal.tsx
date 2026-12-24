@@ -10,11 +10,18 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 export const LegacyMigrationBanner: React.FC = () => {
   const legacyInfo = useClipboardStore((s) => s.legacyInfo)
   const dismissed = useClipboardStore((s) => s.legacyBannerDismissed)
+  const persistedDismissed = useClipboardStore((s) => s.settings.legacyBannerDismissed)
   const dismissLegacyBanner = useClipboardStore((s) => s.dismissLegacyBanner)
   const setLegacyWizardOpen = useClipboardStore((s) => s.setLegacyWizardOpen)
   const { t } = useI18n()
 
-  if (!legacyInfo?.found || legacyInfo.alreadyMigratedAt || dismissed || legacyInfo.totalItems === 0) {
+  if (
+    !legacyInfo?.found ||
+    legacyInfo.alreadyMigratedAt ||
+    dismissed ||
+    persistedDismissed ||
+    legacyInfo.totalItems === 0
+  ) {
     return null
   }
 

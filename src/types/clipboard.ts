@@ -123,6 +123,7 @@ export interface Settings {
   redactorRules: RedactorRules
   contextPaste: ContextPasteSettings
   autoCleanUrls: boolean
+  legacyBannerDismissed: boolean
 }
 
 export interface UpdateInfo {

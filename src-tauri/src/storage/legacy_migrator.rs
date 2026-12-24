@@ -178,6 +178,44 @@ pub struct LegacyMigrationPayload {
     pub settings_patch: Option<Settings>,
 }
 
+/// Settings the legacy import must NOT overwrite. Overwriting retention policy
+/// would immediately prune the user's existing history, and overwriting
+/// appearance/language would silently change the current look and feel.
+const PRESERVE_ON_IMPORT: &[&str] = &[
+    // Coexistence-safe hotkeys / startup
+    "hotkey",
+    "searchHotkey",
+    "clearHotkey",
+    "autoStart",
+    // Retention policy
+    "maxHistory",
+    "autoDeleteDays",
+    "verificationCodeTtlMinutes",
+    // Personal appearance / UI preferences
+    "theme",
+    "accentColor",
+    "vibrancyEnabled",
+    "fontSize",
+    "opacity",
+    "listDensity",
+    "language",
+];
+
+fn merge_legacy_settings(current: &Settings, raw: &serde_json::Value) -> Option<Settings> {
+    let mut merged = serde_json::to_value(current).ok()?;
+    if let (Some(dst), Some(src)) = (merged.as_object_mut(), raw.as_object()) {
+        for (k, v) in src {
+            if PRESERVE_ON_IMPORT.contains(&k.as_str()) {
+                continue;
+            }
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    serde_json::from_value::<Settings>(merged)
+        .ok()
+        .map(Settings::sanitize)
+}
+
 /// Strictly read-only migration from legacy `%AppData%\ClipMaster\` into ClipMaster Rust's
 /// isolated storage and image directory.
 pub fn migrate_legacy_dir(
@@ -372,24 +410,9 @@ pub fn migrate_legacy_dir(
     }
 
     let settings_patch = if options.import_settings {
-        data.settings.and_then(|raw_settings| {
-            let mut merged = serde_json::to_value(current_settings).ok()?;
-            if let (Some(dst), Some(src)) = (merged.as_object_mut(), raw_settings.as_object()) {
-                // Preserve coexistence-safe hotkeys and autoStart!
-                for (k, v) in src {
-                    if matches!(
-                        k.as_str(),
-                        "hotkey" | "searchHotkey" | "clearHotkey" | "autoStart"
-                    ) {
-                        continue;
-                    }
-                    dst.insert(k.clone(), v.clone());
-                }
-            }
-            serde_json::from_value::<Settings>(merged)
-                .ok()
-                .map(Settings::sanitize)
-        })
+        data.settings
+            .as_ref()
+            .and_then(|raw_settings| merge_legacy_settings(current_settings, raw_settings))
     } else {
         None
     };
@@ -428,5 +451,40 @@ mod tests {
         let after_meta = std::fs::metadata(&data_file).unwrap();
         assert_eq!(before_modified, after_meta.modified().unwrap());
         assert_eq!(before_len, after_meta.len());
+    }
+
+    #[test]
+    fn legacy_settings_preserve_retention_and_appearance() {
+        let current = crate::models::Settings::default();
+        let raw = serde_json::json!({
+            "theme": "ocean",
+            "accentColor": "violet",
+            "fontSize": 18,
+            "opacity": 0.8,
+            "listDensity": "compact",
+            "language": "en-US",
+            "maxHistory": 500,
+            "autoDeleteDays": 7,
+            "verificationCodeTtlMinutes": 1,
+            "recordImages": false,
+            "soundEnabled": true
+        });
+        let merged = merge_legacy_settings(&current, &raw).expect("merge settings");
+
+        // Preserved: retention policy and appearance must not change.
+        assert_eq!(merged.theme, current.theme);
+        assert_eq!(merged.font_size, current.font_size);
+        assert_eq!(merged.opacity, current.opacity);
+        assert_eq!(merged.language, current.language);
+        assert_eq!(merged.max_history, current.max_history);
+        assert_eq!(merged.auto_delete_days, current.auto_delete_days);
+        assert_eq!(
+            merged.verification_code_ttl_minutes,
+            current.verification_code_ttl_minutes
+        );
+
+        // Non-preserved behavioural fields are imported.
+        assert!(!merged.record_images);
+        assert!(merged.sound_enabled);
     }
 }

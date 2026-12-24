@@ -100,6 +100,7 @@ export const defaultSettings: Settings = {
     smartRanking: true,
   },
   autoCleanUrls: false,
+  legacyBannerDismissed: false,
 }
 
 export function filterHistory(
@@ -289,7 +290,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   contextBypassOnce: false,
   ocrStatus: null,
   pasteQueue: { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] },
-  appVersion: '2.1.0',
+  appVersion: '2.1.1',
   updateInfo: null,
   updateChecking: false,
   updateError: null,
@@ -384,7 +385,10 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setHotkeyStatus: (hotkeyStatus) => set({ hotkeyStatus }),
   setLegacyInfo: (legacyInfo) => set({ legacyInfo }),
   setLegacyWizardOpen: (legacyWizardOpen) => set({ legacyWizardOpen }),
-  dismissLegacyBanner: () => set({ legacyBannerDismissed: true }),
+  dismissLegacyBanner: () => {
+    set({ legacyBannerDismissed: true })
+    void get().updateSettings({ legacyBannerDismissed: true }).catch(() => {})
+  },
   setQuickLookId: (quickLookId) => set({ quickLookId }),
   setQuickAddOpen: (quickAddOpen) => set({ quickAddOpen }),
   setSmartActionItemId: (smartActionItemId) => set({ smartActionItemId }),
@@ -756,9 +760,15 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return null
     const res = await clipmasterAPI.importLegacyElectronData(options)
     get().setHistory(res.history)
-    set({ settings: { ...defaultSettings, ...res.settings }, legacyWizardOpen: false })
+    set({
+      settings: { ...defaultSettings, ...res.settings, legacyBannerDismissed: true },
+      legacyWizardOpen: false,
+      legacyBannerDismissed: true,
+    })
     void get().refreshLegacyInfo()
     void get().refreshStorageHealth()
+    // Persist the dismissal so the banner never reappears after a successful import.
+    void get().updateSettings({ legacyBannerDismissed: true }).catch(() => {})
     return res
   },
 
