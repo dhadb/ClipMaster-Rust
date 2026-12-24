@@ -294,6 +294,29 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Install a panic hook that records the panic location and payload through the
+/// logging backend before the process aborts (`panic = "abort"` in release).
+/// The previously installed (default) hook is still invoked so the stderr output
+/// and abort behaviour are preserved — this only adds a durable log entry.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "<unknown>".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<non-string panic payload>".to_string()
+        };
+        log::error!("panic at {location}: {payload}");
+        previous(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -308,7 +331,21 @@ pub fn run() {
             Some(vec!["--silent"]),
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .targets([
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
+                        file_name: Some("clipmaster".to_string()),
+                    }),
+                ])
+                .level(log::LevelFilter::Info)
+                .build(),
+        )
         .setup(|app| {
+            // Logging backend is initialized by the plugin before setup runs, so a
+            // panic from here on (including the state/db init below) is persisted.
+            install_panic_hook();
             let handle = app.handle().clone();
 
             let fg_handle = handle.clone();
@@ -520,6 +557,8 @@ pub fn run() {
             commands::advance_paste_queue,
             commands::step_back_paste_queue,
             commands::stop_paste_queue,
+            commands::get_log_dir,
+            commands::open_log_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");

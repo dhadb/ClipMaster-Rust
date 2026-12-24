@@ -490,6 +490,43 @@ pub fn show_file_in_folder(state: State<'_, Arc<AppState>>, file_path: String) -
     }
 }
 
+/// Absolute path of the directory where ClipMaster writes its log files. This is
+/// the same directory tauri-plugin-log resolves for its `LogDir` target.
+#[tauri::command]
+pub fn get_log_dir(app: AppHandle) -> Result<String, String> {
+    app.path()
+        .app_log_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|e| format!("无法定位日志目录 / cannot resolve log directory: {e}"))
+}
+
+/// Reveal the log directory in Windows Explorer. The directory is created on
+/// demand so the button works even before the first log line is written.
+/// (`show_file_in_folder` is intentionally not reused: it is allowlist-scoped to
+/// history/image paths and uses `/select,`, whereas here we open a folder.)
+#[tauri::command]
+pub fn open_log_dir(app: AppHandle) -> Result<bool, String> {
+    let dir = app
+        .path()
+        .app_log_dir()
+        .map_err(|e| format!("无法定位日志目录 / cannot resolve log directory: {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("无法创建日志目录 / cannot create log directory: {e}"))?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map(|_| true)
+            .map_err(|e| format!("无法打开日志目录 / failed to open log directory: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("opening the log directory is only supported on Windows".to_string())
+    }
+}
+
 #[tauri::command]
 pub fn set_window_mode(app: AppHandle, state: State<'_, Arc<AppState>>, mode: String) {
     apply_window_mode(&app, &state, &mode);
