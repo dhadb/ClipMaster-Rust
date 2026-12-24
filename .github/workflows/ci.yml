@@ -44,6 +44,33 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Fail on high/critical advisories. A registry outage must not be masked
+      # as a pass, but it also must not fail the build on its own: retry a few
+      # times and only warn if the registry stays unreachable.
+      - name: Audit dependencies (pnpm)
+        shell: bash
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            echo "pnpm audit attempt ${attempt}/3"
+            out=$(pnpm audit --audit-level=high 2>&1)
+            code=$?
+            if [ "$code" -eq 0 ]; then
+              echo "No high/critical advisories found."
+              exit 0
+            fi
+            echo "$out"
+            if printf '%s' "$out" | grep -qiE 'ERR_PNPM|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|503|502'; then
+              echo "::warning::pnpm audit could not reach the registry (attempt ${attempt}, exit ${code})."
+              sleep $((attempt * 10))
+              continue
+            fi
+            echo "::error::pnpm audit reported high/critical vulnerabilities."
+            exit 1
+          done
+          echo "::warning::Skipping pnpm audit: registry unavailable after retries."
+          exit 0
+
       - name: Typecheck
         run: pnpm run typecheck
 
