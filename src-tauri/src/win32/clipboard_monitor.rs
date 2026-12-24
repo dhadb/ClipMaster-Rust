@@ -488,10 +488,13 @@ pub fn start_clipboard_listener(on_update: ClipboardCallback) {
 
     #[cfg(windows)]
     {
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("clipmaster-clipboard-listener".to_string())
             .spawn(|| unsafe {
                 let Ok(hinstance) = GetModuleHandleW(None) else {
+                    log::error!(
+                        "clipboard listener: GetModuleHandleW failed; clipboard monitoring disabled"
+                    );
                     return;
                 };
                 let class_name = w!("ClipMasterRustClipboardListener");
@@ -517,10 +520,14 @@ pub fn start_clipboard_listener(on_update: ClipboardCallback) {
                     hinstance,
                     None,
                 ) else {
+                    log::error!(
+                        "clipboard listener: CreateWindowExW failed; clipboard monitoring disabled"
+                    );
                     return;
                 };
 
-                if AddClipboardFormatListener(hwnd).is_err() {
+                if let Err(e) = AddClipboardFormatListener(hwnd) {
+                    log::error!("clipboard listener: AddClipboardFormatListener failed: {e}");
                     return;
                 }
 
@@ -530,7 +537,9 @@ pub fn start_clipboard_listener(on_update: ClipboardCallback) {
                     DispatchMessageW(&msg);
                 }
                 let _ = RemoveClipboardFormatListener(hwnd);
-            })
-            .ok();
+            });
+        if let Err(e) = spawned {
+            log::error!("failed to spawn clipboard listener thread: {e}");
+        }
     }
 }

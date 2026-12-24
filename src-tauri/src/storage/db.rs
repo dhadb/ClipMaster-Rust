@@ -357,7 +357,12 @@ impl Database {
                 .prepare("DELETE FROM items WHERE id = ?1")
                 .map_err(|e| format!("Failed to prepare sync delete: {e}"))?;
             for id in delete_ids {
-                let _ = stmt.execute(params![id]);
+                // A failed delete (e.g. transient lock) must not silently leave a
+                // stale row encrypted on disk: surface it, but keep the rest of the
+                // incremental sync going rather than aborting the whole batch.
+                if let Err(e) = stmt.execute(params![id]) {
+                    log::warn!("sync_changes: failed to delete item {id}: {e}");
+                }
             }
         }
         for item in upserts {
@@ -472,7 +477,9 @@ impl Database {
                 .prepare("DELETE FROM items WHERE id = ?1")
                 .map_err(|e| format!("Failed to prepare delete: {e}"))?;
             for id in ids {
-                let _ = stmt.execute(params![id]);
+                if let Err(e) = stmt.execute(params![id]) {
+                    log::warn!("delete_items_by_ids: failed to delete item {id}: {e}");
+                }
             }
         }
         tx.commit()
@@ -667,6 +674,52 @@ mod tests {
         let remaining = db.load_all_items().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, "c");
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Exercises the graceful (non-panicking) delete paths: a delete of ids that do
+    // not exist must be a logged no-op that leaves real rows untouched, both for
+    // the explicit `delete_items_by_ids` path and the incremental `sync_changes`
+    // hot path.
+    #[test]
+    fn delete_and_sync_of_missing_ids_are_graceful() {
+        let dir = std::env::temp_dir().join(format!("cm-graceful-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("clipmaster.db");
+        let cipher = AppCipher::from_raw_key([0x77u8; 32]);
+        let mut db = Database::open(&db_path, cipher).unwrap();
+
+        let make = |id: &str, ts: i64| ClipboardItem {
+            id: id.to_string(),
+            content: format!("content-{id}"),
+            html: None,
+            rtf: None,
+            item_type: "text".to_string(),
+            timestamp: ts,
+            pinned: false,
+            favorited: false,
+            copy_count: 1,
+            first_timestamp: ts,
+            copy_timestamps: vec![ts],
+            workspace: None,
+            workspace_manual: false,
+            source_application: None,
+            image_path: None,
+            files: None,
+            tags: Vec::new(),
+            ocr_text: None,
+        };
+
+        db.upsert_item(&make("keep", 1000)).unwrap();
+
+        db.delete_items_by_ids(&["missing".to_string()]).unwrap();
+        assert_eq!(db.load_all_items().unwrap().len(), 1);
+
+        let added = make("added", 2000);
+        db.sync_changes(&[&added], &["missing"]).unwrap();
+        assert_eq!(db.load_all_items().unwrap().len(), 2);
 
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

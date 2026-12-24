@@ -471,7 +471,11 @@ where
             });
         }
     }
-    file.flush().ok();
+    if let Err(e) = file.flush() {
+        // A failed flush can leave the on-disk installer truncated even though the
+        // in-memory digest verified; surface it so the corruption is diagnosable.
+        log::error!("update download: failed to flush installer to disk: {e}");
+    }
     drop(file);
 
     let digest = format!("{:x}", hasher.finalize());
@@ -634,6 +638,48 @@ mod tests {
             .ends_with("checksums.sha256"));
         assert!(info.notes_zh.as_deref().unwrap().contains("性能优化"));
         assert!(info.notes_en.as_deref().unwrap().contains("Performance"));
+    }
+
+    fn sample_update() -> UpdateInfo {
+        UpdateInfo {
+            available: true,
+            current_version: "1.0.0".to_string(),
+            latest_version: Some("2.0.0".to_string()),
+            published_at: None,
+            notes_zh: None,
+            notes_en: None,
+            asset_name: Some("ClipMaster_2.0.0_x64-setup.exe".to_string()),
+            asset_size: None,
+            asset_url: Some(
+                "https://github.com/dhadb/ClipMaster-Rust/releases/download/v2.0.0/ClipMaster_2.0.0_x64-setup.exe"
+                    .to_string(),
+            ),
+            checksums_url: Some(
+                "https://github.com/dhadb/ClipMaster-Rust/releases/download/v2.0.0/checksums.sha256"
+                    .to_string(),
+            ),
+            html_url: None,
+        }
+    }
+
+    // Graceful error paths that must return an Err (never panic) and never touch
+    // the network, so they are safe to run in CI without a real connection.
+    #[test]
+    fn run_download_rejects_when_no_update() {
+        let mut info = sample_update();
+        info.available = false;
+        let dir = std::env::temp_dir().join("cm-dl-noupdate-test");
+        let err = run_download(&info, &dir, |_| {}).unwrap_err();
+        assert!(err.contains("no update available"));
+    }
+
+    #[test]
+    fn run_download_rejects_untrusted_url_without_network() {
+        let mut info = sample_update();
+        info.asset_url = Some("https://evil.example.com/payload.exe".to_string());
+        let dir = std::env::temp_dir().join("cm-dl-untrusted-test");
+        let err = run_download(&info, &dir, |_| {}).unwrap_err();
+        assert!(err.contains("untrusted URL"));
     }
 
     // Live network tests (run manually with `-- --ignored`).
