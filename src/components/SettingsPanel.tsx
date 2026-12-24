@@ -33,9 +33,22 @@ import { formatBytes } from '@/lib/typeMeta'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 
@@ -50,15 +63,24 @@ const SettingRow: React.FC<{
   <div className={cn('flex items-center justify-between gap-6 px-4 py-3.5', className)}>
     <div className="min-w-0">
       <div className="text-[13px] font-medium text-foreground">{title}</div>
-      {description && <div className="mt-0.5 text-[11.5px] leading-relaxed text-muted-foreground">{description}</div>}
+      {description && (
+        <div className="mt-0.5 text-[11.5px] leading-relaxed text-muted-foreground">
+          {description}
+        </div>
+      )}
     </div>
     <div className="flex items-center gap-2.5 shrink-0">{children}</div>
   </div>
 )
 
-const SectionBlock: React.FC<{ title: React.ReactNode; children: React.ReactNode }> = ({ title, children }) => (
+const SectionBlock: React.FC<{ title: React.ReactNode; children: React.ReactNode }> = ({
+  title,
+  children,
+}) => (
   <section className="space-y-2">
-    <h2 className="px-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{title}</h2>
+    <h2 className="px-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+      {title}
+    </h2>
     <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface/45">
       {children}
     </div>
@@ -108,7 +130,9 @@ const SettingsPanel: React.FC = () => {
   }, [])
 
   const patch = (p: Partial<Settings>) => {
-    void updateSettings(p).catch((err) => notify(`${tx('保存失败', 'Save failed')}: ${String(err)}`, 'danger'))
+    void updateSettings(p).catch((err) =>
+      notify(`${tx('保存失败', 'Save failed')}: ${String(err)}`, 'danger'),
+    )
   }
 
   const sections: Array<{ id: Section; label: string; icon: typeof Sliders }> = [
@@ -123,8 +147,8 @@ const SettingsPanel: React.FC = () => {
   const updateNotes =
     updateInfo && updateInfo.available
       ? language === 'zh-CN'
-        ? updateInfo.notesZh ?? updateInfo.notesEn
-        : updateInfo.notesEn ?? updateInfo.notesZh
+        ? (updateInfo.notesZh ?? updateInfo.notesEn)
+        : (updateInfo.notesEn ?? updateInfo.notesZh)
       : null
 
   const handleExport = async () => {
@@ -192,9 +216,14 @@ const SettingsPanel: React.FC = () => {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-[760px] px-8 py-7 space-y-6 animate-in fade-in-0 duration-200">
         <header className="space-y-1">
-          <h1 className="text-[20px] font-semibold tracking-tight text-foreground">{t('nav.settings')}</h1>
+          <h1 className="text-[20px] font-semibold tracking-tight text-foreground">
+            {t('nav.settings')}
+          </h1>
           <p className="text-[12.5px] text-muted-foreground">
-            {tx('偏好设置、主题质感、快捷键、隐私守护与本地加密存储', 'Preferences, appearance, shortcuts, privacy & local storage')}
+            {tx(
+              '偏好设置、主题质感、快捷键、隐私守护与本地加密存储',
+              'Preferences, appearance, shortcuts, privacy & local storage',
+            )}
           </p>
         </header>
 
@@ -219,7 +248,10 @@ const SettingsPanel: React.FC = () => {
                     className="absolute inset-0 rounded-md bg-elevated shadow-sm border border-border-strong/50"
                   />
                 )}
-                <Icon className={cn('relative z-10 h-3.5 w-3.5', active && 'text-primary')} strokeWidth={1.75} />
+                <Icon
+                  className={cn('relative z-10 h-3.5 w-3.5', active && 'text-primary')}
+                  strokeWidth={1.75}
+                />
                 <span className="relative z-10">{label}</span>
               </button>
             )
@@ -231,62 +263,104 @@ const SettingsPanel: React.FC = () => {
           <div className="space-y-5 animate-in fade-in-0 duration-150">
             <SectionBlock title={tx('粘贴与窗口行为', 'Paste & Window Behaviour')}>
               <SettingRow
-                title={tx('快速粘贴（自动回贴到原窗口）', 'Quick paste (auto-paste to target window)')}
+                title={tx(
+                  '快速粘贴（自动回贴到原窗口）',
+                  'Quick paste (auto-paste to target window)',
+                )}
                 description={tx(
                   '在快速粘贴模式按 Enter 或双击时，自动切回原应用并发送 Ctrl+V',
                   'Pressing Enter or double-clicking in Quick Paste sends Ctrl+V to the previous app',
                 )}
               >
-                <Switch checked={settings.quickPaste} onCheckedChange={(v) => patch({ quickPaste: v })} />
+                <Switch
+                  checked={settings.quickPaste}
+                  onCheckedChange={(v) => patch({ quickPaste: v })}
+                />
               </SettingRow>
 
               <SettingRow
                 title={tx('复制后自动隐藏窗口', 'Hide window after copying')}
-                description={tx('在资料库中复制条目后自动收起到系统托盘', 'Minimize to system tray after copying an item')}
+                description={tx(
+                  '在资料库中复制条目后自动收起到系统托盘',
+                  'Minimize to system tray after copying an item',
+                )}
               >
-                <Switch checked={settings.hideAfterCopy} onCheckedChange={(v) => patch({ hideAfterCopy: v })} />
+                <Switch
+                  checked={settings.hideAfterCopy}
+                  onCheckedChange={(v) => patch({ hideAfterCopy: v })}
+                />
               </SettingRow>
 
               <SettingRow
                 title={tx('关闭窗口时最小化到系统托盘', 'Minimize to tray on close')}
-                description={tx('保持后台零轮询监听剪贴板变化', 'Listen for clipboard changes with zero idle CPU')}
+                description={tx(
+                  '保持后台零轮询监听剪贴板变化',
+                  'Listen for clipboard changes with zero idle CPU',
+                )}
               >
-                <Switch checked={settings.minimizeToTray} onCheckedChange={(v) => patch({ minimizeToTray: v })} />
+                <Switch
+                  checked={settings.minimizeToTray}
+                  onCheckedChange={(v) => patch({ minimizeToTray: v })}
+                />
               </SettingRow>
 
               <SettingRow
                 title={tx('开机自动启动', 'Launch at startup')}
-                description={tx('开机后在后台静默运行并随时响应快捷键', 'Start silently in the background when Windows starts')}
+                description={tx(
+                  '开机后在后台静默运行并随时响应快捷键',
+                  'Start silently in the background when Windows starts',
+                )}
               >
-                <Switch checked={settings.autoStart} onCheckedChange={(v) => patch({ autoStart: v })} />
+                <Switch
+                  checked={settings.autoStart}
+                  onCheckedChange={(v) => patch({ autoStart: v })}
+                />
               </SettingRow>
             </SectionBlock>
 
             <SectionBlock title={tx('捕获、反馈与语言', 'Capture, Feedback & Language')}>
               <SettingRow
                 title={tx('记录剪贴板图片与截图', 'Capture images and screenshots')}
-                description={tx('自动压缩、加密落盘并生成 256px 缩略图', 'Compress, encrypt on disk, and generate 256px thumbnails')}
+                description={tx(
+                  '自动压缩、加密落盘并生成 256px 缩略图',
+                  'Compress, encrypt on disk, and generate 256px thumbnails',
+                )}
               >
-                <Switch checked={settings.recordImages} onCheckedChange={(v) => patch({ recordImages: v })} />
+                <Switch
+                  checked={settings.recordImages}
+                  onCheckedChange={(v) => patch({ recordImages: v })}
+                />
               </SettingRow>
 
               <SettingRow
                 title={tx('快速粘贴底部实时预览条', 'Quick Paste live preview bar')}
-                description={tx('选中长文本/代码/图片时在快速粘贴底部显示预览', 'Show a compact preview strip for the selected item in Quick Paste')}
+                description={tx(
+                  '选中长文本/代码/图片时在快速粘贴底部显示预览',
+                  'Show a compact preview strip for the selected item in Quick Paste',
+                )}
               >
-                <Switch checked={settings.showPreview} onCheckedChange={(v) => patch({ showPreview: v })} />
+                <Switch
+                  checked={settings.showPreview}
+                  onCheckedChange={(v) => patch({ showPreview: v })}
+                />
               </SettingRow>
 
               <SettingRow
                 title={tx('复制成功微音效', 'Copy sound feedback')}
                 description={tx('复制时播放轻柔提示音', 'Play a subtle chime when copying')}
               >
-                <Switch checked={settings.soundEnabled} onCheckedChange={(v) => patch({ soundEnabled: v })} />
+                <Switch
+                  checked={settings.soundEnabled}
+                  onCheckedChange={(v) => patch({ soundEnabled: v })}
+                />
               </SettingRow>
 
               <SettingRow
                 title={tx('界面语言', 'Interface language')}
-                description={tx('切换中英文界面或跟随系统设置', 'Choose display language or follow Windows')}
+                description={tx(
+                  '切换中英文界面或跟随系统设置',
+                  'Choose display language or follow Windows',
+                )}
               >
                 <Select
                   value={settings.language}
@@ -309,12 +383,19 @@ const SettingsPanel: React.FC = () => {
         {/* 1.5 Smart & Pipelines */}
         {section === 'smart' && (
           <div className="space-y-5 animate-in fade-in-0 duration-150">
-            <SectionBlock title={tx('离线图片 OCR（Windows 原生 WinRT）', 'Offline Image OCR (Windows Native)')}>
+            <SectionBlock
+              title={tx('离线图片 OCR（Windows 原生 WinRT）', 'Offline Image OCR (Windows Native)')}
+            >
               <SettingRow
                 title={
                   <span className="inline-flex items-center gap-2">
                     <ScanText className="h-3.5 w-3.5 text-success" />
-                    <span>{tx('新截图自动识别中英文并加密建索引', 'Auto-extract text from screenshots locally')}</span>
+                    <span>
+                      {tx(
+                        '新截图自动识别中英文并加密建索引',
+                        'Auto-extract text from screenshots locally',
+                      )}
+                    </span>
                   </span>
                 }
                 description={tx(
@@ -322,10 +403,18 @@ const SettingsPanel: React.FC = () => {
                   'Runs 100% offline; extracted text is AES-256 encrypted and searchable by keyword or Pinyin',
                 )}
               >
-                <Badge variant={ocrStatus?.available ? 'success' : 'warning'} className="text-[10.5px]">
-                  {ocrStatus?.available ? ocrStatus.activeLanguage || 'Ready' : tx('未检测到语言包', 'Unavailable')}
+                <Badge
+                  variant={ocrStatus?.available ? 'success' : 'warning'}
+                  className="text-[10.5px]"
+                >
+                  {ocrStatus?.available
+                    ? ocrStatus.activeLanguage || 'Ready'
+                    : tx('未检测到语言包', 'Unavailable')}
                 </Badge>
-                <Switch checked={settings.ocrEnabled} onCheckedChange={(v) => patch({ ocrEnabled: v })} />
+                <Switch
+                  checked={settings.ocrEnabled}
+                  onCheckedChange={(v) => patch({ ocrEnabled: v })}
+                />
               </SettingRow>
 
               <SettingRow
@@ -344,7 +433,10 @@ const SettingsPanel: React.FC = () => {
                     void clipmasterAPI.backfillImageOcr().then((n) => {
                       notify(
                         n > 0
-                          ? tx(`已将 ${n} 张历史图片加入后台 OCR 队列`, `Queued ${n} image(s) for OCR`)
+                          ? tx(
+                              `已将 ${n} 张历史图片加入后台 OCR 队列`,
+                              `Queued ${n} image(s) for OCR`,
+                            )
                           : tx('全部历史图片均已完成 OCR 索引', 'All images already indexed'),
                         'success',
                       )
@@ -367,15 +459,23 @@ const SettingsPanel: React.FC = () => {
               >
                 <Switch
                   checked={settings.contextPaste.enabled}
-                  onCheckedChange={(v) => patch({ contextPaste: { ...settings.contextPaste, enabled: v } })}
+                  onCheckedChange={(v) =>
+                    patch({ contextPaste: { ...settings.contextPaste, enabled: v } })
+                  }
                 />
               </SettingRow>
 
               {settings.contextPaste.enabled && (
                 <>
                   <SettingRow
-                    title={tx('微信 / 飞书 / 记事本自动剥离富文本', 'Strip rich formatting in chat apps')}
-                    description={tx('仅粘贴干净纯文本，去除杂乱字体和底色', 'Paste clean plain text without web styles')}
+                    title={tx(
+                      '微信 / 飞书 / 记事本自动剥离富文本',
+                      'Strip rich formatting in chat apps',
+                    )}
+                    description={tx(
+                      '仅粘贴干净纯文本，去除杂乱字体和底色',
+                      'Paste clean plain text without web styles',
+                    )}
                   >
                     <Switch
                       checked={settings.contextPaste.stripRichInChat}
@@ -386,8 +486,14 @@ const SettingsPanel: React.FC = () => {
                   </SettingRow>
 
                   <SettingRow
-                    title={tx('IDE / 终端自动清理 PDF 断行与全角标点', 'Clean PDF line-breaks in IDEs & terminals')}
-                    description={tx('粘贴普通段落时合并异常换行并转换全角符号', 'Reflow broken lines and normalize full-width punctuation')}
+                    title={tx(
+                      'IDE / 终端自动清理 PDF 断行与全角标点',
+                      'Clean PDF line-breaks in IDEs & terminals',
+                    )}
+                    description={tx(
+                      '粘贴普通段落时合并异常换行并转换全角符号',
+                      'Reflow broken lines and normalize full-width punctuation',
+                    )}
                   >
                     <Switch
                       checked={settings.contextPaste.cleanPdfInIde}
@@ -399,7 +505,10 @@ const SettingsPanel: React.FC = () => {
 
                   <SettingRow
                     title={tx('唤起面板时启用上下文智能排序', 'Context-aware smart ranking')}
-                    description={tx('在 IDE 里优先代码/JSON，浏览器优先链接/模板', 'Prioritize code in IDEs and links in browsers')}
+                    description={tx(
+                      '在 IDE 里优先代码/JSON，浏览器优先链接/模板',
+                      'Prioritize code in IDEs and links in browsers',
+                    )}
                   >
                     <Switch
                       checked={settings.contextPaste.smartRanking}
@@ -410,13 +519,21 @@ const SettingsPanel: React.FC = () => {
                   </SettingRow>
 
                   <SettingRow
-                    title={tx('IDE / 终端 Windows 路径自动转换', 'IDE / Terminal Windows path format')}
-                    description={tx('例如 C:\\Users\\demo → C:/Users/demo 或加双引号', 'Convert backslashes or quote paths automatically')}
+                    title={tx(
+                      'IDE / 终端 Windows 路径自动转换',
+                      'IDE / Terminal Windows path format',
+                    )}
+                    description={tx(
+                      '例如 C:\\Users\\demo → C:/Users/demo 或加双引号',
+                      'Convert backslashes or quote paths automatically',
+                    )}
                   >
                     <Select
                       value={settings.contextPaste.idePathMode}
                       onValueChange={(v) =>
-                        patch({ contextPaste: { ...settings.contextPaste, idePathMode: v as IdePathMode } })
+                        patch({
+                          contextPaste: { ...settings.contextPaste, idePathMode: v as IdePathMode },
+                        })
                       }
                     >
                       <SelectTrigger className="w-36">
@@ -426,19 +543,29 @@ const SettingsPanel: React.FC = () => {
                         <SelectItem value="off">{tx('关闭', 'Off')}</SelectItem>
                         <SelectItem value="forward-slash">{tx('转为 /', 'Forward /')}</SelectItem>
                         <SelectItem value="quoted">{tx('加双引号', 'Quoted')}</SelectItem>
-                        <SelectItem value="forward-slash-quoted">{tx('/ + 双引号', '/ + Quoted')}</SelectItem>
+                        <SelectItem value="forward-slash-quoted">
+                          {tx('/ + 双引号', '/ + Quoted')}
+                        </SelectItem>
                       </SelectContent>
                     </Select>
                   </SettingRow>
 
                   <SettingRow
-                    title={tx('Obsidian / Typora 粘贴图片自动落盘', 'Auto-save images in Markdown editors')}
-                    description={tx('自动保存 PNG 到素材目录并贴出 ![img](assets/xxx.png)', 'Save PNG to assets folder and paste Markdown link')}
+                    title={tx(
+                      'Obsidian / Typora 粘贴图片自动落盘',
+                      'Auto-save images in Markdown editors',
+                    )}
+                    description={tx(
+                      '自动保存 PNG 到素材目录并贴出 ![img](assets/xxx.png)',
+                      'Save PNG to assets folder and paste Markdown link',
+                    )}
                   >
                     <Switch
                       checked={settings.contextPaste.markdownImageEnabled}
                       onCheckedChange={(v) =>
-                        patch({ contextPaste: { ...settings.contextPaste, markdownImageEnabled: v } })
+                        patch({
+                          contextPaste: { ...settings.contextPaste, markdownImageEnabled: v },
+                        })
                       }
                     />
                   </SettingRow>
@@ -450,7 +577,10 @@ const SettingsPanel: React.FC = () => {
                           value={settings.contextPaste.markdownAssetsDir}
                           onChange={(e) =>
                             patch({
-                              contextPaste: { ...settings.contextPaste, markdownAssetsDir: e.target.value },
+                              contextPaste: {
+                                ...settings.contextPaste,
+                                markdownAssetsDir: e.target.value,
+                              },
                             })
                           }
                           placeholder={tx('素材保存目录路径...', 'Markdown assets directory...')}
@@ -464,7 +594,12 @@ const SettingsPanel: React.FC = () => {
                             if (!isTauriRuntime()) return
                             void clipmasterAPI.pickDirectory().then((dir) => {
                               if (dir) {
-                                patch({ contextPaste: { ...settings.contextPaste, markdownAssetsDir: dir } })
+                                patch({
+                                  contextPaste: {
+                                    ...settings.contextPaste,
+                                    markdownAssetsDir: dir,
+                                  },
+                                })
                               }
                             })
                           }}
@@ -477,10 +612,16 @@ const SettingsPanel: React.FC = () => {
                         value={settings.contextPaste.markdownLinkPrefix}
                         onChange={(e) =>
                           patch({
-                            contextPaste: { ...settings.contextPaste, markdownLinkPrefix: e.target.value },
+                            contextPaste: {
+                              ...settings.contextPaste,
+                              markdownLinkPrefix: e.target.value,
+                            },
                           })
                         }
-                        placeholder={tx('Markdown 链接前缀，如 assets/（留空用绝对路径）', 'Link prefix, e.g. assets/')}
+                        placeholder={tx(
+                          'Markdown 链接前缀，如 assets/（留空用绝对路径）',
+                          'Link prefix, e.g. assets/',
+                        )}
                         className="font-mono text-[11.5px]"
                       />
                     </div>
@@ -497,7 +638,10 @@ const SettingsPanel: React.FC = () => {
                   'Strip utm_*, fbclid, gclid, spm and write clean URL back automatically',
                 )}
               >
-                <Switch checked={settings.autoCleanUrls} onCheckedChange={(v) => patch({ autoCleanUrls: v })} />
+                <Switch
+                  checked={settings.autoCleanUrls}
+                  onCheckedChange={(v) => patch({ autoCleanUrls: v })}
+                />
               </SettingRow>
             </SectionBlock>
           </div>
@@ -509,9 +653,14 @@ const SettingsPanel: React.FC = () => {
             <SectionBlock title={tx('主题与强调色', 'Theme & Accent')}>
               <div className="p-4 space-y-3">
                 <div>
-                  <div className="text-[13px] font-medium text-foreground">{tx('应用主题', 'App theme')}</div>
+                  <div className="text-[13px] font-medium text-foreground">
+                    {tx('应用主题', 'App theme')}
+                  </div>
                   <div className="text-[11.5px] text-muted-foreground">
-                    {tx('8 套适配桌面微光与对比度校准的主题', '8 calibrated studio themes with light & dark support')}
+                    {tx(
+                      '8 套适配桌面微光与对比度校准的主题',
+                      '8 calibrated studio themes with light & dark support',
+                    )}
                   </div>
                 </div>
 
@@ -535,10 +684,22 @@ const SettingsPanel: React.FC = () => {
                           className="relative mb-2 flex h-11 overflow-hidden rounded-md border border-white/10 p-1 gap-1"
                           style={{ background: th.swatches[0] }}
                         >
-                          <div className="w-3.5 rounded-[3px] opacity-80" style={{ background: th.swatches[1] }} />
-                          <div className="flex-1 rounded-[3px] p-1 flex flex-col justify-between" style={{ background: th.swatches[1] }}>
-                            <div className="h-1 w-8 rounded-full opacity-35" style={{ background: th.swatches[2] }} />
-                            <div className="h-1.5 w-6 rounded-full" style={{ background: th.swatches[2] }} />
+                          <div
+                            className="w-3.5 rounded-[3px] opacity-80"
+                            style={{ background: th.swatches[1] }}
+                          />
+                          <div
+                            className="flex-1 rounded-[3px] p-1 flex flex-col justify-between"
+                            style={{ background: th.swatches[1] }}
+                          >
+                            <div
+                              className="h-1 w-8 rounded-full opacity-35"
+                              style={{ background: th.swatches[2] }}
+                            />
+                            <div
+                              className="h-1.5 w-6 rounded-full"
+                              style={{ background: th.swatches[2] }}
+                            />
                           </div>
                           {active && (
                             <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground shadow">
@@ -557,7 +718,10 @@ const SettingsPanel: React.FC = () => {
 
               <SettingRow
                 title={tx('强调色覆盖', 'Accent color')}
-                description={tx('默认跟随主题，也可指定独立的全局强调色', 'Follow theme default or pick a custom accent')}
+                description={tx(
+                  '默认跟随主题，也可指定独立的全局强调色',
+                  'Follow theme default or pick a custom accent',
+                )}
               >
                 <div className="flex items-center gap-2">
                   <Button
@@ -568,25 +732,29 @@ const SettingsPanel: React.FC = () => {
                   >
                     {tx('跟随主题', 'Theme')}
                   </Button>
-                  {(Object.keys(accentPalettes) as Array<Exclude<AccentSetting, 'theme'>>).map((key) => {
-                    const p = accentPalettes[key]
-                    const active = settings.accentColor === key
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => patch({ accentColor: key })}
-                        title={tx(p.nameZh, p.nameEn)}
-                        className={cn(
-                          'flex h-6 w-6 items-center justify-center rounded-full transition-transform',
-                          active ? 'scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background' : 'hover:scale-105',
-                        )}
-                        style={{ background: p.primary }}
-                      >
-                        {active && <Check className="h-3 w-3 text-white" strokeWidth={2.75} />}
-                      </button>
-                    )
-                  })}
+                  {(Object.keys(accentPalettes) as Array<Exclude<AccentSetting, 'theme'>>).map(
+                    (key) => {
+                      const p = accentPalettes[key]
+                      const active = settings.accentColor === key
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => patch({ accentColor: key })}
+                          title={tx(p.nameZh, p.nameEn)}
+                          className={cn(
+                            'flex h-6 w-6 items-center justify-center rounded-full transition-transform',
+                            active
+                              ? 'scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background'
+                              : 'hover:scale-105',
+                          )}
+                          style={{ background: p.primary }}
+                        >
+                          {active && <Check className="h-3 w-3 text-white" strokeWidth={2.75} />}
+                        </button>
+                      )
+                    },
+                  )}
                 </div>
               </SettingRow>
             </SectionBlock>
@@ -594,14 +762,23 @@ const SettingsPanel: React.FC = () => {
             <SectionBlock title={tx('材质与排版', 'Material & Layout')}>
               <SettingRow
                 title={tx('Windows 11 云母 / 亚克力磨砂特效', 'Windows 11 Mica / Acrylic backdrop')}
-                description={tx('启用系统级窗口模糊质感（支持即时开关）', 'System-level translucent backdrop material')}
+                description={tx(
+                  '启用系统级窗口模糊质感（支持即时开关）',
+                  'System-level translucent backdrop material',
+                )}
               >
-                <Switch checked={settings.vibrancyEnabled} onCheckedChange={(v) => patch({ vibrancyEnabled: v })} />
+                <Switch
+                  checked={settings.vibrancyEnabled}
+                  onCheckedChange={(v) => patch({ vibrancyEnabled: v })}
+                />
               </SettingRow>
 
               <SettingRow
                 title={tx('列表密度', 'List density')}
-                description={tx('调整历史记录条目的纵向间距与预览行数', 'Control row padding and preview lines')}
+                description={tx(
+                  '调整历史记录条目的纵向间距与预览行数',
+                  'Control row padding and preview lines',
+                )}
               >
                 <div className="inline-flex rounded-lg border border-border bg-foreground/[0.03] p-0.5">
                   {(['compact', 'normal', 'comfortable'] as const).map((d) => (
@@ -677,7 +854,10 @@ const SettingsPanel: React.FC = () => {
                 type="button"
                 onClick={() => {
                   void applyHotkeyPreset('coexistence').then(() =>
-                    notify(tx('已切换为备用快捷键 (Alt+Shift+V)', 'Switched to Alt+Shift+V preset'), 'success'),
+                    notify(
+                      tx('已切换为备用快捷键 (Alt+Shift+V)', 'Switched to Alt+Shift+V preset'),
+                      'success',
+                    ),
                   )
                 }}
                 className={cn(
@@ -687,10 +867,17 @@ const SettingsPanel: React.FC = () => {
                     : 'border-border bg-surface/45 hover:border-border-strong',
                 )}
               >
-                <div className="text-[13px] font-semibold text-foreground">{tx('备用快捷键组合', 'Coexistence preset')}</div>
-                <div className="mt-1 font-mono text-[11.5px] text-primary">Alt + Shift + V / F / Del</div>
+                <div className="text-[13px] font-semibold text-foreground">
+                  {tx('备用快捷键组合', 'Coexistence preset')}
+                </div>
+                <div className="mt-1 font-mono text-[11.5px] text-primary">
+                  Alt + Shift + V / F / Del
+                </div>
                 <div className="mt-1.5 text-[11.5px] text-muted-foreground">
-                  {tx('避免与系统或其他剪贴板工具快捷键冲突', 'Avoids conflicts with Windows Win+V or other tools')}
+                  {tx(
+                    '避免与系统或其他剪贴板工具快捷键冲突',
+                    'Avoids conflicts with Windows Win+V or other tools',
+                  )}
                 </div>
               </button>
 
@@ -700,11 +887,17 @@ const SettingsPanel: React.FC = () => {
                   void applyHotkeyPreset('standard').then((st) => {
                     if (st?.conflictMessage) {
                       notify(
-                        tx(`已切换，但检测到冲突：${st.conflictMessage}`, `Switched with conflict: ${st.conflictMessage}`),
+                        tx(
+                          `已切换，但检测到冲突：${st.conflictMessage}`,
+                          `Switched with conflict: ${st.conflictMessage}`,
+                        ),
                         'warning',
                       )
                     } else {
-                      notify(tx('已切换为标准快捷键 (Ctrl+Shift+V)', 'Switched to Ctrl+Shift+V preset'), 'success')
+                      notify(
+                        tx('已切换为标准快捷键 (Ctrl+Shift+V)', 'Switched to Ctrl+Shift+V preset'),
+                        'success',
+                      )
                     }
                   })
                 }}
@@ -715,24 +908,50 @@ const SettingsPanel: React.FC = () => {
                     : 'border-border bg-surface/45 hover:border-border-strong',
                 )}
               >
-                <div className="text-[13px] font-semibold text-foreground">{tx('标准快捷键组合', 'Standard preset')}</div>
-                <div className="mt-1 font-mono text-[11.5px] text-primary">Ctrl + Shift + V / F / Del</div>
+                <div className="text-[13px] font-semibold text-foreground">
+                  {tx('标准快捷键组合', 'Standard preset')}
+                </div>
+                <div className="mt-1 font-mono text-[11.5px] text-primary">
+                  Ctrl + Shift + V / F / Del
+                </div>
                 <div className="mt-1.5 text-[11.5px] text-muted-foreground">
-                  {tx('经典剪贴板唤起与检索快捷组合', 'Classic clipboard launcher and quick-search bindings')}
+                  {tx(
+                    '经典剪贴板唤起与检索快捷组合',
+                    'Classic clipboard launcher and quick-search bindings',
+                  )}
                 </div>
               </button>
             </div>
 
             <SectionBlock title={tx('当前绑定状态', 'Active Bindings')}>
               {[
-                { label: tx('唤起快速粘贴', 'Toggle Quick Paste'), val: settings.hotkey, ok: hotkeyStatus?.hotkeyActive ?? true },
-                { label: tx('打开并聚焦搜索', 'Open & Focus Search'), val: settings.searchHotkey, ok: hotkeyStatus?.searchHotkeyActive ?? true },
-                { label: tx('全局一键脱敏粘贴', 'Global Redact & Paste'), val: settings.redactHotkey, ok: hotkeyStatus?.redactHotkeyActive ?? true },
-                { label: tx('清理未保护历史', 'Clear Unprotected History'), val: settings.clearHotkey, ok: hotkeyStatus?.clearHotkeyActive ?? true },
+                {
+                  label: tx('唤起快速粘贴', 'Toggle Quick Paste'),
+                  val: settings.hotkey,
+                  ok: hotkeyStatus?.hotkeyActive ?? true,
+                },
+                {
+                  label: tx('打开并聚焦搜索', 'Open & Focus Search'),
+                  val: settings.searchHotkey,
+                  ok: hotkeyStatus?.searchHotkeyActive ?? true,
+                },
+                {
+                  label: tx('全局一键脱敏粘贴', 'Global Redact & Paste'),
+                  val: settings.redactHotkey,
+                  ok: hotkeyStatus?.redactHotkeyActive ?? true,
+                },
+                {
+                  label: tx('清理未保护历史', 'Clear Unprotected History'),
+                  val: settings.clearHotkey,
+                  ok: hotkeyStatus?.clearHotkeyActive ?? true,
+                },
               ].map((row) => (
                 <SettingRow key={row.label} title={row.label}>
                   <kbd className="kbd-key">{row.val.replace('CommandOrControl', 'Ctrl')}</kbd>
-                  <Badge variant={row.ok ? 'subtle' : 'outline'} className={row.ok ? 'text-success' : 'text-warning border-warning/40'}>
+                  <Badge
+                    variant={row.ok ? 'subtle' : 'outline'}
+                    className={row.ok ? 'text-success' : 'text-warning border-warning/40'}
+                  >
                     {row.ok ? tx('已生效', 'Active') : tx('冲突', 'Conflict')}
                   </Badge>
                 </SettingRow>
@@ -752,17 +971,32 @@ const SettingsPanel: React.FC = () => {
                   'Block passwords, API tokens, private keys, payment cards, and ID numbers before saving',
                 )}
               >
-                <Switch checked={settings.ignoreSensitive} onCheckedChange={(v) => patch({ ignoreSensitive: v })} />
+                <Switch
+                  checked={settings.ignoreSensitive}
+                  onCheckedChange={(v) => patch({ ignoreSensitive: v })}
+                />
               </SettingRow>
 
               {settings.ignoreSensitive && (
                 <div className="bg-foreground/[0.015] px-4 py-3 flex flex-wrap items-center gap-6">
                   {[
-                    { key: 'credentials' as const, label: tx('凭据 / API Key / JWT', 'Credentials / API Keys / JWT') },
-                    { key: 'paymentCards' as const, label: tx('银行卡号（Luhn 校验）', 'Payment cards (Luhn)') },
-                    { key: 'identityNumbers' as const, label: tx('18 位身份证号校验', '18-digit ID numbers') },
+                    {
+                      key: 'credentials' as const,
+                      label: tx('凭据 / API Key / JWT', 'Credentials / API Keys / JWT'),
+                    },
+                    {
+                      key: 'paymentCards' as const,
+                      label: tx('银行卡号（Luhn 校验）', 'Payment cards (Luhn)'),
+                    },
+                    {
+                      key: 'identityNumbers' as const,
+                      label: tx('18 位身份证号校验', '18-digit ID numbers'),
+                    },
                   ].map((rule) => (
-                    <label key={rule.key} className="flex cursor-pointer items-center gap-2 text-[12px] text-foreground">
+                    <label
+                      key={rule.key}
+                      className="flex cursor-pointer items-center gap-2 text-[12px] text-foreground"
+                    >
                       <Checkbox
                         checked={settings.sensitiveRules[rule.key]}
                         onCheckedChange={(v) =>
@@ -781,9 +1015,14 @@ const SettingsPanel: React.FC = () => {
             <SectionBlock title={tx('黑名单与忽略规则', 'Blocklist & Ignore Rules')}>
               <div className="p-4 space-y-3">
                 <div>
-                  <div className="text-[13px] font-medium text-foreground">{tx('应用黑名单', 'Blocked applications')}</div>
+                  <div className="text-[13px] font-medium text-foreground">
+                    {tx('应用黑名单', 'Blocked applications')}
+                  </div>
                   <div className="text-[11.5px] text-muted-foreground">
-                    {tx('阻止来自以下应用的剪贴板内容进入历史', 'Ignore clipboard updates from these apps')}
+                    {tx(
+                      '阻止来自以下应用的剪贴板内容进入历史',
+                      'Ignore clipboard updates from these apps',
+                    )}
                   </div>
                 </div>
                 <div className="flex gap-2">
@@ -791,7 +1030,10 @@ const SettingsPanel: React.FC = () => {
                     value={newBlockedApp}
                     onChange={(e) => setNewBlockedApp(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && addBlockedApp()}
-                    placeholder={tx('如：KeePass、1Password、Bitwarden', 'e.g. KeePass, 1Password, Bitwarden')}
+                    placeholder={tx(
+                      '如：KeePass、1Password、Bitwarden',
+                      'e.g. KeePass, 1Password, Bitwarden',
+                    )}
                     className="flex-1"
                   />
                   <Button type="button" variant="secondary" size="sm" onClick={addBlockedApp}>
@@ -807,7 +1049,11 @@ const SettingsPanel: React.FC = () => {
                         <button
                           type="button"
                           onClick={() =>
-                            patch({ blockedApplications: settings.blockedApplications.filter((a) => a !== app) })
+                            patch({
+                              blockedApplications: settings.blockedApplications.filter(
+                                (a) => a !== app,
+                              ),
+                            })
                           }
                           className="rounded p-0.5 hover:bg-foreground/10"
                         >
@@ -825,7 +1071,10 @@ const SettingsPanel: React.FC = () => {
                     {tx('自定义忽略规则（正则表达式）', 'Custom ignore regex rules')}
                   </div>
                   <div className="text-[11.5px] text-muted-foreground">
-                    {tx('匹配到的剪贴板文本将被静默跳过', 'Clipboard text matching any pattern is skipped')}
+                    {tx(
+                      '匹配到的剪贴板文本将被静默跳过',
+                      'Clipboard text matching any pattern is skipped',
+                    )}
                   </div>
                 </div>
                 <div className="flex gap-2">
@@ -833,7 +1082,10 @@ const SettingsPanel: React.FC = () => {
                     value={newIgnoredRegex}
                     onChange={(e) => setNewIgnoredRegex(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && addIgnoredRegex()}
-                    placeholder={tx('输入正则表达式，例如 ^INTERNAL_SECRET_', 'Regex pattern, e.g. ^INTERNAL_SECRET_')}
+                    placeholder={tx(
+                      '输入正则表达式，例如 ^INTERNAL_SECRET_',
+                      'Regex pattern, e.g. ^INTERNAL_SECRET_',
+                    )}
                     className="flex-1 font-mono"
                   />
                   <Button type="button" variant="secondary" size="sm" onClick={addIgnoredRegex}>
@@ -854,7 +1106,9 @@ const SettingsPanel: React.FC = () => {
                           variant="ghost"
                           size="icon-xs"
                           onClick={() =>
-                            patch({ ignoredPatterns: settings.ignoredPatterns.filter((p) => p !== pat) })
+                            patch({
+                              ignoredPatterns: settings.ignoredPatterns.filter((p) => p !== pat),
+                            })
                           }
                         >
                           <X className="h-3 w-3" />
@@ -881,7 +1135,10 @@ const SettingsPanel: React.FC = () => {
             <SectionBlock title={tx('历史保留策略', 'Retention Policy')}>
               <SettingRow
                 title={tx('最大历史条数', 'Maximum history items')}
-                description={tx('超出上限后自动淘汰最旧的未保护记录', 'Oldest unprotected items are pruned beyond this limit')}
+                description={tx(
+                  '超出上限后自动淘汰最旧的未保护记录',
+                  'Oldest unprotected items are pruned beyond this limit',
+                )}
               >
                 <div className="flex w-52 items-center gap-3">
                   <Slider
@@ -899,7 +1156,10 @@ const SettingsPanel: React.FC = () => {
 
               <SettingRow
                 title={tx('自动清理周期', 'Auto-delete age')}
-                description={tx('自动清理超过指定天数的普通记录', 'Automatically prune unprotected items older than N days')}
+                description={tx(
+                  '自动清理超过指定天数的普通记录',
+                  'Automatically prune unprotected items older than N days',
+                )}
               >
                 <div className="flex w-52 items-center gap-3">
                   <Slider
@@ -919,7 +1179,10 @@ const SettingsPanel: React.FC = () => {
 
               <SettingRow
                 title={tx('验证码自动过期', 'OTP code auto-expiry')}
-                description={tx('识别为一次性验证码后在指定分钟后自动清除', 'Auto-expire detected OTP codes after N minutes')}
+                description={tx(
+                  '识别为一次性验证码后在指定分钟后自动清除',
+                  'Auto-expire detected OTP codes after N minutes',
+                )}
               >
                 <div className="flex w-52 items-center gap-3">
                   <Slider
@@ -932,7 +1195,10 @@ const SettingsPanel: React.FC = () => {
                   <span className="w-12 text-right text-[12px] tabular-nums text-muted-foreground">
                     {settings.verificationCodeTtlMinutes === 0
                       ? tx('关闭', 'Off')
-                      : tx(`${settings.verificationCodeTtlMinutes} 分`, `${settings.verificationCodeTtlMinutes}m`)}
+                      : tx(
+                          `${settings.verificationCodeTtlMinutes} 分`,
+                          `${settings.verificationCodeTtlMinutes}m`,
+                        )}
                   </span>
                 </div>
               </SettingRow>
@@ -947,7 +1213,10 @@ const SettingsPanel: React.FC = () => {
                         `发现 ${legacyInfo.totalItems} 条可导入记录与 ${legacyInfo.imageFilesCount} 张图片（只读导入）`,
                         `Found ${legacyInfo.totalItems} items and ${legacyInfo.imageFilesCount} images (read-only)`,
                       )
-                    : tx('未在本机发现其他可导入的 ClipMaster 数据目录', 'No other local ClipMaster data directory detected')
+                    : tx(
+                        '未在本机发现其他可导入的 ClipMaster 数据目录',
+                        'No other local ClipMaster data directory detected',
+                      )
                 }
               >
                 <Button
@@ -967,13 +1236,24 @@ const SettingsPanel: React.FC = () => {
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-2 font-medium text-foreground">
                       <HardDrive className="h-4 w-4 text-muted-foreground" />
-                      <span>{tx('独立加密数据库 (SQLite WAL + DPAPI)', 'Encrypted SQLite WAL + DPAPI')}</span>
+                      <span>
+                        {tx('独立加密数据库 (SQLite WAL + DPAPI)', 'Encrypted SQLite WAL + DPAPI')}
+                      </span>
                     </span>
-                    <Badge variant="subtle" className={storageHealth.encryption === 'encrypted' ? 'text-success' : 'text-warning'}>
-                      {storageHealth.encryption === 'encrypted' ? 'AES-256-GCM' : tx('明文', 'Plain')}
+                    <Badge
+                      variant="subtle"
+                      className={
+                        storageHealth.encryption === 'encrypted' ? 'text-success' : 'text-warning'
+                      }
+                    >
+                      {storageHealth.encryption === 'encrypted'
+                        ? 'AES-256-GCM'
+                        : tx('明文', 'Plain')}
                     </Badge>
                   </div>
-                  <div className="font-mono text-[11px] text-muted-foreground break-all">{storageHealth.dbPath}</div>
+                  <div className="font-mono text-[11px] text-muted-foreground break-all">
+                    {storageHealth.dbPath}
+                  </div>
                   <div className="flex items-center gap-4 pt-1 text-muted-foreground tabular-nums">
                     <span>
                       {tx('数据库：', 'DB: ')}
@@ -989,9 +1269,17 @@ const SettingsPanel: React.FC = () => {
 
               <SettingRow
                 title={tx('备份与缓存维护', 'Backup & cache maintenance')}
-                description={tx('导出兼容 JSON 备份、导入备份或清理孤立图片缓存', 'Export/import JSON backup or clean orphan cached images')}
+                description={tx(
+                  '导出兼容 JSON 备份、导入备份或清理孤立图片缓存',
+                  'Export/import JSON backup or clean orphan cached images',
+                )}
               >
-                <Button type="button" variant="secondary" size="xs" onClick={() => void handleExport()}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => void handleExport()}
+                >
                   <Download className="h-3.5 w-3.5" />
                   <span>{tx('导出 JSON', 'Export')}</span>
                 </Button>
@@ -999,7 +1287,12 @@ const SettingsPanel: React.FC = () => {
                   <label className="cursor-pointer">
                     <Upload className="h-3.5 w-3.5" />
                     <span>{tx('导入 JSON', 'Import')}</span>
-                    <input type="file" accept=".json" onChange={handleImportFile} className="hidden" />
+                    <input
+                      type="file"
+                      accept=".json"
+                      onChange={handleImportFile}
+                      className="hidden"
+                    />
                   </label>
                 </Button>
                 <Button
@@ -1011,7 +1304,10 @@ const SettingsPanel: React.FC = () => {
                     void clipmasterAPI.cleanupImageCache().then((res) => {
                       void refreshStorageHealth()
                       notify(
-                        t('toast.cacheCleaned', { count: res.deleted, size: formatBytes(res.bytes) }),
+                        t('toast.cacheCleaned', {
+                          count: res.deleted,
+                          size: formatBytes(res.bytes),
+                        }),
                         'success',
                       )
                     })
@@ -1042,7 +1338,10 @@ const SettingsPanel: React.FC = () => {
                       .openLogDir()
                       .then(() => notify(tx('已打开日志目录', 'Opened log directory'), 'success'))
                       .catch((err) =>
-                        notify(`${tx('打开日志目录失败', 'Failed to open log directory')}: ${String(err)}`, 'danger'),
+                        notify(
+                          `${tx('打开日志目录失败', 'Failed to open log directory')}: ${String(err)}`,
+                          'danger',
+                        ),
                       )
                   }}
                 >
@@ -1099,7 +1398,12 @@ const SettingsPanel: React.FC = () => {
               <div className="space-y-3 p-4 text-[12px]">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 font-medium text-foreground">
-                    <RefreshCw className={cn('h-4 w-4 text-muted-foreground', updateChecking && 'animate-spin')} />
+                    <RefreshCw
+                      className={cn(
+                        'h-4 w-4 text-muted-foreground',
+                        updateChecking && 'animate-spin',
+                      )}
+                    />
                     <span>
                       {tx('当前版本', 'Current version')} v{appVersion}
                     </span>
@@ -1111,7 +1415,9 @@ const SettingsPanel: React.FC = () => {
                     disabled={updateChecking}
                     onClick={() => void checkForUpdates()}
                   >
-                    {updateChecking ? tx('检查中…', 'Checking…') : tx('检查更新', 'Check for updates')}
+                    {updateChecking
+                      ? tx('检查中…', 'Checking…')
+                      : tx('检查更新', 'Check for updates')}
                   </Button>
                 </div>
 
@@ -1123,20 +1429,26 @@ const SettingsPanel: React.FC = () => {
                 )}
 
                 {updateInfo && !updateInfo.available && (
-                  <div className="text-success">{tx('已是最新版本', 'You are on the latest version')}</div>
+                  <div className="text-success">
+                    {tx('已是最新版本', 'You are on the latest version')}
+                  </div>
                 )}
 
                 {updateInfo && updateInfo.available && (
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="accent">v{updateInfo.latestVersion}</Badge>
-                      {updateInfo.publishedAt && !Number.isNaN(new Date(updateInfo.publishedAt).getTime()) && (
-                        <span className="text-muted-foreground">
-                          {tx('发布于', 'Published')} {new Date(updateInfo.publishedAt).toLocaleString()}
-                        </span>
-                      )}
+                      {updateInfo.publishedAt &&
+                        !Number.isNaN(new Date(updateInfo.publishedAt).getTime()) && (
+                          <span className="text-muted-foreground">
+                            {tx('发布于', 'Published')}{' '}
+                            {new Date(updateInfo.publishedAt).toLocaleString()}
+                          </span>
+                        )}
                       {updateInfo.assetSize ? (
-                        <span className="text-muted-foreground">· {formatBytes(updateInfo.assetSize)}</span>
+                        <span className="text-muted-foreground">
+                          · {formatBytes(updateInfo.assetSize)}
+                        </span>
                       ) : null}
                     </div>
 
@@ -1188,10 +1500,15 @@ const SettingsPanel: React.FC = () => {
                           <span>
                             {updateResult.verified
                               ? tx('已下载并通过 SHA-256 校验', 'Downloaded and SHA-256 verified')
-                              : tx('已下载（未找到校验文件）', 'Downloaded (checksums unavailable)')}
+                              : tx(
+                                  '已下载（未找到校验文件）',
+                                  'Downloaded (checksums unavailable)',
+                                )}
                           </span>
                         </div>
-                        <div className="break-all font-mono text-[11px] text-muted-foreground">{updateResult.path}</div>
+                        <div className="break-all font-mono text-[11px] text-muted-foreground">
+                          {updateResult.path}
+                        </div>
                         <div className="flex flex-wrap gap-2">
                           <Button
                             type="button"
@@ -1207,14 +1524,19 @@ const SettingsPanel: React.FC = () => {
                             type="button"
                             variant="outline"
                             size="sm"
-                            onClick={() => void clipmasterAPI.showFileInFolder(updateResult.path).catch(() => {})}
+                            onClick={() =>
+                              void clipmasterAPI.showFileInFolder(updateResult.path).catch(() => {})
+                            }
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
                             <span>{tx('打开所在文件夹', 'Show in folder')}</span>
                           </Button>
                         </div>
                         <div className="text-[11px] text-muted-foreground">
-                          {tx('不会静默安装：运行后请按安装向导完成。', 'No silent install — follow the setup wizard.')}
+                          {tx(
+                            '不会静默安装：运行后请按安装向导完成。',
+                            'No silent install — follow the setup wizard.',
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -1222,7 +1544,10 @@ const SettingsPanel: React.FC = () => {
                         type="button"
                         variant="primary"
                         size="sm"
-                        disabled={updateDownload?.phase === 'downloading' || updateDownload?.phase === 'verifying'}
+                        disabled={
+                          updateDownload?.phase === 'downloading' ||
+                          updateDownload?.phase === 'verifying'
+                        }
                         onClick={() => void downloadUpdate()}
                       >
                         <Download className="h-3.5 w-3.5" />
@@ -1243,7 +1568,10 @@ const SettingsPanel: React.FC = () => {
             <SectionBlock title={tx('危险操作与关于', 'Danger Zone & About')}>
               <SettingRow
                 title={tx('清理历史记录', 'Clear history')}
-                description={tx('清理操作仅影响当前应用历史数据，清空后无法恢复', 'Only affects ClipMaster history; cannot be undone')}
+                description={tx(
+                  '清理操作仅影响当前应用历史数据，清空后无法恢复',
+                  'Only affects ClipMaster history; cannot be undone',
+                )}
               >
                 <Button
                   type="button"
@@ -1251,21 +1579,32 @@ const SettingsPanel: React.FC = () => {
                   size="xs"
                   onClick={() => {
                     void clearHistory().then(() =>
-                      notify(tx('已清理未置顶/未收藏记录', 'Cleared unpinned & unfavorited items'), 'success'),
+                      notify(
+                        tx('已清理未置顶/未收藏记录', 'Cleared unpinned & unfavorited items'),
+                        'success',
+                      ),
                     )
                   }}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>{tx('清理普通历史', 'Clear normal')}</span>
                 </Button>
-                <Button type="button" variant="destructive" size="xs" onClick={() => setConfirmClearDialog(true)}>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="xs"
+                  onClick={() => setConfirmClearDialog(true)}
+                >
                   {tx('清空全部', 'Clear all')}
                 </Button>
               </SettingRow>
 
               <SettingRow
                 title={`ClipMaster v${appVersion}`}
-                description={tx('Rust + Tauri v2 · Windows 本地优先加密剪贴板管理器', 'Rust + Tauri v2 · Local-first encrypted clipboard manager')}
+                description={tx(
+                  'Rust + Tauri v2 · Windows 本地优先加密剪贴板管理器',
+                  'Rust + Tauri v2 · Local-first encrypted clipboard manager',
+                )}
               >
                 <Badge variant="accent">
                   <Info className="h-3 w-3" />
@@ -1281,7 +1620,9 @@ const SettingsPanel: React.FC = () => {
       <Dialog open={confirmClearDialog} onOpenChange={setConfirmClearDialog}>
         <DialogContent className="max-w-[420px] p-0 overflow-hidden">
           <DialogHeader>
-            <DialogTitle>{tx('确认清空全部剪贴板历史？', 'Clear all clipboard history?')}</DialogTitle>
+            <DialogTitle>
+              {tx('确认清空全部剪贴板历史？', 'Clear all clipboard history?')}
+            </DialogTitle>
             <DialogDescription>
               {tx(
                 '此操作将永久删除包括置顶和收藏在内的所有剪贴板记录及关联缓存，且无法撤销。',

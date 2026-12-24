@@ -58,7 +58,8 @@ export function seedDemoData() {
     },
     {
       id: 'demo-4',
-      content: '{"product":"ClipMaster","engine":"Tauri v2","encryption":"AES-256-GCM","vibrancy":"Mica"}',
+      content:
+        '{"product":"ClipMaster","engine":"Tauri v2","encryption":"AES-256-GCM","vibrancy":"Mica"}',
       type: 'json',
       timestamp: now - 52 * min,
       firstTimestamp: now - 52 * min,
@@ -126,7 +127,8 @@ export function seedDemoData() {
     },
     {
       id: 'demo-9',
-      content: 'ClipMaster stores clipboard records locally inside SQLite WAL encrypted with Windows DPAPI and AES-256-GCM. Zero telemetry, zero cloud sync, instant Alt+Shift+V invocation across workspaces.',
+      content:
+        'ClipMaster stores clipboard records locally inside SQLite WAL encrypted with Windows DPAPI and AES-256-GCM. Zero telemetry, zero cloud sync, instant Alt+Shift+V invocation across workspaces.',
       type: 'long-text',
       timestamp: now - 3 * day,
       firstTimestamp: now - 3 * day,

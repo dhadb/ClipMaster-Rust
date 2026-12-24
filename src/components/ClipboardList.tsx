@@ -47,7 +47,9 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
       const idx = (e as CustomEvent<number>).detail
       const targetItem = filteredHistory[idx]
       if (targetItem) {
-        itemRefs.current.get(targetItem.id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+        itemRefs.current
+          .get(targetItem.id)
+          ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
       }
     }
     window.addEventListener('clipmaster-scroll-index', onScrollIdx)
@@ -58,7 +60,8 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       const isEditing =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
 
       if (e.altKey && /^[1-9]$/.test(e.key)) {
         e.preventDefault()
@@ -144,7 +147,11 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
   const nowTick = useNowTick()
 
   const grouped = useMemo(() => {
-    const sections: Array<{ key: string; label: string; items: Array<{ item: ClipboardItem; globalIdx: number }> }> = []
+    const sections: Array<{
+      key: string
+      label: string
+      items: Array<{ item: ClipboardItem; globalIdx: number }>
+    }> = []
     const visible = filteredHistory.slice(0, 300)
     let lastBucket: string | null = null
 
@@ -238,7 +245,9 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
                 <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
               )}
               <p className="flex-1 min-w-0 line-clamp-2 break-all font-mono text-[11.5px] text-muted-foreground">
-                {selectedItem.type === 'image' ? selectedItem.content : selectedItem.content.slice(0, 220)}
+                {selectedItem.type === 'image'
+                  ? selectedItem.content
+                  : selectedItem.content.slice(0, 220)}
               </p>
             </div>
           )}

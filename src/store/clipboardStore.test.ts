@@ -128,7 +128,9 @@ describe('filterHistory (frontend view logic)', () => {
 
   it('filters by a search index query', () => {
     const index = createClipboardSearchIndex(items)
-    expect(ids(filterHistory(items, 'history', 'git', null, null, 'newest', 'all', index))).toEqual(['n1'])
+    expect(ids(filterHistory(items, 'history', 'git', null, null, 'newest', 'all', index))).toEqual(
+      ['n1'],
+    )
   })
 })
 
@@ -151,7 +153,9 @@ describe('store adopts backend retention & dedupe results (mocked IPC)', () => {
         makeItem({ id: 'b', content: 'second entry' }),
       ])
     // Backend applied retention (dropped 'a') and bumped the copy counter.
-    const retained = [makeItem({ id: 'b', content: 'second entry', copyCount: 2, timestamp: Date.now() + 10 })]
+    const retained = [
+      makeItem({ id: 'b', content: 'second entry', copyCount: 2, timestamp: Date.now() + 10 }),
+    ]
     invokeMock.mockResolvedValueOnce(retained)
 
     const ok = await useClipboardStore.getState().copyItem('b', { pasteAfterCopy: true })
@@ -175,12 +179,16 @@ describe('store adopts backend retention & dedupe results (mocked IPC)', () => {
       created: false,
     })
 
-    const res = await useClipboardStore.getState().addItem({ content: 'dup content', tags: ['  #tag '] })
+    const res = await useClipboardStore
+      .getState()
+      .addItem({ content: 'dup content', tags: ['  #tag '] })
 
     expect(res).toEqual({ itemId: 'x', created: false })
     expect(invokeMock).toHaveBeenCalledWith(
       'create_item',
-      expect.objectContaining({ draft: expect.objectContaining({ content: 'dup content', tags: ['tag'] }) }),
+      expect.objectContaining({
+        draft: expect.objectContaining({ content: 'dup content', tags: ['tag'] }),
+      }),
     )
     expect(useClipboardStore.getState().history).toHaveLength(1)
     expect(useClipboardStore.getState().selectedId).toBe('x')

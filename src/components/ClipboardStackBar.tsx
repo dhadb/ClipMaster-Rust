@@ -42,11 +42,7 @@ const ClipboardStackBar: React.FC = () => {
           <span className="truncate text-[11.5px] text-foreground">
             {tx('当前：', 'Now: ')}
             {current?.preview || ''}
-            {next && (
-              <span className="ml-2 text-muted-foreground">
-                → {next.preview}
-              </span>
-            )}
+            {next && <span className="ml-2 text-muted-foreground">→ {next.preview}</span>}
           </span>
         </div>
 
@@ -75,7 +71,9 @@ const ClipboardStackBar: React.FC = () => {
             variant="destructive"
             size="xs"
             onClick={() => {
-              void stopPasteQueue().then(() => notify(tx('已停止连填队列', 'Paste queue stopped'), 'neutral'))
+              void stopPasteQueue().then(() =>
+                notify(tx('已停止连填队列', 'Paste queue stopped'), 'neutral'),
+              )
             }}
           >
             <Square className="h-2.5 w-2.5" />
@@ -113,7 +111,10 @@ const ClipboardStackBar: React.FC = () => {
           size="xs"
           onClick={() => {
             void startPasteQueue(stackIds, true, false).then(() =>
-              notify(tx('已启动自动连填模式，切回表单直接连续按 Ctrl+V', 'Auto-advance queue started'), 'success'),
+              notify(
+                tx('已启动自动连填模式，切回表单直接连续按 Ctrl+V', 'Auto-advance queue started'),
+                'success',
+              ),
             )
           }}
         >
@@ -125,13 +126,21 @@ const ClipboardStackBar: React.FC = () => {
           variant="secondary"
           size="xs"
           onClick={() => {
-            void copyNextStackItem().then(() => notify(tx('已复制队列下一条', 'Copied next item from queue'), 'success'))
+            void copyNextStackItem().then(() =>
+              notify(tx('已复制队列下一条', 'Copied next item from queue'), 'success'),
+            )
           }}
         >
           <Play className="h-3 w-3" />
           <span>{t('stack.next')}</span>
         </Button>
-        <Button type="button" variant="ghost" size="icon-xs" onClick={clearStack} title={t('stack.clear')}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          onClick={clearStack}
+          title={t('stack.clear')}
+        >
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
       </div>

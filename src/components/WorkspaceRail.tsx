@@ -1,14 +1,6 @@
 import React, { memo, useMemo } from 'react'
 import { motion } from 'framer-motion'
-import {
-  BarChart3,
-  Clock,
-  DownloadCloud,
-  FolderHeart,
-  Layers,
-  Settings2,
-  Star,
-} from 'lucide-react'
+import { BarChart3, Clock, DownloadCloud, FolderHeart, Layers, Settings2, Star } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { shouldPromptLegacyImport } from '@/lib/legacy'
 import { useI18n } from '@/i18n'
@@ -65,7 +57,12 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
   const primaryNav: Array<{ id: ActiveTab; label: string; icon: typeof Clock; badge?: number }> = [
     { id: 'history', label: t('nav.history'), icon: Clock, badge: history.length },
     { id: 'favorites', label: t('nav.favorites'), icon: Star, badge: favCount },
-    { id: 'collections', label: t('nav.collections'), icon: FolderHeart, badge: savedFilters.length },
+    {
+      id: 'collections',
+      label: t('nav.collections'),
+      icon: FolderHeart,
+      badge: savedFilters.length,
+    },
     { id: 'stats', label: t('nav.stats'), icon: BarChart3 },
   ]
 
@@ -93,7 +90,9 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
                 className={cn(
                   'relative flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[12.5px] font-medium transition-colors',
                   collapsed && 'justify-center px-0',
-                  active ? 'text-foreground' : 'text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground',
+                  active
+                    ? 'text-foreground'
+                    : 'text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground',
                 )}
               >
                 {active && (
@@ -103,7 +102,10 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
                     className="absolute inset-0 rounded-md bg-foreground/[0.075] border border-border-strong/40"
                   />
                 )}
-                <Icon className={cn('relative z-10 h-4 w-4 shrink-0', active && 'text-primary')} strokeWidth={1.7} />
+                <Icon
+                  className={cn('relative z-10 h-4 w-4 shrink-0', active && 'text-primary')}
+                  strokeWidth={1.7}
+                />
                 {!collapsed && (
                   <>
                     <span className="relative z-10 flex-1 truncate text-left">{label}</span>
@@ -166,7 +168,9 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
                       style={{ background: WORKSPACE_DOTS[idx % WORKSPACE_DOTS.length] }}
                     />
                     <span className="flex-1 truncate text-left">{ws}</span>
-                    <span className="text-[11px] tabular-nums text-muted-foreground/80">{count}</span>
+                    <span className="text-[11px] tabular-nums text-muted-foreground/80">
+                      {count}
+                    </span>
                   </button>
                 )
               })}
@@ -222,7 +226,9 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
                 className={cn('relative z-10 h-4 w-4 shrink-0', settingsActive && 'text-primary')}
                 strokeWidth={1.7}
               />
-              {!collapsed && <span className="relative z-10 flex-1 truncate text-left">{t('nav.settings')}</span>}
+              {!collapsed && (
+                <span className="relative z-10 flex-1 truncate text-left">{t('nav.settings')}</span>
+              )}
             </button>
           )
           return collapsed ? (

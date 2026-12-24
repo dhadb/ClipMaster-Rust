@@ -23,7 +23,10 @@ describe('shouldPromptLegacyImport', () => {
 
   it('hides after the data was already imported', () => {
     expect(
-      shouldPromptLegacyImport({ ...base, alreadyMigratedAt: 1700000000000 }, { legacyBannerDismissed: false }),
+      shouldPromptLegacyImport(
+        { ...base, alreadyMigratedAt: 1700000000000 },
+        { legacyBannerDismissed: false },
+      ),
     ).toBe(false)
   })
 
@@ -34,7 +37,11 @@ describe('shouldPromptLegacyImport', () => {
 
   it('hides when nothing is found or there are no items', () => {
     expect(shouldPromptLegacyImport(null, { legacyBannerDismissed: false })).toBe(false)
-    expect(shouldPromptLegacyImport({ ...base, found: false }, { legacyBannerDismissed: false })).toBe(false)
-    expect(shouldPromptLegacyImport({ ...base, totalItems: 0 }, { legacyBannerDismissed: false })).toBe(false)
+    expect(
+      shouldPromptLegacyImport({ ...base, found: false }, { legacyBannerDismissed: false }),
+    ).toBe(false)
+    expect(
+      shouldPromptLegacyImport({ ...base, totalItems: 0 }, { legacyBannerDismissed: false }),
+    ).toBe(false)
   })
 })

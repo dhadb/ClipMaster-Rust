@@ -30,7 +30,10 @@ const BulkActionBar: React.FC = () => {
     setTagDraft('')
     setShowTagInput(false)
     notify(
-      tx(`已为 ${selectedIds.length} 条记录添加标签 #${clean}`, `Added #${clean} to ${selectedIds.length} item(s)`),
+      tx(
+        `已为 ${selectedIds.length} 条记录添加标签 #${clean}`,
+        `Added #${clean} to ${selectedIds.length} item(s)`,
+      ),
       'success',
     )
   }
@@ -73,7 +76,10 @@ const BulkActionBar: React.FC = () => {
             void startPasteQueue(selectedIds, true, false).then(() => {
               clearSelection()
               notify(
-                tx('已启动自动连填队列，切回表单连续按 Ctrl+V 即可逐条粘贴', 'Auto-advance paste queue started — press Ctrl+V repeatedly'),
+                tx(
+                  '已启动自动连填队列，切回表单连续按 Ctrl+V 即可逐条粘贴',
+                  'Auto-advance paste queue started — press Ctrl+V repeatedly',
+                ),
                 'success',
               )
             })
@@ -131,7 +137,13 @@ const BulkActionBar: React.FC = () => {
           <span>{t('bulk.delete')}</span>
         </Button>
 
-        <Button type="button" variant="ghost" size="icon-xs" onClick={clearSelection} title={t('bulk.exit')}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          onClick={clearSelection}
+          title={t('bulk.exit')}
+        >
           <X className="h-3.5 w-3.5" />
         </Button>
       </div>

@@ -150,7 +150,8 @@ export function filterHistory(
     }
     if (a.favorited !== b.favorited) return a.favorited ? -1 : 1
     if (sortMode === 'oldest') return a.timestamp - b.timestamp
-    if (sortMode === 'most-used') return (b.copyCount || 1) - (a.copyCount || 1) || b.timestamp - a.timestamp
+    if (sortMode === 'most-used')
+      return (b.copyCount || 1) - (a.copyCount || 1) || b.timestamp - a.timestamp
     return b.timestamp - a.timestamp
   })
 }
@@ -258,7 +259,10 @@ interface ClipboardStore {
   clearHistory: () => Promise<void>
   clearAllHistory: () => Promise<void>
   importHistory: (payload: unknown, mode?: 'merge' | 'replace') => Promise<number>
-  pauseMonitoring: (mode: 'timed' | 'until-resume' | 'current-application', minutes?: number) => Promise<void>
+  pauseMonitoring: (
+    mode: 'timed' | 'until-resume' | 'current-application',
+    minutes?: number,
+  ) => Promise<void>
   resumeMonitoring: () => Promise<void>
   refreshLegacyInfo: () => Promise<LegacyInspectResult | null>
   runLegacyMigration: (options: LegacyImportOptions) => Promise<LegacyImportResult | null>
@@ -345,7 +349,8 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   setSearchQuery: (searchQuery) => {
-    const { history, activeTab, filterType, workspaceFilter, sortMode, timeFilter, activeTarget } = get()
+    const { history, activeTab, filterType, workspaceFilter, sortMode, timeFilter, activeTarget } =
+      get()
     set({
       searchQuery,
       filteredHistory: filterHistory(
@@ -366,8 +371,13 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     const trimmed = query.trim().replace(/\s+/g, ' ').slice(0, 160)
     if (trimmed.length < 2) return
     const prev = get().settings.recentSearches
-    const next = [trimmed, ...prev.filter((q) => q.toLowerCase() !== trimmed.toLowerCase())].slice(0, 8)
-    void get().updateSettings({ recentSearches: next }).catch(() => {})
+    const next = [trimmed, ...prev.filter((q) => q.toLowerCase() !== trimmed.toLowerCase())].slice(
+      0,
+      8,
+    )
+    void get()
+      .updateSettings({ recentSearches: next })
+      .catch(() => {})
   },
 
   setSelectedId: (selectedId) => set({ selectedId }),
@@ -391,7 +401,9 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setLegacyWizardOpen: (legacyWizardOpen) => set({ legacyWizardOpen }),
   dismissLegacyBanner: () => {
     set({ legacyBannerDismissed: true })
-    void get().updateSettings({ legacyBannerDismissed: true }).catch(() => {})
+    void get()
+      .updateSettings({ legacyBannerDismissed: true })
+      .catch(() => {})
   },
   setQuickLookId: (quickLookId) => set({ quickLookId }),
   setQuickAddOpen: (quickAddOpen) => set({ quickAddOpen }),
@@ -401,10 +413,21 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setOcrStatus: (ocrStatus) => set({ ocrStatus }),
   setPasteQueue: (pasteQueue) => set({ pasteQueue }),
   setActiveTarget: (activeTarget) => {
-    const { history, activeTab, searchQuery, filterType, workspaceFilter, sortMode, timeFilter, viewMode, settings } =
-      get()
+    const {
+      history,
+      activeTab,
+      searchQuery,
+      filterType,
+      workspaceFilter,
+      sortMode,
+      timeFilter,
+      viewMode,
+      settings,
+    } = get()
     const nextSort =
-      viewMode === 'quick' && settings.contextPaste.smartRanking && activeTarget ? 'smart' : sortMode
+      viewMode === 'quick' && settings.contextPaste.smartRanking && activeTarget
+        ? 'smart'
+        : sortMode
     set({
       activeTarget,
       contextBypassOnce: false,
@@ -444,8 +467,17 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   setViewMode: (viewMode) => {
-    const { history, activeTab, searchQuery, filterType, workspaceFilter, sortMode, timeFilter, activeTarget, settings } =
-      get()
+    const {
+      history,
+      activeTab,
+      searchQuery,
+      filterType,
+      workspaceFilter,
+      sortMode,
+      timeFilter,
+      activeTarget,
+      settings,
+    } = get()
     const nextSort: SortMode =
       viewMode === 'quick' && settings.contextPaste.smartRanking && activeTarget
         ? 'smart'
@@ -490,7 +522,10 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     const { history, activeTab, searchQuery, filterType, sortMode, timeFilter } = get()
     set({
       workspaceFilter,
-      activeTab: activeTab === 'settings' || activeTab === 'stats' || activeTab === 'collections' ? 'history' : activeTab,
+      activeTab:
+        activeTab === 'settings' || activeTab === 'stats' || activeTab === 'collections'
+          ? 'history'
+          : activeTab,
       filteredHistory: filterHistory(
         history,
         activeTab === 'favorites' ? 'favorites' : 'history',
@@ -505,7 +540,15 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   setSortMode: (sortMode) => {
-    const { history, activeTab, searchQuery, filterType, workspaceFilter, timeFilter, activeTarget } = get()
+    const {
+      history,
+      activeTab,
+      searchQuery,
+      filterType,
+      workspaceFilter,
+      timeFilter,
+      activeTarget,
+    } = get()
     set({
       sortMode,
       filteredHistory: filterHistory(
@@ -547,11 +590,21 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       workspaceFilter: null,
       timeFilter: 'all',
       sortMode: 'newest',
-      filteredHistory: filterHistory(history, activeTab, '', null, null, 'newest', 'all', searchIndex),
+      filteredHistory: filterHistory(
+        history,
+        activeTab,
+        '',
+        null,
+        null,
+        'newest',
+        'all',
+        searchIndex,
+      ),
     })
   },
 
-  setSelectionMode: (selectionMode) => set({ selectionMode, selectedIds: selectionMode ? get().selectedIds : [] }),
+  setSelectionMode: (selectionMode) =>
+    set({ selectionMode, selectedIds: selectionMode ? get().selectedIds : [] }),
   toggleSelection: (id) => {
     const cur = get().selectedIds
     set({ selectedIds: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] })
@@ -772,7 +825,9 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     void get().refreshLegacyInfo()
     void get().refreshStorageHealth()
     // Persist the dismissal so the banner never reappears after a successful import.
-    void get().updateSettings({ legacyBannerDismissed: true }).catch(() => {})
+    void get()
+      .updateSettings({ legacyBannerDismissed: true })
+      .catch(() => {})
     return res
   },
 
@@ -874,14 +929,28 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       const res = await clipmasterAPI.downloadUpdate(info)
       set({
         updateResult: res,
-        updateDownload: { phase: 'ready', downloaded: res.size, total: res.size, percent: 100, message: null },
+        updateDownload: {
+          phase: 'ready',
+          downloaded: res.size,
+          total: res.size,
+          percent: 100,
+          message: null,
+        },
       })
       get().notify(
         res.verified ? '安装包已下载并通过 SHA-256 校验' : '安装包已下载（未找到校验文件）',
         res.verified ? 'success' : 'warning',
       )
     } catch (err) {
-      set({ updateDownload: { phase: 'error', downloaded: 0, total: 0, percent: 0, message: String(err) } })
+      set({
+        updateDownload: {
+          phase: 'error',
+          downloaded: 0,
+          total: 0,
+          percent: 0,
+          message: String(err),
+        },
+      })
       get().notify(`下载更新失败：${String(err)}`, 'danger')
     }
   },

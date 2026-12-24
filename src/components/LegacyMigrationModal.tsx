@@ -6,7 +6,14 @@ import { useI18n } from '@/i18n'
 import { useTx } from '@/lib/text'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 export const LegacyMigrationBanner: React.FC = () => {
   const legacyInfo = useClipboardStore((s) => s.legacyInfo)
@@ -32,7 +39,9 @@ export const LegacyMigrationBanner: React.FC = () => {
           <DownloadCloud className="h-4 w-4" />
         </span>
         <div className="min-w-0">
-          <div className="truncate text-[12.5px] font-semibold text-foreground">{t('legacy.bannerTitle')}</div>
+          <div className="truncate text-[12.5px] font-semibold text-foreground">
+            {t('legacy.bannerTitle')}
+          </div>
           <div className="truncate text-[11px] text-muted-foreground">
             {t('legacy.bannerDesc', {
               items: legacyInfo.totalItems,
@@ -129,7 +138,9 @@ export const LegacyMigrationModal: React.FC = () => {
                 { label: tx('加密图片', 'Images'), value: legacyInfo.imageFilesCount },
               ].map((s) => (
                 <div key={s.label} className="px-2">
-                  <div className="text-[16px] font-bold tabular-nums text-foreground">{s.value}</div>
+                  <div className="text-[16px] font-bold tabular-nums text-foreground">
+                    {s.value}
+                  </div>
                   <div className="text-[11px] text-muted-foreground">{s.label}</div>
                 </div>
               ))}
@@ -142,7 +153,10 @@ export const LegacyMigrationModal: React.FC = () => {
               { checked: importImages, set: setImportImages, label: t('legacy.optImages') },
               { checked: importSettings, set: setImportSettings, label: t('legacy.optSettings') },
             ].map((opt) => (
-              <label key={opt.label} className="flex cursor-pointer items-start gap-2.5 text-[12.5px] text-foreground">
+              <label
+                key={opt.label}
+                className="flex cursor-pointer items-start gap-2.5 text-[12.5px] text-foreground"
+              >
                 <Checkbox
                   checked={opt.checked}
                   disabled={running}
@@ -183,7 +197,11 @@ export const LegacyMigrationModal: React.FC = () => {
             disabled={running || (!importHistory && !importSettings)}
             onClick={() => void startMigration()}
           >
-            {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <DownloadCloud className="h-3.5 w-3.5" />}
+            {running ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <DownloadCloud className="h-3.5 w-3.5" />
+            )}
             <span>{running ? t('legacy.importing') : t('legacy.startImport')}</span>
           </Button>
         </DialogFooter>

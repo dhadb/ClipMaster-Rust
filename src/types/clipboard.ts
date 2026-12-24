@@ -19,7 +19,8 @@ export type ViewMode = 'quick' | 'library'
 export type ActiveTab = 'history' | 'favorites' | 'collections' | 'stats' | 'settings'
 export type SortMode = 'smart' | 'newest' | 'oldest' | 'most-used'
 export type TimeFilter = 'all' | 'today' | 'week'
-export type ThemeSetting = 'dark' | 'light' | 'graphite' | 'forest' | 'rose' | 'ocean' | 'high-contrast' | 'auto'
+export type ThemeSetting =
+  'dark' | 'light' | 'graphite' | 'forest' | 'rose' | 'ocean' | 'high-contrast' | 'auto'
 export type ResolvedTheme = Exclude<ThemeSetting, 'auto'>
 export type AccentSetting = 'theme' | 'violet' | 'teal' | 'blue' | 'rose' | 'amber'
 export type LanguageSetting = 'system' | 'zh-CN' | 'en-US'

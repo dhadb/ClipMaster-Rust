@@ -44,7 +44,10 @@ export const DropdownMenuLabel = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <RadixMenu.Label
     ref={ref}
-    className={cn('px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground', className)}
+    className={cn(
+      'px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground',
+      className,
+    )}
     {...props}
   />
 ))
@@ -54,6 +57,10 @@ export const DropdownMenuSeparator = React.forwardRef<
   React.ElementRef<typeof RadixMenu.Separator>,
   React.ComponentPropsWithoutRef<typeof RadixMenu.Separator>
 >(({ className, ...props }, ref) => (
-  <RadixMenu.Separator ref={ref} className={cn('-mx-1 my-1 h-px bg-border', className)} {...props} />
+  <RadixMenu.Separator
+    ref={ref}
+    className={cn('-mx-1 my-1 h-px bg-border', className)}
+    {...props}
+  />
 ))
 DropdownMenuSeparator.displayName = 'DropdownMenuSeparator'

@@ -1,5 +1,13 @@
 import React, { useMemo } from 'react'
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { Database, Layers, ShieldCheck } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { useI18n } from '@/i18n'
@@ -51,9 +59,14 @@ const StatsPanel: React.FC = () => {
       <div className="mx-auto max-w-[920px] px-8 py-7 space-y-6 animate-in fade-in-0 duration-200">
         {/* Editorial Header */}
         <header className="space-y-1">
-          <h1 className="text-[20px] font-semibold tracking-tight text-foreground">{t('nav.stats')}</h1>
+          <h1 className="text-[20px] font-semibold tracking-tight text-foreground">
+            {t('nav.stats')}
+          </h1>
           <p className="text-[12.5px] text-muted-foreground">
-            {tx('所有统计均在本地实时计算，零云端遥测', 'Computed locally in real time with zero cloud telemetry')}
+            {tx(
+              '所有统计均在本地实时计算，零云端遥测',
+              'Computed locally in real time with zero cloud telemetry',
+            )}
           </p>
         </header>
 
@@ -62,12 +75,21 @@ const StatsPanel: React.FC = () => {
           {[
             { label: tx('历史总条目', 'Total Items'), value: history.length },
             { label: tx('累计复制次数', 'Total Copies'), value: stats.totalCopies },
-            { label: tx('收藏 / 置顶', 'Favorites / Pinned'), value: `${stats.favs} / ${stats.pins}` },
-            { label: tx('今日隐私拦截', 'Blocked Today'), value: privacy.protectedToday, accent: 'text-success' },
+            {
+              label: tx('收藏 / 置顶', 'Favorites / Pinned'),
+              value: `${stats.favs} / ${stats.pins}`,
+            },
+            {
+              label: tx('今日隐私拦截', 'Blocked Today'),
+              value: privacy.protectedToday,
+              accent: 'text-success',
+            },
           ].map((kpi) => (
             <div key={kpi.label} className="px-5 py-4">
               <div className="text-[11.5px] font-medium text-muted-foreground">{kpi.label}</div>
-              <div className={`mt-1 text-[24px] font-bold tracking-tight tabular-nums ${kpi.accent ?? 'text-foreground'}`}>
+              <div
+                className={`mt-1 text-[24px] font-bold tracking-tight tabular-nums ${kpi.accent ?? 'text-foreground'}`}
+              >
                 {kpi.value}
               </div>
             </div>
@@ -78,7 +100,9 @@ const StatsPanel: React.FC = () => {
         <section className="rounded-xl border border-border bg-surface/50 p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-[13.5px] font-semibold text-foreground">{tx('24 小时活跃曲线', '24-Hour Activity')}</h2>
+              <h2 className="text-[13.5px] font-semibold text-foreground">
+                {tx('24 小时活跃曲线', '24-Hour Activity')}
+              </h2>
               <p className="text-[11.5px] text-muted-foreground">
                 {tx('按最近复制时间分布', 'Distribution by latest copy timestamp')}
               </p>
@@ -87,7 +111,10 @@ const StatsPanel: React.FC = () => {
 
           <div className="h-[180px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={stats.hourlyData} margin={{ top: 8, right: 6, left: -24, bottom: 0 }}>
+              <AreaChart
+                data={stats.hourlyData}
+                margin={{ top: 8, right: 6, left: -24, bottom: 0 }}
+              >
                 <defs>
                   <linearGradient id="clipActivityFill" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.35} />
@@ -129,7 +156,12 @@ const StatsPanel: React.FC = () => {
                   stroke="hsl(var(--primary))"
                   strokeWidth={2}
                   fill="url(#clipActivityFill)"
-                  activeDot={{ r: 4, fill: 'hsl(var(--primary))', stroke: 'hsl(var(--background))', strokeWidth: 2 }}
+                  activeDot={{
+                    r: 4,
+                    fill: 'hsl(var(--primary))',
+                    stroke: 'hsl(var(--background))',
+                    strokeWidth: 2,
+                  }}
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -140,7 +172,9 @@ const StatsPanel: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Content Types */}
           <section className="rounded-xl border border-border bg-surface/50 p-5 space-y-3.5">
-            <h2 className="text-[13.5px] font-semibold text-foreground">{tx('内容类型分布', 'Content Types')}</h2>
+            <h2 className="text-[13.5px] font-semibold text-foreground">
+              {tx('内容类型分布', 'Content Types')}
+            </h2>
             {stats.topTypes.length === 0 ? (
               <p className="text-[12px] text-muted-foreground">{tx('暂无记录', 'No items yet')}</p>
             ) : (
@@ -180,7 +214,9 @@ const StatsPanel: React.FC = () => {
                 <span>{tx('高频来源工作区', 'Top Workspaces')}</span>
               </h2>
               {stats.topApps.length === 0 ? (
-                <p className="text-[12px] text-muted-foreground">{tx('暂无工作区记录', 'No workspace activity yet')}</p>
+                <p className="text-[12px] text-muted-foreground">
+                  {tx('暂无工作区记录', 'No workspace activity yet')}
+                </p>
               ) : (
                 <div className="divide-y divide-border/70">
                   {stats.topApps.map(([app, count]) => (
@@ -202,12 +238,18 @@ const StatsPanel: React.FC = () => {
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-success">
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    <span>{storageHealth.encryption === 'encrypted' ? 'AES-256-GCM' : tx('明文', 'Plain')}</span>
+                    <span>
+                      {storageHealth.encryption === 'encrypted'
+                        ? 'AES-256-GCM'
+                        : tx('明文', 'Plain')}
+                    </span>
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-muted-foreground">
                   <span>{tx('数据库大小', 'Database size')}</span>
-                  <span className="tabular-nums text-foreground">{formatBytes(storageHealth.dbSizeBytes)}</span>
+                  <span className="tabular-nums text-foreground">
+                    {formatBytes(storageHealth.dbSizeBytes)}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between text-muted-foreground">
                   <span>{tx('图片加密缓存', 'Image cache')}</span>

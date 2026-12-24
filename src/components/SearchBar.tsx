@@ -101,7 +101,10 @@ const SearchBar: React.FC = () => {
 
   useEffect(() => {
     const onGlobalKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k')) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'k')
+      ) {
         e.preventDefault()
         inputRef.current?.focus()
         inputRef.current?.select()
@@ -186,7 +189,11 @@ const SearchBar: React.FC = () => {
   const saveCurrentFilter = () => {
     const q = local.trim().slice(0, 160)
     const fallbackLabel =
-      timeFilter === 'today' ? t('search.timeToday') : timeFilter === 'week' ? t('search.timeWeek') : tx('常用筛选', 'Saved Filter')
+      timeFilter === 'today'
+        ? t('search.timeToday')
+        : timeFilter === 'week'
+          ? t('search.timeWeek')
+          : tx('常用筛选', 'Saved Filter')
     const label = (q || filterType || fallbackLabel).slice(0, 32)
     const newFilter = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -201,15 +208,21 @@ const SearchBar: React.FC = () => {
     setFilterOpen(false)
   }
 
-  const hasActiveFilter = Boolean(local || filterType || workspaceFilter || timeFilter !== 'all' || sortMode !== 'newest')
-  const showSyntaxSuggestions = focused && (local.endsWith(':') || local.endsWith('#') || local.trim() === '?')
+  const hasActiveFilter = Boolean(
+    local || filterType || workspaceFilter || timeFilter !== 'all' || sortMode !== 'newest',
+  )
+  const showSyntaxSuggestions =
+    focused && (local.endsWith(':') || local.endsWith('#') || local.trim() === '?')
 
   return (
     <div className="shrink-0 border-b border-border bg-background">
       {/* Borderless Raycast-style Command Search Row */}
       <div className="relative flex h-12 items-center gap-2.5 px-4">
         <Search
-          className={cn('h-4 w-4 shrink-0 transition-colors', focused ? 'text-primary' : 'text-muted-foreground')}
+          className={cn(
+            'h-4 w-4 shrink-0 transition-colors',
+            focused ? 'text-primary' : 'text-muted-foreground',
+          )}
           strokeWidth={1.75}
         />
 
@@ -221,13 +234,21 @@ const SearchBar: React.FC = () => {
           onFocus={() => setFocused(true)}
           onBlur={() => setTimeout(() => setFocused(false), 160)}
           onKeyDown={onInputKeyDown}
-          placeholder={viewMode === 'quick' ? t('search.quickPlaceholder') : t('search.placeholder')}
+          placeholder={
+            viewMode === 'quick' ? t('search.quickPlaceholder') : t('search.placeholder')
+          }
           className="flex-1 min-w-0 bg-transparent text-[13.5px] text-foreground placeholder:text-muted-foreground/75 outline-none selectable-text"
           autoFocus={viewMode === 'quick'}
         />
 
         {local && (
-          <Button type="button" variant="ghost" size="icon-xs" onClick={onClear} aria-label={t('search.clear')}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            onClick={onClear}
+            aria-label={t('search.clear')}
+          >
             <X className="h-3.5 w-3.5" />
           </Button>
         )}
@@ -279,7 +300,11 @@ const SearchBar: React.FC = () => {
                         : 'text-muted-foreground hover:text-foreground',
                     )}
                   >
-                    {tf === 'all' ? t('search.timeAll') : tf === 'today' ? t('search.timeToday') : t('search.timeWeek')}
+                    {tf === 'all'
+                      ? t('search.timeAll')
+                      : tf === 'today'
+                        ? t('search.timeToday')
+                        : t('search.timeWeek')}
                   </button>
                 ))}
               </div>
@@ -346,7 +371,13 @@ const SearchBar: React.FC = () => {
               <>
                 <Separator />
                 <div className="flex items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" onClick={saveCurrentFilter} className="flex-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={saveCurrentFilter}
+                    className="flex-1"
+                  >
                     <BookmarkPlus className="h-3.5 w-3.5" />
                     <span>{t('search.saveFilter')}</span>
                   </Button>
@@ -371,7 +402,9 @@ const SearchBar: React.FC = () => {
         {/* Inline Syntax Hints Floating Overlay */}
         {showSyntaxSuggestions && (
           <div className="absolute left-3 right-3 top-11 z-40 rounded-lg border border-border-strong bg-popover/95 p-2.5 shadow-xl backdrop-blur-xl animate-in fade-in-0 zoom-in-95">
-            <div className="px-1 pb-2 text-[11px] text-muted-foreground">{t('search.syntaxHint')}</div>
+            <div className="px-1 pb-2 text-[11px] text-muted-foreground">
+              {t('search.syntaxHint')}
+            </div>
             <div className="flex flex-wrap gap-1.5">
               {SYNTAX_HINTS.map((h) => (
                 <button
@@ -423,7 +456,9 @@ const SearchBar: React.FC = () => {
                 }}
                 className={cn(
                   'relative inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-[11.5px] font-medium transition-colors',
-                  active ? 'text-foreground' : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+                  active
+                    ? 'text-foreground'
+                    : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
                 )}
               >
                 {active && (
@@ -433,7 +468,10 @@ const SearchBar: React.FC = () => {
                     className="absolute inset-0 rounded-md bg-foreground/[0.08] border border-border-strong/50"
                   />
                 )}
-                <Icon className={cn('relative z-10 h-3 w-3', active && 'text-primary')} strokeWidth={1.75} />
+                <Icon
+                  className={cn('relative z-10 h-3 w-3', active && 'text-primary')}
+                  strokeWidth={1.75}
+                />
                 <span className="relative z-10">{t(key as Parameters<typeof t>[0])}</span>
               </button>
             )
