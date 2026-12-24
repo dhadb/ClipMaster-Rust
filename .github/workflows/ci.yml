@@ -53,14 +53,15 @@ jobs:
           set -uo pipefail
           for attempt in 1 2 3; do
             echo "pnpm audit attempt ${attempt}/3"
-            out=$(pnpm audit --audit-level=high 2>&1)
-            code=$?
+            # `|| code=$?` keeps `set -e` from aborting before we read the code.
+            code=0
+            out=$(pnpm audit --audit-level=high 2>&1) || code=$?
             if [ "$code" -eq 0 ]; then
               echo "No high/critical advisories found."
               exit 0
             fi
             echo "$out"
-            if printf '%s' "$out" | grep -qiE 'ERR_PNPM|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|503|502'; then
+            if printf '%s' "$out" | grep -qiE 'ERR_PNPM|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|503|502'; then
               echo "::warning::pnpm audit could not reach the registry (attempt ${attempt}, exit ${code})."
               sleep $((attempt * 10))
               continue
@@ -137,10 +138,10 @@ jobs:
           tool: cargo-llvm-cov
 
       # Line coverage of the library crate. The floor guards against coverage
-      # regressions; it is set to the value achieved at introduction, rounded
-      # down. Raise it as tests are added.
+      # regressions; it is set to the value achieved at introduction (36.60%),
+      # rounded down. Raise it as tests are added.
       - name: Coverage (lib) with line floor
-        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lib --summary-only --fail-under-lines 0
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lib --summary-only --fail-under-lines 36
 
   audit:
     name: Cargo audit
