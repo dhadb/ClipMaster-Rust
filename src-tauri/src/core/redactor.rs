@@ -541,15 +541,21 @@ mod tests {
 
     #[test]
     fn panic_payload_redacts_with_rules_and_truncates() {
+        // The secret + email sit near the FRONT so they land inside the
+        // 512-char output window; the long padding AFTER them still forces
+        // truncation. (Placing the secret past 512 chars would let truncation
+        // hide it, which proves nothing about redaction.)
         let sample = format!(
-            "thread panicked while holding: {} secret sk-proj-1234567890abcdefghij123456 \
-             and email alice.dev@example.com",
+            "thread panicked while holding sk-proj-1234567890abcdefghij123456 \
+             and email alice.dev@example.com: {}",
             "A".repeat(2000)
         );
         let out = redact_panic_payload(&sample, Some(&RedactorRules::default()));
+        // Redaction happened before truncation and is observable in the window.
         assert!(!out.contains("sk-proj-1234567890abcdefghij123456"));
         assert!(!out.contains("alice.dev@example.com"));
         assert!(out.contains("[REDACTED_KEY]"));
+        assert!(out.contains("<EMAIL>"));
         // Truncated to the cap (plus marker) — far shorter than the 2000+ char input.
         assert!(out.chars().count() <= MAX_PANIC_PAYLOAD_CHARS + "…[truncated]".chars().count());
         assert!(out.ends_with("…[truncated]"));
