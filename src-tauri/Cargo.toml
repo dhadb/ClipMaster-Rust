@@ -3,6 +3,7 @@ name = "clipmaster-rust"
 version = "2.1.2"
 description = "Lightweight Rust + Tauri v2 Windows local-first privacy clipboard manager"
 authors = ["ClipMaster Team"]
+license = "MIT"
 edition = "2021"
 
 [lib]

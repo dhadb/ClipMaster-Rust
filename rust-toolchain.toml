@@ -1,0 +1,10 @@
+# Pin the Rust toolchain so local development and CI agree on the compiler.
+#
+# CI (windows-latest) installs 1.95.0 explicitly; this file makes `cargo` /
+# `rustup` select the same version locally instead of whatever the machine's
+# default happens to be (e.g. a GNU host toolchain). rustfmt and clippy are
+# needed because the CI jobs run `cargo fmt --check` and `cargo clippy`.
+[toolchain]
+channel = "1.95.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

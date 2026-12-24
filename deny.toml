@@ -1,0 +1,59 @@
+# cargo-deny configuration for ClipMaster-Rust.
+# Docs: https://embarkstudios.github.io/cargo-deny/
+#
+# The app only ships for Windows x64, so evaluate the dependency graph for that
+# target only (avoids pulling in advisories/licences for platform crates we never
+# build). `cargo deny check` is run from src-tauri/, which finds this file in the
+# repo root.
+
+[graph]
+targets = [
+  { triple = "x86_64-pc-windows-msvc" },
+]
+
+[advisories]
+version = 2
+# Yanked crates are reported but do not fail the build on their own.
+yanked = "warn"
+# IDs listed here are intentionally ignored (e.g. a transitive advisory with no
+# upgrade path yet). Keep this list short and reviewed.
+ignore = [
+  # chrono is flagged as unmaintained (RUSTSEC-2026-0543). This is a
+  # "no safe upgrade available" informational advisory, not a vulnerability;
+  # accepted until chrono is replaced.
+  "RUSTSEC-2026-0543",
+]
+
+[licenses]
+version = 2
+# Permissive + common copyleft licences already present in the Tauri/Windows
+# dependency tree. Anything not listed here fails the check and must be reviewed.
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "MPL-2.0",
+  "CC0-1.0",
+  "CC-BY-4.0",
+  "CDLA-Permissive-2.0",
+  "0BSD",
+  "BSL-1.0",
+  "OpenSSL",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
