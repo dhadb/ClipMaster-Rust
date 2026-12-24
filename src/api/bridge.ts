@@ -99,6 +99,10 @@ export const clipmasterAPI = {
   openExternalUrl: (url: string) => invoke<boolean>('open_external_url', { url }),
   showFileInFolder: (filePath: string) => invoke<boolean>('show_file_in_folder', { filePath }),
 
+  // Diagnostics: log directory (tauri-plugin-log writes here)
+  getLogDir: () => invoke<string>('get_log_dir'),
+  openLogDir: () => invoke<boolean>('open_log_dir'),
+
   setWindowMode: (mode: ViewMode) => invoke<void>('set_window_mode', { mode }),
   minimizeWindow: () => invoke<void>('minimize_window'),
   closeWindow: () => invoke<void>('close_window'),

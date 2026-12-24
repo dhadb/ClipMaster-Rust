@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   AlertTriangle,
@@ -95,6 +95,17 @@ const SettingsPanel: React.FC = () => {
   const [newBlockedApp, setNewBlockedApp] = useState('')
   const [newIgnoredRegex, setNewIgnoredRegex] = useState('')
   const [confirmClearDialog, setConfirmClearDialog] = useState(false)
+  const [logDir, setLogDir] = useState<string | null>(null)
+
+  // Resolve the log directory once on mount so we can display the path. Only
+  // available in the desktop runtime; the browser dev shell just shows a hint.
+  useEffect(() => {
+    if (!isTauriRuntime()) return
+    void clipmasterAPI
+      .getLogDir()
+      .then(setLogDir)
+      .catch(() => setLogDir(null))
+  }, [])
 
   const patch = (p: Partial<Settings>) => {
     void updateSettings(p).catch((err) => notify(`${tx('保存失败', 'Save failed')}: ${String(err)}`, 'danger'))
@@ -1008,6 +1019,35 @@ const SettingsPanel: React.FC = () => {
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   <span>{tx('清理图片缓存', 'Clean cache')}</span>
+                </Button>
+              </SettingRow>
+            </SectionBlock>
+
+            <SectionBlock title={tx('诊断与日志', 'Diagnostics & Logs')}>
+              <SettingRow
+                title={tx('运行日志目录', 'Runtime log directory')}
+                description={
+                  <span className="break-all font-mono text-[11px]">
+                    {logDir ?? tx('仅在桌面端运行时可用', 'Available in desktop app only')}
+                  </span>
+                }
+              >
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => {
+                    if (!isTauriRuntime()) return
+                    void clipmasterAPI
+                      .openLogDir()
+                      .then(() => notify(tx('已打开日志目录', 'Opened log directory'), 'success'))
+                      .catch((err) =>
+                        notify(`${tx('打开日志目录失败', 'Failed to open log directory')}: ${String(err)}`, 'danger'),
+                      )
+                  }}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>{tx('打开日志目录', 'Open log folder')}</span>
                 </Button>
               </SettingRow>
             </SectionBlock>
