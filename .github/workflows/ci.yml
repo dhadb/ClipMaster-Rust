@@ -44,6 +44,41 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Gate the SHIPPED dependency graph (production deps only — devDependencies
+      # such as the test runner and build tooling are not bundled) on
+      # high/critical advisories. A registry outage must not be masked as a pass,
+      # but must not fail the build on its own: retry, then warn if it stays down.
+      - name: Audit production dependencies (pnpm)
+        shell: bash
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            echo "pnpm audit (prod) attempt ${attempt}/3"
+            # `|| code=$?` keeps `set -e` from aborting before we read the code.
+            code=0
+            out=$(pnpm audit --prod --audit-level=high 2>&1) || code=$?
+            if [ "$code" -eq 0 ]; then
+              echo "No high/critical production advisories found."
+              exit 0
+            fi
+            echo "$out"
+            if printf '%s' "$out" | grep -qiE 'ERR_PNPM|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|getaddrinfo|socket hang up|fetch failed|503|502'; then
+              echo "::warning::pnpm audit could not reach the registry (attempt ${attempt}, exit ${code})."
+              sleep $((attempt * 10))
+              continue
+            fi
+            echo "::error::pnpm audit reported high/critical production vulnerabilities."
+            exit 1
+          done
+          echo "::warning::Skipping pnpm audit: registry unavailable after retries."
+          exit 0
+
+      # Informational only: devDependency advisories (e.g. the test runner's
+      # transitive deps) are surfaced in the log but never fail the build.
+      - name: Audit dev dependencies (informational)
+        continue-on-error: true
+        run: pnpm audit --audit-level=high || true
+
       - name: Typecheck
         run: pnpm run typecheck
 
@@ -86,6 +121,35 @@ jobs:
       - name: Unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
+  coverage:
+    name: Rust coverage
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: windows-x64-cov
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      # Line coverage of the library crate. The floor guards against coverage
+      # regressions; it is set to the value achieved at introduction (36.60%),
+      # rounded down. Raise it as tests are added.
+      - name: Coverage (lib) with line floor
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lib --summary-only --fail-under-lines 36
+
   audit:
     name: Cargo audit
     runs-on: ubuntu-latest
@@ -127,3 +191,26 @@ jobs:
           done
           echo "::warning::Skipping cargo audit: advisory database unavailable after retries."
           exit 0
+
+  deny:
+    name: Cargo deny
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      # Licences (allowlist), advisories, bans (yanked + multiple-versions warn)
+      # and sources (crates.io registry only). Run from src-tauri/ so cargo-deny
+      # picks up Cargo.lock there and finds deny.toml in the repo root.
+      - name: cargo deny check
+        working-directory: src-tauri
+        run: cargo deny check
