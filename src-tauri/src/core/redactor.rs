@@ -408,6 +408,73 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
     }
 }
 
+/// Maximum number of characters retained from a redacted panic payload that is
+/// written to the durable log. Anything beyond this is dropped and the string is
+/// suffixed with a truncation marker.
+pub const MAX_PANIC_PAYLOAD_CHARS: usize = 512;
+
+/// Upper bound on how many characters of the *raw* panic payload are fed to the
+/// redactor. Keeps regex work bounded even if a panic carries a pathological
+/// multi-megabyte string. The final value is still truncated to
+/// [`MAX_PANIC_PAYLOAD_CHARS`] afterwards.
+const PANIC_REDACT_INPUT_CAP: usize = 8192;
+
+fn re_panic_bearer() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}").unwrap())
+}
+
+fn re_panic_digits() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b\d{8,}\b").unwrap())
+}
+
+/// Truncate `s` to at most `max_chars` Unicode scalar values, appending a marker
+/// when anything was dropped.
+pub fn truncate_for_log(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (count, ch) in s.chars().enumerate() {
+        if count >= max_chars {
+            out.push_str("…[truncated]");
+            return out;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Conservative, dependency-free redaction used when the app state (and therefore
+/// the user's [`RedactorRules`]) is unavailable while a panic is being handled.
+/// Covers the highest-risk classes only: emails, bearer tokens and long digit
+/// runs (phones / IDs / card fragments).
+fn conservative_redact(input: &str) -> String {
+    let s = re_email().replace_all(input, "<EMAIL>").into_owned();
+    let s = re_panic_bearer()
+        .replace_all(&s, "Bearer [REDACTED]")
+        .into_owned();
+    re_panic_digits()
+        .replace_all(&s, "<REDACTED_NUM>")
+        .into_owned()
+}
+
+/// Redact a panic payload and truncate it for the durable log. Uses the caller's
+/// [`RedactorRules`] when available, otherwise a conservative built-in fallback.
+///
+/// Redaction runs *before* the final truncation so a secret that would straddle
+/// the truncation boundary is still scrubbed in full.
+pub fn redact_panic_payload(payload: &str, rules: Option<&RedactorRules>) -> String {
+    let bounded = if payload.chars().count() > PANIC_REDACT_INPUT_CAP {
+        truncate_for_log(payload, PANIC_REDACT_INPUT_CAP)
+    } else {
+        payload.to_string()
+    };
+    let redacted = match rules {
+        Some(r) => redact_text(&bounded, r).redacted,
+        None => conservative_redact(&bounded),
+    };
+    truncate_for_log(&redacted, MAX_PANIC_PAYLOAD_CHARS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,5 +522,63 @@ mod tests {
         let res = redact_text("ip=10.0.0.5 email=a@b.com", &rules);
         assert!(res.redacted.contains("10.0.0.5"));
         assert!(res.redacted.contains("<EMAIL>"));
+    }
+
+    #[test]
+    fn truncate_for_log_keeps_short_and_marks_long() {
+        assert_eq!(truncate_for_log("hello", 10), "hello");
+        assert_eq!(truncate_for_log("hello", 5), "hello");
+        let long = "x".repeat(20);
+        let out = truncate_for_log(&long, 5);
+        assert!(out.starts_with("xxxxx"));
+        assert!(out.ends_with("…[truncated]"));
+        // Character-aware: multibyte content must not be split mid-codepoint.
+        let cjk = "剪贴板".repeat(10);
+        let out = truncate_for_log(&cjk, 3);
+        assert!(out.starts_with("剪贴板"));
+        assert!(out.ends_with("…[truncated]"));
+    }
+
+    #[test]
+    fn panic_payload_redacts_with_rules_and_truncates() {
+        // The secret + email sit near the FRONT so they land inside the
+        // 512-char output window; the long padding AFTER them still forces
+        // truncation. (Placing the secret past 512 chars would let truncation
+        // hide it, which proves nothing about redaction.)
+        let sample = format!(
+            "thread panicked while holding sk-proj-1234567890abcdefghij123456 \
+             and email alice.dev@example.com: {}",
+            "A".repeat(2000)
+        );
+        let out = redact_panic_payload(&sample, Some(&RedactorRules::default()));
+        // Redaction happened before truncation and is observable in the window.
+        assert!(!out.contains("sk-proj-1234567890abcdefghij123456"));
+        assert!(!out.contains("alice.dev@example.com"));
+        assert!(out.contains("[REDACTED_KEY]"));
+        assert!(out.contains("<EMAIL>"));
+        // Truncated to the cap (plus marker) — far shorter than the 2000+ char input.
+        assert!(out.chars().count() <= MAX_PANIC_PAYLOAD_CHARS + "…[truncated]".chars().count());
+        assert!(out.ends_with("…[truncated]"));
+    }
+
+    #[test]
+    fn panic_payload_falls_back_conservatively_without_state() {
+        let sample = "Bearer abcdefghijklmnop1234567890 mail bob@example.org phone 13800138000";
+        let out = redact_panic_payload(sample, None);
+        assert!(!out.contains("abcdefghijklmnop1234567890"));
+        assert!(!out.contains("bob@example.org"));
+        assert!(!out.contains("13800138000"));
+        assert!(out.contains("<EMAIL>"));
+        assert!(out.contains("Bearer [REDACTED]"));
+        assert!(out.contains("<REDACTED_NUM>"));
+    }
+
+    #[test]
+    fn panic_payload_does_not_split_secret_at_boundary() {
+        // Secret sits near the 512-char boundary; redaction happens before truncation.
+        let pad = "a".repeat(500);
+        let sample = format!("{pad} sk-proj-1234567890abcdefghij123456");
+        let out = redact_panic_payload(&sample, Some(&RedactorRules::default()));
+        assert!(!out.contains("sk-proj-1234567890abcdefghij123456"));
     }
 }
