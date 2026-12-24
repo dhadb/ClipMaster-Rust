@@ -127,3 +127,26 @@ jobs:
           done
           echo "::warning::Skipping cargo audit: advisory database unavailable after retries."
           exit 0
+
+  deny:
+    name: Cargo deny
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      # Licences (allowlist), advisories, bans (yanked + multiple-versions warn)
+      # and sources (crates.io registry only). Run from src-tauri/ so cargo-deny
+      # picks up Cargo.lock there and finds deny.toml in the repo root.
+      - name: cargo deny check
+        working-directory: src-tauri
+        run: cargo deny check
