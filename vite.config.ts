@@ -25,5 +25,40 @@ export default defineConfig({
     target: 'es2022',
     minify: 'esbuild',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          // Normalize Windows separators so the checks below stay portable.
+          const path = id.replace(/\\/g, '/')
+          // React runtime is needed on every screen — keep it in a stable,
+          // cache-friendly vendor chunk.
+          if (
+            path.includes('/node_modules/react/') ||
+            path.includes('/node_modules/react-dom/') ||
+            path.includes('/node_modules/scheduler/') ||
+            path.includes('/node_modules/use-sync-external-store/')
+          ) {
+            return 'react-vendor'
+          }
+          // recharts + its d3 dependencies are only reached through the lazily
+          // loaded StatsPanel, so this chunk is fetched on demand.
+          if (
+            path.includes('/node_modules/recharts/') ||
+            path.includes('/node_modules/d3-') ||
+            path.includes('/node_modules/victory-vendor/') ||
+            path.includes('/node_modules/internmap/') ||
+            path.includes('/node_modules/decimal.js-light/')
+          ) {
+            return 'charts'
+          }
+          if (path.includes('/node_modules/framer-motion/')) return 'motion'
+          if (path.includes('/node_modules/prism-react-renderer/')) return 'syntax'
+          if (path.includes('/node_modules/pinyin-pro/')) return 'pinyin'
+          if (path.includes('/node_modules/@radix-ui/')) return 'radix'
+          return 'vendor'
+        },
+      },
+    },
   },
 })

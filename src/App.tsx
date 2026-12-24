@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { MotionConfig } from 'framer-motion'
 import { Loader2 } from 'lucide-react'
 import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
@@ -21,10 +21,22 @@ import QuickAddDialog from '@/components/QuickAddDialog'
 import QuickLookModal from '@/components/QuickLookModal'
 import SmartActionMenu from '@/components/SmartActionMenu'
 import RedactorDiffModal from '@/components/RedactorDiffModal'
-import CollectionsPanel from '@/components/CollectionsPanel'
-import StatsPanel from '@/components/StatsPanel'
-import SettingsPanel from '@/components/SettingsPanel'
 import { LegacyMigrationBanner, LegacyMigrationModal } from '@/components/LegacyMigrationModal'
+
+// Non-first-screen panels are split into their own chunks and only fetched when
+// the matching tab is opened. This keeps the quick-paste list path lean — it
+// never pulls in recharts, the stats UI, or the settings surface.
+const StatsPanel = lazy(() => import('@/components/StatsPanel'))
+const SettingsPanel = lazy(() => import('@/components/SettingsPanel'))
+const CollectionsPanel = lazy(() => import('@/components/CollectionsPanel'))
+
+function PanelFallback() {
+  return (
+    <div className="h-full w-full flex items-center justify-center text-muted-foreground">
+      <Loader2 className="h-5 w-5 animate-spin text-primary" />
+    </div>
+  )
+}
 
 function App() {
   const activeTab = useClipboardStore((s) => s.activeTab)
@@ -253,11 +265,17 @@ function App() {
               <div className="flex flex-1 min-h-0">
                 <div className="flex-1 min-w-0 overflow-hidden">
                   {activeTab === 'settings' ? (
-                    <SettingsPanel />
+                    <Suspense fallback={<PanelFallback />}>
+                      <SettingsPanel />
+                    </Suspense>
                   ) : activeTab === 'stats' ? (
-                    <StatsPanel />
+                    <Suspense fallback={<PanelFallback />}>
+                      <StatsPanel />
+                    </Suspense>
                   ) : activeTab === 'collections' ? (
-                    <CollectionsPanel />
+                    <Suspense fallback={<PanelFallback />}>
+                      <CollectionsPanel />
+                    </Suspense>
                   ) : filteredLen === 0 ? (
                     <EmptyState />
                   ) : (
