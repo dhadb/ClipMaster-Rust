@@ -33,6 +33,85 @@ pub fn compute_dedupe_hash(item: &ClipboardItem) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// Encrypt and INSERT/UPDATE a single item row. Shared by `upsert_item` and the
+/// incremental `sync_changes` path so the SQL and encryption live in one place.
+fn upsert_conn(conn: &Connection, cipher: &AppCipher, item: &ClipboardItem) -> Result<(), String> {
+    let dedupe_hash = compute_dedupe_hash(item);
+    let content_enc = cipher.encrypt_string(&item.content)?;
+    let html_enc = match &item.html {
+        Some(h) if !h.is_empty() => Some(cipher.encrypt_string(h)?),
+        _ => None,
+    };
+    let rtf_enc = match &item.rtf {
+        Some(r) if !r.is_empty() => Some(cipher.encrypt_string(r)?),
+        _ => None,
+    };
+    let files_enc = match &item.files {
+        Some(f) if !f.is_empty() => {
+            let json = serde_json::to_string(f).unwrap_or_default();
+            Some(cipher.encrypt_string(&json)?)
+        }
+        _ => None,
+    };
+    let ocr_text_enc = match &item.ocr_text {
+        Some(o) if !o.trim().is_empty() => Some(cipher.encrypt_string(o)?),
+        _ => None,
+    };
+    let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
+    let copy_ts_json =
+        serde_json::to_string(&item.copy_timestamps).unwrap_or_else(|_| "[]".to_string());
+
+    conn.execute(
+        "INSERT INTO items (
+            id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
+            timestamp, first_timestamp, copy_count, pinned, favorited,
+            tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+        ON CONFLICT(id) DO UPDATE SET
+            dedupe_hash = excluded.dedupe_hash,
+            item_type = excluded.item_type,
+            content_enc = excluded.content_enc,
+            html_enc = excluded.html_enc,
+            rtf_enc = excluded.rtf_enc,
+            files_enc = excluded.files_enc,
+            image_path = excluded.image_path,
+            timestamp = excluded.timestamp,
+            first_timestamp = excluded.first_timestamp,
+            copy_count = excluded.copy_count,
+            pinned = excluded.pinned,
+            favorited = excluded.favorited,
+            tags_json = excluded.tags_json,
+            copy_timestamps_json = excluded.copy_timestamps_json,
+            workspace = excluded.workspace,
+            workspace_manual = excluded.workspace_manual,
+            source_application = excluded.source_application,
+            ocr_text_enc = excluded.ocr_text_enc",
+        params![
+            item.id,
+            dedupe_hash,
+            item.item_type,
+            content_enc,
+            html_enc,
+            rtf_enc,
+            files_enc,
+            item.image_path,
+            item.timestamp,
+            item.first_timestamp,
+            item.copy_count,
+            if item.pinned { 1i64 } else { 0i64 },
+            if item.favorited { 1i64 } else { 0i64 },
+            tags_json,
+            copy_ts_json,
+            item.workspace,
+            if item.workspace_manual { 1i64 } else { 0i64 },
+            item.source_application,
+            ocr_text_enc,
+        ],
+    )
+    .map_err(|e| format!("Failed to upsert item: {e}"))?;
+    Ok(())
+}
+
 impl Database {
     pub fn open(db_path: &Path, cipher: AppCipher) -> Result<Self, String> {
         if let Some(parent) = db_path.parent() {
@@ -45,7 +124,16 @@ impl Database {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = FULL;
+            -- NORMAL is crash-safe under WAL and avoids a full fsync on every
+            -- commit; the clipboard hot path commits far more often than FULL allows.
+            -- Tradeoff: an OS/power-loss crash can drop the last few transactions.
+            PRAGMA synchronous = NORMAL;
+            -- Keep temp B-trees (ORDER BY / sorts during load) in memory.
+            PRAGMA temp_store = MEMORY;
+            -- 16 MiB page cache (negative = KiB) so hot rows/pages stay resident.
+            PRAGMA cache_size = -16000;
+            -- Memory-map up to 256 MiB of the DB file to cut read() syscalls on load.
+            PRAGMA mmap_size = 268435456;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
 
@@ -244,80 +332,37 @@ impl Database {
     }
 
     pub fn upsert_item(&self, item: &ClipboardItem) -> Result<(), String> {
-        let dedupe_hash = compute_dedupe_hash(item);
-        let content_enc = self.cipher.encrypt_string(&item.content)?;
-        let html_enc = match &item.html {
-            Some(h) if !h.is_empty() => Some(self.cipher.encrypt_string(h)?),
-            _ => None,
-        };
-        let rtf_enc = match &item.rtf {
-            Some(r) if !r.is_empty() => Some(self.cipher.encrypt_string(r)?),
-            _ => None,
-        };
-        let files_enc = match &item.files {
-            Some(f) if !f.is_empty() => {
-                let json = serde_json::to_string(f).unwrap_or_default();
-                Some(self.cipher.encrypt_string(&json)?)
-            }
-            _ => None,
-        };
-        let ocr_text_enc = match &item.ocr_text {
-            Some(o) if !o.trim().is_empty() => Some(self.cipher.encrypt_string(o)?),
-            _ => None,
-        };
-        let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
-        let copy_ts_json =
-            serde_json::to_string(&item.copy_timestamps).unwrap_or_else(|_| "[]".to_string());
+        upsert_conn(&self.conn, &self.cipher, item)
+    }
 
-        self.conn
-            .execute(
-                "INSERT INTO items (
-                    id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
-                    timestamp, first_timestamp, copy_count, pinned, favorited,
-                    tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-                ON CONFLICT(id) DO UPDATE SET
-                    dedupe_hash = excluded.dedupe_hash,
-                    item_type = excluded.item_type,
-                    content_enc = excluded.content_enc,
-                    html_enc = excluded.html_enc,
-                    rtf_enc = excluded.rtf_enc,
-                    files_enc = excluded.files_enc,
-                    image_path = excluded.image_path,
-                    timestamp = excluded.timestamp,
-                    first_timestamp = excluded.first_timestamp,
-                    copy_count = excluded.copy_count,
-                    pinned = excluded.pinned,
-                    favorited = excluded.favorited,
-                    tags_json = excluded.tags_json,
-                    copy_timestamps_json = excluded.copy_timestamps_json,
-                    workspace = excluded.workspace,
-                    workspace_manual = excluded.workspace_manual,
-                    source_application = excluded.source_application,
-                    ocr_text_enc = excluded.ocr_text_enc",
-                params![
-                    item.id,
-                    dedupe_hash,
-                    item.item_type,
-                    content_enc,
-                    html_enc,
-                    rtf_enc,
-                    files_enc,
-                    item.image_path,
-                    item.timestamp,
-                    item.first_timestamp,
-                    item.copy_count,
-                    if item.pinned { 1i64 } else { 0i64 },
-                    if item.favorited { 1i64 } else { 0i64 },
-                    tags_json,
-                    copy_ts_json,
-                    item.workspace,
-                    if item.workspace_manual { 1i64 } else { 0i64 },
-                    item.source_application,
-                    ocr_text_enc,
-                ],
-            )
-            .map_err(|e| format!("Failed to upsert item: {e}"))?;
+    /// Persist only the rows that actually changed on a hot path, inside one
+    /// transaction. This avoids re-encrypting and rewriting the whole `items`
+    /// table (see `replace_all_items`) on every single clipboard copy.
+    pub fn sync_changes(
+        &mut self,
+        upserts: &[&ClipboardItem],
+        delete_ids: &[&str],
+    ) -> Result<(), String> {
+        if upserts.is_empty() && delete_ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("Failed to begin sync transaction: {e}"))?;
+        if !delete_ids.is_empty() {
+            let mut stmt = tx
+                .prepare("DELETE FROM items WHERE id = ?1")
+                .map_err(|e| format!("Failed to prepare sync delete: {e}"))?;
+            for id in delete_ids {
+                let _ = stmt.execute(params![id]);
+            }
+        }
+        for item in upserts {
+            upsert_conn(&tx, &self.cipher, item)?;
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit sync_changes: {e}"))?;
         Ok(())
     }
 
@@ -564,6 +609,62 @@ mod tests {
         assert!(db2.load_all_items().unwrap().is_empty());
 
         drop(db2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_changes_upserts_and_deletes_incrementally() {
+        let dir = std::env::temp_dir().join(format!("cm-sync-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("clipmaster.db");
+        let cipher = AppCipher::from_raw_key([0x33u8; 32]);
+        let mut db = Database::open(&db_path, cipher).unwrap();
+
+        let make = |id: &str, content: &str, ts: i64| ClipboardItem {
+            id: id.to_string(),
+            content: content.to_string(),
+            html: None,
+            rtf: None,
+            item_type: "text".to_string(),
+            timestamp: ts,
+            pinned: false,
+            favorited: false,
+            copy_count: 1,
+            first_timestamp: ts,
+            copy_timestamps: vec![ts],
+            workspace: None,
+            workspace_manual: false,
+            source_application: None,
+            image_path: None,
+            files: None,
+            tags: Vec::new(),
+            ocr_text: None,
+        };
+
+        let a = make("a", "alpha", 1000);
+        let b = make("b", "bravo", 2000);
+        db.sync_changes(&[&a, &b], &[]).unwrap();
+        assert_eq!(db.load_all_items().unwrap().len(), 2);
+
+        // Update only `a` and drop `b` in a single incremental sync.
+        let a2 = make("a", "alpha-updated", 3000);
+        db.sync_changes(&[&a2], &["b"]).unwrap();
+        let loaded = db.load_all_items().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "a");
+        assert_eq!(loaded[0].content, "alpha-updated");
+
+        // Delete-only sync (the startup retention purge) must drop rows without
+        // touching the rest of the table.
+        let c = make("c", "charlie", 4000);
+        db.sync_changes(&[&c], &[]).unwrap();
+        assert_eq!(db.load_all_items().unwrap().len(), 2);
+        db.sync_changes(&[], &["a"]).unwrap();
+        let remaining = db.load_all_items().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "c");
+
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

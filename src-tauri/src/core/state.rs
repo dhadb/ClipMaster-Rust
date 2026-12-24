@@ -28,7 +28,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -68,6 +68,10 @@ pub struct AppState {
     pub hotkey_status: RwLock<HotkeyStatus>,
     pub view_mode: RwLock<String>,
     pub last_error: RwLock<Option<String>>,
+    /// Set when a persistence attempt failed even after the full-rewrite
+    /// fallback, meaning the DB may diverge from the in-memory history. The
+    /// next write is forced through `replace_all_items` so the table reconverges.
+    persist_dirty: AtomicBool,
     pub dpapi_active: bool,
     last_self_seq: AtomicU32,
     last_clipboard_seq: AtomicU32,
@@ -170,20 +174,49 @@ impl AppState {
 
         let cipher = AppCipher::load_or_create(&data_dir.join("master.key"))?;
         let dpapi_active = cipher.dpapi_protected;
-        let db = Database::open(&data_dir.join("clipmaster.db"), cipher.clone())?;
+        let mut db = Database::open(&data_dir.join("clipmaster.db"), cipher.clone())?;
         let images = ImagePipeline::new(data_dir.join("images"), cipher)?;
 
         let settings = db.load_settings();
         let ignored_regexes = compile_ignored_regexes(&settings.ignored_patterns);
         let raw_history = db.load_all_items().unwrap_or_default();
         let now = chrono::Utc::now().timestamp_millis();
-        let (history, _) = retain_history_items(
+        let (history, startup_removed) = retain_history_items(
             dedupe_history(raw_history),
             settings.max_history,
             settings.auto_delete_days,
             settings.verification_code_ttl_minutes,
             now,
         );
+        // Retention may drop rows at startup (expired / over-limit). Incremental
+        // hot-path persistence only deletes rows that retention drops *during* a
+        // run, so without this purge those rows would linger encrypted in the DB
+        // until the next full rewrite. Delete them now (and their unreferenced
+        // images) to keep the "auto-delete by age" guarantee and stop unbounded
+        // DB growth.
+        let mut startup_persist_dirty = false;
+        if !startup_removed.is_empty() {
+            let active_images: HashSet<String> = history
+                .iter()
+                .filter_map(|i| i.image_path.clone())
+                .collect();
+            let mut startup_removed_ids: Vec<String> = Vec::with_capacity(startup_removed.len());
+            for item in &startup_removed {
+                if let Some(p) = item.image_path.as_deref() {
+                    if !active_images.contains(p) {
+                        images.schedule_delete(Some(p), 0);
+                    }
+                }
+                startup_removed_ids.push(item.id.clone());
+            }
+            let id_refs: Vec<&str> = startup_removed_ids.iter().map(String::as_str).collect();
+            // If the purge fails, remember it so the first persistence forces a
+            // full rewrite, which drops the stale rows instead of leaving them to
+            // linger until an unrelated full-rewrite operation.
+            if db.sync_changes(&[], &id_refs).is_err() {
+                startup_persist_dirty = true;
+            }
+        }
 
         let today = local_date_key();
         let saved_date = db.get_meta("protected_date").unwrap_or_else(|| today.clone());
@@ -231,6 +264,7 @@ impl AppState {
             hotkey_status: RwLock::new(hotkey_status),
             view_mode: RwLock::new("library".to_string()),
             last_error: RwLock::new(None),
+            persist_dirty: AtomicBool::new(startup_persist_dirty),
             dpapi_active,
             last_self_seq: AtomicU32::new(0),
             last_clipboard_seq: AtomicU32::new(init_seq),
@@ -512,6 +546,19 @@ impl AppState {
     }
 
     fn apply_retention_and_sync(&self, next_items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
+        self.apply_retention_impl(next_items, None)
+    }
+
+    /// Shared retention + persistence. When `changed` is `Some`, only the retained
+    /// items whose ids are listed (plus the rows dropped by retention) are written,
+    /// so the clipboard hot path does not re-encrypt and rewrite the whole `items`
+    /// table on every copy. Callers that cannot cheaply identify what changed pass
+    /// `None` and keep the safe full-rewrite behaviour.
+    fn apply_retention_impl(
+        &self,
+        next_items: Vec<ClipboardItem>,
+        changed: Option<&[String]>,
+    ) -> Vec<ClipboardItem> {
         let settings = self.settings.read().clone();
         let now = chrono::Utc::now().timestamp_millis();
         let (retained, removed) = retain_history_items(
@@ -526,17 +573,63 @@ impl AppState {
             .iter()
             .filter_map(|i| i.image_path.clone())
             .collect();
+        let mut removed_ids: Vec<String> = Vec::new();
         for item in removed {
             if let Some(p) = item.image_path {
                 if !active_images.contains(&p) {
                     self.images.schedule_delete(Some(&p), 0);
                 }
             }
+            removed_ids.push(item.id);
         }
 
-        if let Err(err) = self.db.lock().replace_all_items(&retained) {
-            *self.last_error.write() = Some(err);
+        // Hold the DB lock across the flag decision, the write, and the flag update
+        // so a concurrent writer cannot flip `persist_dirty` between them (TOCTOU).
+        let mut guard = self.db.lock();
+        let force_full = self.persist_dirty.load(Ordering::Relaxed);
+        let was_incremental = changed.is_some() && !force_full;
+        let persist = match changed {
+            Some(ids) if !force_full => {
+                let upserts: Vec<&ClipboardItem> = retained
+                    .iter()
+                    .filter(|i| ids.iter().any(|id| id == &i.id))
+                    .collect();
+                let delete_refs: Vec<&str> = removed_ids.iter().map(String::as_str).collect();
+                guard.sync_changes(&upserts, &delete_refs)
+            }
+            _ => guard.replace_all_items(&retained),
+        };
+        match persist {
+            Ok(()) => {
+                // Only a full rewrite proves the whole table is consistent. A plain
+                // incremental success must NOT clear the flag: a concurrent write
+                // could have just failed and set it, and clearing here would drop
+                // the signal that the DB still needs a full rewrite.
+                if !was_incremental {
+                    self.persist_dirty.store(false, Ordering::Relaxed);
+                    if self.last_error.read().is_some() {
+                        *self.last_error.write() = None;
+                    }
+                }
+            }
+            Err(err) => {
+                // The incremental sync failed (disk full / lock timeout). Fall back to
+                // a full rewrite so the DB converges now instead of staying divergent.
+                let recovered = was_incremental && guard.replace_all_items(&retained).is_ok();
+                if recovered {
+                    self.persist_dirty.store(false, Ordering::Relaxed);
+                    if self.last_error.read().is_some() {
+                        *self.last_error.write() = None;
+                    }
+                } else {
+                    // Still divergent: mark dirty so the next write retries a full
+                    // rewrite, and surface the error.
+                    self.persist_dirty.store(true, Ordering::Relaxed);
+                    *self.last_error.write() = Some(err);
+                }
+            }
         }
+        drop(guard);
         *self.history.write() = retained.clone();
         retained
     }
@@ -553,8 +646,21 @@ impl AppState {
             return (false, false);
         }
 
-        let settings = self.settings.read().clone();
-        let Ok(snapshot) = read_clipboard_snapshot(settings.record_images) else {
+        // Snapshot only the few settings fields the hot path reads, instead of
+        // cloning the whole Settings struct (saved filters, context-paste strings,
+        // recent searches, ...) on every clipboard update.
+        let (record_images, blocked_applications, ignore_sensitive, sensitive_rules, auto_clean_urls, ocr_enabled) = {
+            let s = self.settings.read();
+            (
+                s.record_images,
+                s.blocked_applications.clone(),
+                s.ignore_sensitive,
+                s.sensitive_rules.clone(),
+                s.auto_clean_urls,
+                s.ocr_enabled,
+            )
+        };
+        let Ok(snapshot) = read_clipboard_snapshot(record_images) else {
             return (false, false);
         };
 
@@ -579,7 +685,7 @@ impl AppState {
 
         // Check blocked application
         let source_app = fg.as_ref().map(|t| t.process_name.clone());
-        if matches_blocked_application(&settings.blocked_applications, source_app.as_deref()) {
+        if matches_blocked_application(&blocked_applications, source_app.as_deref()) {
             let mut protected = false;
             if (!text.is_empty() || html.is_some() || rtf.is_some() || !files.is_empty())
                 && *self.last_format_hash.lock() != fmt_hash
@@ -597,31 +703,34 @@ impl AppState {
             return (false, privacy_resumed);
         }
 
-        // Check ignored patterns & sensitive content rules
-        let scan_text = [
-            text.as_str(),
-            html.as_deref().unwrap_or(""),
-            rtf.as_deref().unwrap_or(""),
-        ]
-        .iter()
-        .filter(|s| !s.trim().is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n");
+        // Check ignored patterns & sensitive content rules. Only build the joined
+        // scan string when the content actually differs from the last processed
+        // snapshot, so duplicate copies skip the allocation + regex scan entirely.
+        if *self.last_format_hash.lock() != fmt_hash {
+            let scan_text = [
+                text.as_str(),
+                html.as_deref().unwrap_or(""),
+                rtf.as_deref().unwrap_or(""),
+            ]
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
 
-        if !scan_text.is_empty() && *self.last_format_hash.lock() != fmt_hash {
-            let ignored = self
-                .ignored_regexes
-                .read()
-                .iter()
-                .any(|re| re.is_match(&scan_text));
-            if ignored
-                || (settings.ignore_sensitive
-                    && is_sensitive_content(&scan_text, &settings.sensitive_rules))
-            {
-                *self.last_format_hash.lock() = fmt_hash;
-                self.record_protected_item();
-                return (false, true);
+            if !scan_text.is_empty() {
+                let ignored = self
+                    .ignored_regexes
+                    .read()
+                    .iter()
+                    .any(|re| re.is_match(&scan_text));
+                if ignored
+                    || (ignore_sensitive && is_sensitive_content(&scan_text, &sensitive_rules))
+                {
+                    *self.last_format_hash.lock() = fmt_hash;
+                    self.record_protected_item();
+                    return (false, true);
+                }
             }
         }
 
@@ -636,7 +745,7 @@ impl AppState {
             let mut html = html;
             let mut rtf = rtf;
             let mut active_fmt_hash = fmt_hash;
-            if settings.auto_clean_urls && files.is_empty() {
+            if auto_clean_urls && files.is_empty() {
                 if let Some(cleaned_url) = clean_tracking_url(&text) {
                     text = cleaned_url;
                     html = None;
@@ -657,7 +766,7 @@ impl AppState {
                     && item.files.as_deref().unwrap_or(&[]) == files.as_slice()
             });
 
-            if let Some(idx) = existing_idx {
+            let changed_id = if let Some(idx) = existing_idx {
                 let mut existing = list.remove(idx);
                 record_item_copy(&mut existing, now);
                 if !existing.workspace_manual && workspace.is_some() {
@@ -666,17 +775,20 @@ impl AppState {
                 if source_app.is_some() {
                     existing.source_application = source_app;
                 }
+                let id = existing.id.clone();
                 list.insert(0, existing);
+                id
             } else {
                 let item_type = if !files.is_empty() {
                     "file-list".to_string()
                 } else {
                     classify_content(&text).to_string()
                 };
+                let new_id = uuid::Uuid::new_v4().to_string();
                 list.insert(
                     0,
                     ClipboardItem {
-                        id: uuid::Uuid::new_v4().to_string(),
+                        id: new_id.clone(),
                         content: text,
                         html,
                         rtf,
@@ -696,14 +808,15 @@ impl AppState {
                         ocr_text: None,
                     },
                 );
-            }
+                new_id
+            };
 
-            self.apply_retention_and_sync(list);
+            self.apply_retention_impl(list, Some(&[changed_id]));
             return (true, privacy_resumed);
         }
 
         // 2. Handle image
-        if settings.record_images {
+        if record_images {
             if let Some(png_bytes) = snapshot.image_png {
                 if let Ok(saved) = self.images.import_raw_image_bytes(&png_bytes) {
                     let mut last_img = self.last_image_hash.lock();
@@ -719,30 +832,29 @@ impl AppState {
                         .iter()
                         .position(|item| item.item_type == "image" && item.content == content_label);
 
-                    let ocr_job_id: Option<String>;
-                    if let Some(idx) = existing_idx {
-                        let mut existing = list.remove(idx);
-                        record_item_copy(&mut existing, now);
-                        existing.image_path = Some(saved.path);
-                        if !existing.workspace_manual && workspace.is_some() {
-                            existing.workspace = workspace;
-                        }
-                        if source_app.is_some() {
-                            existing.source_application = source_app;
-                        }
-                        ocr_job_id = if existing.ocr_text.is_none() {
-                            Some(existing.id.clone())
+                    let (changed_id, ocr_job_id): (String, Option<String>) =
+                        if let Some(idx) = existing_idx {
+                            let mut existing = list.remove(idx);
+                            record_item_copy(&mut existing, now);
+                            existing.image_path = Some(saved.path);
+                            if !existing.workspace_manual && workspace.is_some() {
+                                existing.workspace = workspace;
+                            }
+                            if source_app.is_some() {
+                                existing.source_application = source_app;
+                            }
+                            let id = existing.id.clone();
+                            let ocr = if existing.ocr_text.is_none() {
+                                Some(id.clone())
+                            } else {
+                                None
+                            };
+                            list.insert(0, existing);
+                            (id, ocr)
                         } else {
-                            None
-                        };
-                        list.insert(0, existing);
-                    } else {
-                        let new_id = uuid::Uuid::new_v4().to_string();
-                        ocr_job_id = Some(new_id.clone());
-                        list.insert(
-                            0,
-                            ClipboardItem {
-                                id: new_id,
+                            let new_id = uuid::Uuid::new_v4().to_string();
+                            let item = ClipboardItem {
+                                id: new_id.clone(),
                                 content: content_label,
                                 html: None,
                                 rtf: None,
@@ -760,11 +872,12 @@ impl AppState {
                                 files: None,
                                 tags: Vec::new(),
                                 ocr_text: None,
-                            },
-                        );
-                    }
-                    self.apply_retention_and_sync(list);
-                    if settings.ocr_enabled {
+                            };
+                            list.insert(0, item);
+                            (new_id.clone(), Some(new_id))
+                        };
+                    self.apply_retention_impl(list, Some(&[changed_id]));
+                    if ocr_enabled {
                         if let (Some(id), Some(worker)) = (ocr_job_id, self.ocr_worker.read().clone())
                         {
                             worker.enqueue(id, png_bytes);
@@ -1226,6 +1339,10 @@ impl AppState {
     }
 
     pub fn flush_expired_image_deletes(&self) {
+        // Skip rebuilding the active-image set when nothing is queued.
+        if !self.images.has_pending_deletes() {
+            return;
+        }
         let active: HashSet<String> = self
             .history
             .read()

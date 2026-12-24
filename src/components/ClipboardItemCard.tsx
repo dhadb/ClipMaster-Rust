@@ -1,4 +1,4 @@
-import React, { memo, useCallback } from 'react'
+import React, { memo, useCallback, useMemo } from 'react'
 import {
   Check,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
 import { formatDistanceToNow } from 'date-fns'
 import { enUS, zhCN } from 'date-fns/locale'
 import { useClipboardStore } from '@/store/clipboardStore'
+import { useNowTick } from '@/lib/useNowTick'
 import {
   getHighlightIndexes,
   isVerificationCodeText,
@@ -58,8 +59,22 @@ interface Props {
   item: ClipboardItem
   index: number
   isSelected: boolean
-  onSelect: () => void
+  onSelect: (id: string) => void
   variant: 'quick' | 'library'
+}
+
+// Isolated so only this tiny leaf re-renders each minute, not the whole card.
+const RelativeTime: React.FC<{ timestamp: number; language: string }> = ({ timestamp, language }) => {
+  const nowTick = useNowTick()
+  const label = useMemo(
+    () =>
+      formatDistanceToNow(timestamp, {
+        locale: language === 'zh-CN' ? zhCN : enUS,
+        addSuffix: true,
+      }),
+    [timestamp, language, nowTick],
+  )
+  return <>{label}</>
 }
 
 const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSelect, variant }) => {
@@ -68,11 +83,14 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
   const toggleFavorite = useClipboardStore((s) => s.toggleFavorite)
   const deleteItems = useClipboardStore((s) => s.deleteItems)
   const addToStack = useClipboardStore((s) => s.addToStack)
-  const stackIds = useClipboardStore((s) => s.stackIds)
-  const copiedId = useClipboardStore((s) => s.copiedId)
+  // Precise per-card subscriptions: subscribing to whole arrays made every card
+  // re-render whenever ANY item was selected/stacked/copied. These boolean
+  // selectors only re-render the one card whose membership actually changed.
+  const inStack = useClipboardStore((s) => s.stackIds.includes(item.id))
+  const isCopied = useClipboardStore((s) => s.copiedId === item.id)
   const searchQuery = useClipboardStore((s) => s.searchQuery)
   const selectionMode = useClipboardStore((s) => s.selectionMode)
-  const selectedIds = useClipboardStore((s) => s.selectedIds)
+  const isChecked = useClipboardStore((s) => s.selectedIds.includes(item.id))
   const toggleSelection = useClipboardStore((s) => s.toggleSelection)
   const setSelectionMode = useClipboardStore((s) => s.setSelectionMode)
   const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
@@ -85,28 +103,38 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
   const tx = useTx()
 
   const meta = typeMeta(item.type)
-  const isCopied = copiedId === item.id
-  const isChecked = selectedIds.includes(item.id)
-  const inStack = stackIds.includes(item.id)
-  const isOtp = isVerificationCodeText(item.content)
-  const isTemplate =
-    item.type !== 'image' &&
-    /\{\{\s*(clipboard|clipboard_redacted|date(?::[^}]+)?|time|datetime|uuid|weekday|app)\s*\}\}/i.test(item.content)
-  const colorInfo = item.type === 'color' ? parseColorFormats(item.content) : null
-  const domain = item.type === 'link' ? extractDomain(item.content) : null
-  const timeAgo = formatDistanceToNow(item.timestamp, {
-    locale: language === 'zh-CN' ? zhCN : enUS,
-    addSuffix: true,
-  })
+  // Derived values are memoized on the fields they actually depend on. Live
+  // search re-renders every visible card, so this avoids re-running date-fns,
+  // URL parsing and regex work on each keystroke when the item itself is static.
+  const isOtp = useMemo(() => isVerificationCodeText(item.content), [item.content])
+  const isTemplate = useMemo(
+    () =>
+      item.type !== 'image' &&
+      /\{\{\s*(clipboard|clipboard_redacted|date(?::[^}]+)?|time|datetime|uuid|weekday|app)\s*\}\}/i.test(
+        item.content,
+      ),
+    [item.type, item.content],
+  )
+  const colorInfo = useMemo(
+    () => (item.type === 'color' ? parseColorFormats(item.content) : null),
+    [item.type, item.content],
+  )
+  const domain = useMemo(
+    () => (item.type === 'link' ? extractDomain(item.content) : null),
+    [item.type, item.content],
+  )
 
-  const previewText =
-    item.type === 'image'
-      ? item.ocrText?.trim()
-        ? item.ocrText.replace(/\s+/g, ' ').slice(0, 120)
-        : t('item.imagePreview')
-      : item.type === 'file-list' && item.files?.length
-        ? item.files.map((f) => f.split(/[\\/]/).pop() || f).join(' · ')
-        : item.content.replace(/\s+/g, ' ').slice(0, 140)
+  const previewText = useMemo(
+    () =>
+      item.type === 'image'
+        ? item.ocrText?.trim()
+          ? item.ocrText.replace(/\s+/g, ' ').slice(0, 120)
+          : t('item.imagePreview')
+        : item.type === 'file-list' && item.files?.length
+          ? item.files.map((f) => f.split(/[\\/]/).pop() || f).join(' · ')
+          : item.content.replace(/\s+/g, ' ').slice(0, 140),
+    [item.type, item.ocrText, item.files, item.content, t],
+  )
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -115,7 +143,7 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
         toggleSelection(item.id)
         return
       }
-      onSelect()
+      onSelect(item.id)
     },
     [item.id, onSelect, selectionMode, setSelectionMode, toggleSelection],
   )
@@ -169,7 +197,7 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
       onDoubleClick={handleDoubleClick}
       onContextMenu={(e) => {
         e.preventDefault()
-        onSelect()
+        onSelect(item.id)
         setQuickLookId(item.id)
       }}
       className={cn(
@@ -292,7 +320,7 @@ const ClipboardItemCard: React.FC<Props> = memo(({ item, index, isSelected, onSe
             ))}
 
             <span className="ml-auto shrink-0 tabular-nums text-muted-foreground/80 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
-              {timeAgo}
+              <RelativeTime timestamp={item.timestamp} language={language} />
             </span>
 
             {item.copyCount > 1 && (

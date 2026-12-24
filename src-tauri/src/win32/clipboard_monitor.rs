@@ -115,16 +115,37 @@ fn read_clipboard_bytes(format: u32) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 fn read_unicode_text() -> Option<String> {
-    let bytes = read_clipboard_bytes(CF_UNICODETEXT.0 as u32)?;
-    let u16_slice: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .take_while(|&c| c != 0)
-        .collect();
-    if u16_slice.is_empty() {
-        return None;
+    // Read UTF-16 straight out of the locked HGLOBAL instead of copying the whole
+    // buffer into an intermediate byte Vec and re-collecting every u16. This is
+    // the per-copy hot path for plain text.
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+        if handle.0.is_null() {
+            return None;
+        }
+        let hglobal = HGLOBAL(handle.0);
+        let size = GlobalSize(hglobal);
+        if size < 2 {
+            return None;
+        }
+        let ptr = GlobalLock(hglobal);
+        if ptr.is_null() {
+            return None;
+        }
+        let u16_len = size / 2;
+        let slice = std::slice::from_raw_parts(ptr as *const u16, u16_len);
+        let end = slice.iter().position(|&c| c == 0).unwrap_or(u16_len);
+        let text = String::from_utf16_lossy(&slice[..end]);
+        let _ = GlobalUnlock(hglobal);
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
     }
-    Some(String::from_utf16_lossy(&u16_slice))
 }
 
 #[cfg(windows)]

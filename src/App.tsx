@@ -29,7 +29,14 @@ import { LegacyMigrationBanner, LegacyMigrationModal } from '@/components/Legacy
 function App() {
   const activeTab = useClipboardStore((s) => s.activeTab)
   const viewMode = useClipboardStore((s) => s.viewMode)
-  const settings = useClipboardStore((s) => s.settings)
+  // Subscribe only to the individual appearance fields App actually renders,
+  // so unrelated settings edits (recent searches, saved filters, etc.) no longer
+  // re-render the entire application tree.
+  const theme = useClipboardStore((s) => s.settings.theme)
+  const accentColor = useClipboardStore((s) => s.settings.accentColor)
+  const vibrancyEnabled = useClipboardStore((s) => s.settings.vibrancyEnabled)
+  const fontSize = useClipboardStore((s) => s.settings.fontSize)
+  const opacity = useClipboardStore((s) => s.settings.opacity)
   const filteredLen = useClipboardStore((s) => s.filteredHistory.length)
   const selectionMode = useClipboardStore((s) => s.selectionMode)
   const setHistory = useClipboardStore((s) => s.setHistory)
@@ -52,20 +59,20 @@ function App() {
   const [navCollapsed, setNavCollapsed] = useState(false)
 
   const resolvedTheme = useMemo(
-    () => resolveTheme(settings.theme, window.matchMedia('(prefers-color-scheme: dark)').matches),
-    [settings.theme],
+    () => resolveTheme(theme, window.matchMedia('(prefers-color-scheme: dark)').matches),
+    [theme],
   )
 
   useLayoutEffect(() => {
     const root = document.documentElement
     root.setAttribute('data-theme', resolvedTheme)
-    root.setAttribute('data-vibrancy', isTauriRuntime() && settings.vibrancyEnabled ? 'on' : 'off')
-    applyAccent(root, resolvedTheme, settings.accentColor)
-  }, [resolvedTheme, settings.accentColor, settings.vibrancyEnabled])
+    root.setAttribute('data-vibrancy', isTauriRuntime() && vibrancyEnabled ? 'on' : 'off')
+    applyAccent(root, resolvedTheme, accentColor)
+  }, [resolvedTheme, accentColor, vibrancyEnabled])
 
   useLayoutEffect(() => {
-    document.documentElement.style.fontSize = `${settings.fontSize}px`
-  }, [settings.fontSize])
+    document.documentElement.style.fontSize = `${fontSize}px`
+  }, [fontSize])
 
   useEffect(() => {
     let mounted = true
@@ -220,7 +227,7 @@ function App() {
       <TooltipProvider delayDuration={350}>
         <div
           className="h-screen w-screen app-frame rounded-xl overflow-hidden flex flex-col relative"
-          style={{ opacity: settings.opacity }}
+          style={{ opacity }}
         >
           <TitleBar navCollapsed={navCollapsed} onToggleNav={() => setNavCollapsed((v) => !v)} />
 

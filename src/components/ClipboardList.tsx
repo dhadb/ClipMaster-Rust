@@ -4,6 +4,7 @@ import { useClipboardStore } from '@/store/clipboardStore'
 import { useI18n } from '@/i18n'
 import type { ClipboardItem } from '@/types/clipboard'
 import { useTx } from '@/lib/text'
+import { useNowTick } from '@/lib/useNowTick'
 import { Button } from '@/components/ui/button'
 import ClipboardItemCard from './ClipboardItemCard'
 import ImagePreview from './ImagePreview'
@@ -12,18 +13,7 @@ interface Props {
   variant: 'quick' | 'library'
 }
 
-type DateBucket = 'today' | 'yesterday' | 'week' | 'earlier'
-
-function getDateBucket(ts: number): DateBucket {
-  const now = new Date()
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000
-  const startOfWeek = startOfToday - 6 * 24 * 60 * 60 * 1000
-  if (ts >= startOfToday) return 'today'
-  if (ts >= startOfYesterday) return 'yesterday'
-  if (ts >= startOfWeek) return 'week'
-  return 'earlier'
-}
+const DAY_MS = 24 * 60 * 60 * 1000
 
 const ClipboardList: React.FC<Props> = ({ variant }) => {
   const filteredHistory = useClipboardStore((s) => s.filteredHistory)
@@ -150,13 +140,31 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
     variant,
   ])
 
+  // Recompute grouping each minute so date buckets roll over at midnight.
+  const nowTick = useNowTick()
+
   const grouped = useMemo(() => {
     const sections: Array<{ key: string; label: string; items: Array<{ item: ClipboardItem; globalIdx: number }> }> = []
     const visible = filteredHistory.slice(0, 300)
     let lastBucket: string | null = null
 
+    // Compute the date boundaries once instead of allocating a fresh Date per
+    // item on every recompute of the (hot) list grouping.
+    const now = new Date()
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    const startOfYesterday = startOfToday - DAY_MS
+    const startOfWeek = startOfToday - 6 * DAY_MS
+
     visible.forEach((item, globalIdx) => {
-      const bucket = item.pinned ? 'pinned' : getDateBucket(item.timestamp)
+      const bucket = item.pinned
+        ? 'pinned'
+        : item.timestamp >= startOfToday
+          ? 'today'
+          : item.timestamp >= startOfYesterday
+            ? 'yesterday'
+            : item.timestamp >= startOfWeek
+              ? 'week'
+              : 'earlier'
       if (bucket !== lastBucket) {
         const label =
           bucket === 'pinned'
@@ -174,7 +182,7 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
       sections[sections.length - 1].items.push({ item, globalIdx })
     })
     return sections
-  }, [filteredHistory, t, tx])
+  }, [filteredHistory, t, tx, nowTick])
 
   const selectedItem = useMemo(
     () => filteredHistory.find((i) => i.id === selectedId) ?? null,
@@ -205,7 +213,7 @@ const ClipboardList: React.FC<Props> = ({ variant }) => {
                     item={item}
                     index={globalIdx}
                     isSelected={selectedId === item.id}
-                    onSelect={() => setSelectedId(item.id)}
+                    onSelect={setSelectedId}
                     variant={variant}
                   />
                 </div>

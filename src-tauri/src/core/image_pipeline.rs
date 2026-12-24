@@ -26,6 +26,9 @@ pub struct ImagePipeline {
     images_dir: PathBuf,
     cipher: AppCipher,
     pending_deletes: Arc<Mutex<HashMap<String, Instant>>>,
+    // Cache of encoded thumbnail data URLs keyed by the (content-addressed) thumb
+    // path, so list re-renders skip decrypt + decode + resize + JPEG + base64.
+    thumb_data_urls: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl ImagePipeline {
@@ -36,7 +39,14 @@ impl ImagePipeline {
             images_dir,
             cipher,
             pending_deletes: Arc::new(Mutex::new(HashMap::new())),
+            thumb_data_urls: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Cheap check so the 3s housekeeping timer can skip rebuilding the active
+    /// image set when nothing is queued for deletion.
+    pub fn has_pending_deletes(&self) -> bool {
+        !self.pending_deletes.lock().is_empty()
     }
 
     pub fn images_dir(&self) -> &Path {
@@ -186,21 +196,38 @@ impl ImagePipeline {
         if !resolved.exists() {
             return None;
         }
-        let target = if size == "thumb" {
-            self.ensure_thumbnail(&resolved)?
-        } else {
-            resolved
-        };
-        let bytes = self.read_image_bytes(&target.to_string_lossy())?;
-        let max_bytes = if size == "thumb" {
-            MAX_THUMBNAIL_BYTES
-        } else {
-            MAX_IMAGE_BYTES
-        };
-        if bytes.len() > max_bytes {
+        if size == "thumb" {
+            let thumb = self.ensure_thumbnail(&resolved)?;
+            let key = thumb.to_string_lossy().into_owned();
+            // Thumbnails are content-addressed (hash.thumb.jpg), so a given path
+            // always yields identical bytes; cache the encoded data URL to avoid
+            // repeating decrypt/decode/resize/JPEG/base64 on every render.
+            if let Some(cached) = self.thumb_data_urls.lock().get(&key).cloned() {
+                return Some(cached);
+            }
+            let bytes = self.read_image_bytes(&key)?;
+            if bytes.len() > MAX_THUMBNAIL_BYTES {
+                return None;
+            }
+            let url = format!("data:image/jpeg;base64,{}", BASE64.encode(&bytes));
+            let mut cache = self.thumb_data_urls.lock();
+            if cache.len() >= 64 {
+                // Evict ~25% of entries instead of clearing the whole cache, so one
+                // overflow doesn't force re-encoding every visible thumbnail at once.
+                let drop_n = (cache.len() / 4).max(1);
+                let stale: Vec<String> = cache.keys().take(drop_n).cloned().collect();
+                for k in stale {
+                    cache.remove(&k);
+                }
+            }
+            cache.insert(key, url.clone());
+            return Some(url);
+        }
+        let bytes = self.read_image_bytes(&resolved.to_string_lossy())?;
+        if bytes.len() > MAX_IMAGE_BYTES {
             return None;
         }
-        let mime = if target
+        let mime = if resolved
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.eq_ignore_ascii_case("jpg"))
@@ -273,7 +300,11 @@ impl ImagePipeline {
         };
         let _ = std::fs::remove_file(&resolved);
         let thumb = Self::thumbnail_path(&resolved);
-        let _ = std::fs::remove_file(thumb);
+        let _ = std::fs::remove_file(&thumb);
+        // Drop the cached data URL so a later render can't serve a stale entry.
+        self.thumb_data_urls
+            .lock()
+            .remove(&thumb.to_string_lossy().into_owned());
     }
 
     pub fn cleanup_unused(&self, active_paths: &HashSet<String>) -> ImageCacheCleanupResult {

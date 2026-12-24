@@ -275,7 +275,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   contextBypassOnce: false,
   ocrStatus: null,
   pasteQueue: { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] },
-  appVersion: '2.0.0',
+  appVersion: '2.1.0',
   activeTab: 'history',
   viewMode: 'library',
   copiedId: null,
