@@ -51,6 +51,8 @@ function App() {
   const setActiveTarget = useClipboardStore((s) => s.setActiveTarget)
   const setPasteQueue = useClipboardStore((s) => s.setPasteQueue)
   const setOcrStatus = useClipboardStore((s) => s.setOcrStatus)
+  const setUpdateInfo = useClipboardStore((s) => s.setUpdateInfo)
+  const setUpdateProgress = useClipboardStore((s) => s.setUpdateProgress)
   const notify = useClipboardStore((s) => s.notify)
   const refreshLegacyInfo = useClipboardStore((s) => s.refreshLegacyInfo)
   const { t } = useI18n()
@@ -85,7 +87,7 @@ function App() {
         return
       }
       try {
-        const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13] = await Promise.all([
+        const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15] = await Promise.all([
           clipmasterAPI.onHistoryUpdated((h) => mounted && setHistory(h)),
           clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
           clipmasterAPI.onPrivacyUpdated((p) => mounted && setPrivacy(p)),
@@ -121,8 +123,14 @@ function App() {
           clipmasterAPI.onContextPasteApplied((notice) => {
             if (mounted && notice.ruleLabel) notify(notice.ruleLabel, 'neutral')
           }),
+          clipmasterAPI.onUpdateAvailable((info) => {
+            if (mounted) setUpdateInfo(info)
+          }),
+          clipmasterAPI.onUpdateDownloadProgress((progress) => {
+            if (mounted) setUpdateProgress(progress)
+          }),
         ])
-        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13)
+        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15)
 
         const [hist, cfg, priv, health, hk, ver, target, pq, ocr] = await Promise.all([
           clipmasterAPI.getHistory(),
@@ -173,6 +181,8 @@ function App() {
     setPrivacy,
     setSettings,
     setStorageHealth,
+    setUpdateInfo,
+    setUpdateProgress,
     setViewMode,
   ])
 

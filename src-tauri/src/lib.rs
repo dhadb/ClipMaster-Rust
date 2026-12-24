@@ -5,6 +5,7 @@ pub mod win32;
 
 use crate::core::commands;
 use crate::core::redactor::redact_text;
+use crate::core::updater;
 use crate::core::state::AppState;
 use crate::models::{HotkeyStatus, Settings};
 use crate::win32::clipboard_monitor::start_clipboard_listener;
@@ -410,6 +411,54 @@ pub fn run() {
                 })
                 .ok();
 
+            // Background update checker. Respects the user's settings and emits
+            // `update-available` when a newer release exists. Never auto-downloads
+            // or installs anything.
+            let upd_handle = handle.clone();
+            let upd_state = state.clone();
+            std::thread::Builder::new()
+                .name("clipmaster-update-check".to_string())
+                .spawn(move || {
+                    // None => check on the first tick; Some(t) => check at t.
+                    let mut next_due: Option<std::time::Instant> = None;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                        let settings = upd_state.get_settings();
+                        if !settings.auto_check_updates {
+                            next_due = None;
+                            continue;
+                        }
+                        let interval = std::time::Duration::from_secs(
+                            (settings.update_check_interval_hours.max(1) as u64) * 3600,
+                        );
+                        let due = match next_due {
+                            None => true,
+                            Some(t) => std::time::Instant::now() >= t,
+                        };
+                        if !due {
+                            continue;
+                        }
+                        let current = upd_handle.package_info().version.to_string();
+                        match updater::fetch_latest(&current) {
+                            Ok(info) => {
+                                if info.available {
+                                    let _ = upd_handle.emit("update-available", &info);
+                                }
+                                next_due = Some(std::time::Instant::now() + interval);
+                            }
+                            Err(_) => {
+                                // Retry sooner than a full interval after a failure
+                                // (offline / rate limited).
+                                next_due = Some(
+                                    std::time::Instant::now()
+                                        + std::time::Duration::from_secs(300),
+                                );
+                            }
+                        }
+                    }
+                })
+                .ok();
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -417,6 +466,9 @@ pub fn run() {
             commands::get_settings,
             commands::get_privacy_state,
             commands::get_app_version,
+            commands::check_update,
+            commands::download_update,
+            commands::launch_installer,
             commands::get_data_security_status,
             commands::get_storage_health,
             commands::get_hotkey_status,

@@ -26,6 +26,9 @@ import type {
   SortMode,
   StorageHealth,
   TimeFilter,
+  UpdateDownloadProgress,
+  UpdateDownloadResult,
+  UpdateInfo,
   ViewMode,
 } from '../types/clipboard'
 
@@ -71,6 +74,7 @@ export const defaultSettings: Settings = {
   autoDeleteDays: 30,
   verificationCodeTtlMinutes: 10,
   autoCheckUpdates: false,
+  updateCheckIntervalHours: 24,
   vibrancyEnabled: true,
   ocrEnabled: true,
   redactorRules: {
@@ -173,6 +177,11 @@ interface ClipboardStore {
   ocrStatus: OcrStatus | null
   pasteQueue: PasteQueueState
   appVersion: string
+  updateInfo: UpdateInfo | null
+  updateChecking: boolean
+  updateError: string | null
+  updateDownload: UpdateDownloadProgress | null
+  updateResult: UpdateDownloadResult | null
   activeTab: ActiveTab
   viewMode: ViewMode
   copiedId: string | null
@@ -253,6 +262,11 @@ interface ClipboardStore {
   refreshLegacyInfo: () => Promise<LegacyInspectResult | null>
   runLegacyMigration: (options: LegacyImportOptions) => Promise<LegacyImportResult | null>
   refreshStorageHealth: () => Promise<void>
+  setUpdateInfo: (info: UpdateInfo | null) => void
+  setUpdateProgress: (progress: UpdateDownloadProgress | null) => void
+  checkForUpdates: () => Promise<void>
+  downloadUpdate: () => Promise<void>
+  launchInstaller: () => Promise<void>
 }
 
 export const useClipboardStore = create<ClipboardStore>((set, get) => ({
@@ -276,6 +290,11 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   ocrStatus: null,
   pasteQueue: { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] },
   appVersion: '2.1.0',
+  updateInfo: null,
+  updateChecking: false,
+  updateError: null,
+  updateDownload: null,
+  updateResult: null,
   activeTab: 'history',
   viewMode: 'library',
   copiedId: null,
@@ -786,5 +805,81 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return 0
     const res = await clipmasterAPI.copyRedacted({ itemId: id, rules, pasteAfter })
     return res.totalRedactions
+  },
+
+  setUpdateInfo: (info) => set({ updateInfo: info }),
+  setUpdateProgress: (progress) => set({ updateDownload: progress }),
+
+  checkForUpdates: async () => {
+    if (!isTauriRuntime()) {
+      get().notify('检查更新仅在桌面端运行时可用', 'warning')
+      return
+    }
+    set({ updateChecking: true, updateError: null })
+    try {
+      const info = await clipmasterAPI.checkUpdate()
+      const prev = get().updateInfo
+      const sameVersion = prev?.latestVersion === info.latestVersion
+      set({
+        updateInfo: info,
+        updateChecking: false,
+        updateError: null,
+        // Keep a downloaded installer if the version is unchanged; drop it if a
+        // different (e.g. newer) version now applies.
+        ...(sameVersion ? {} : { updateResult: null, updateDownload: null }),
+      })
+      if (info.available) {
+        get().notify(`发现新版本 v${info.latestVersion}`, 'success')
+      } else {
+        get().notify('当前已是最新版本', 'neutral')
+      }
+    } catch (err) {
+      set({ updateChecking: false, updateError: String(err) })
+      get().notify(`检查更新失败：${String(err)}`, 'danger')
+    }
+  },
+
+  downloadUpdate: async () => {
+    const info = get().updateInfo
+    if (!info || !info.available) return
+    if (!isTauriRuntime()) {
+      get().notify('下载更新仅在桌面端运行时可用', 'warning')
+      return
+    }
+    set({
+      updateDownload: {
+        phase: 'downloading',
+        downloaded: 0,
+        total: info.assetSize ?? 0,
+        percent: 0,
+        message: null,
+      },
+      updateResult: null,
+    })
+    try {
+      const res = await clipmasterAPI.downloadUpdate(info)
+      set({
+        updateResult: res,
+        updateDownload: { phase: 'ready', downloaded: res.size, total: res.size, percent: 100, message: null },
+      })
+      get().notify(
+        res.verified ? '安装包已下载并通过 SHA-256 校验' : '安装包已下载（未找到校验文件）',
+        res.verified ? 'success' : 'warning',
+      )
+    } catch (err) {
+      set({ updateDownload: { phase: 'error', downloaded: 0, total: 0, percent: 0, message: String(err) } })
+      get().notify(`下载更新失败：${String(err)}`, 'danger')
+    }
+  },
+
+  launchInstaller: async () => {
+    const result = get().updateResult
+    if (!result) return
+    try {
+      await clipmasterAPI.launchInstaller(result.path)
+      get().notify('已启动安装程序', 'success')
+    } catch (err) {
+      get().notify(`启动安装程序失败：${String(err)}`, 'danger')
+    }
   },
 }))

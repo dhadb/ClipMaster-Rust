@@ -204,6 +204,10 @@ impl Default for ContextPasteSettings {
     }
 }
 
+fn default_update_interval_hours() -> u32 {
+    24
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -238,6 +242,8 @@ pub struct Settings {
     pub auto_delete_days: u32,
     pub verification_code_ttl_minutes: u32,
     pub auto_check_updates: bool,
+    #[serde(default = "default_update_interval_hours")]
+    pub update_check_interval_hours: u32,
     #[serde(default = "default_true")]
     pub vibrancy_enabled: bool,
     #[serde(default = "default_true")]
@@ -284,6 +290,7 @@ impl Default for Settings {
             auto_delete_days: 30,
             verification_code_ttl_minutes: 10,
             auto_check_updates: false,
+            update_check_interval_hours: default_update_interval_hours(),
             vibrancy_enabled: true,
             ocr_enabled: true,
             redactor_rules: RedactorRules::default(),
@@ -352,6 +359,7 @@ impl Settings {
         }
         self.auto_delete_days = self.auto_delete_days.min(365);
         self.verification_code_ttl_minutes = self.verification_code_ttl_minutes.min(1440);
+        self.update_check_interval_hours = self.update_check_interval_hours.clamp(1, 720);
         self.recent_searches = sanitize_recent_searches(&self.recent_searches);
         self.saved_filters = sanitize_saved_filters(self.saved_filters);
         self.blocked_applications = normalize_blocked_apps(&self.blocked_applications);

@@ -8,7 +8,13 @@
 
 ## 中文
 
-本版本聚焦“使用体验”与“运行性能”优化，命令与事件契约保持不变，原有功能完整保留。
+本版本聚焦“使用体验”与“运行性能”优化，并新增“检查更新”，命令与事件契约保持不变，原有功能完整保留。
+
+### 新增：检查更新
+- 设置页“存储与关于”新增“软件更新”：支持手动检查、后台自动检查（可开关、可配置频率）。
+- 展示新版本号、发布时间与中英文更新说明。
+- 从 GitHub Releases 下载安装包并实时显示下载进度，下载完成后强制进行 SHA-256 校验；校验通过后才可运行安装程序，且不静默安装。
+- 兼容 GitHub API 限流：API 不可用时自动回退 Releases Atom 源。
 
 ### 性能
 - **剪贴板热路径增量持久化**：复制时只写入变更行，不再整表删除重写与全量重新加密，大幅降低每次复制的磁盘与 CPU 开销。
@@ -38,7 +44,12 @@
 
 ## English
 
-This release focuses on **usage experience** and **runtime performance**. Command and event contracts are unchanged and all existing features are preserved.
+This release focuses on **usage experience** and **runtime performance**, and adds **Check for updates**. Command and event contracts are unchanged and all existing features are preserved.
+
+### New: Check for updates
+- New "Software Updates" panel under Storage & About: manual check, background auto-check (toggle + configurable interval), showing version, publish date and bilingual release notes.
+- Downloads the installer from GitHub Releases with live progress and mandatory SHA-256 verification; the installer only becomes runnable after verification and is never installed silently.
+- Resilient to GitHub API rate limits: falls back to the public Releases Atom feed when the API is unavailable.
 
 ### Performance
 - **Incremental hot-path persistence**: a copy now writes only the changed row instead of deleting and re-inserting the whole table with full re-encryption, cutting per-copy disk and CPU cost.

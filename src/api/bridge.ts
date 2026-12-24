@@ -28,6 +28,9 @@ import type {
   SmartActionPreview,
   StorageHealth,
   TemplateRenderResult,
+  UpdateDownloadProgress,
+  UpdateDownloadResult,
+  UpdateInfo,
   UpdateItemPatch,
   ViewMode,
 } from '../types/clipboard'
@@ -195,4 +198,13 @@ export const clipmasterAPI = {
     listen<RedactionResult>('redactor-pasted', (e) => cb(e.payload)),
   onContextPasteApplied: (cb: (notice: ContextPasteNotice) => void): Promise<UnlistenFn> =>
     listen<ContextPasteNotice>('context-paste-applied', (e) => cb(e.payload)),
+
+  // Software updates (GitHub Releases)
+  checkUpdate: () => invoke<UpdateInfo>('check_update'),
+  downloadUpdate: (info: UpdateInfo) => invoke<UpdateDownloadResult>('download_update', { info }),
+  launchInstaller: (path: string) => invoke<void>('launch_installer', { path }),
+  onUpdateAvailable: (cb: (info: UpdateInfo) => void): Promise<UnlistenFn> =>
+    listen<UpdateInfo>('update-available', (e) => cb(e.payload)),
+  onUpdateDownloadProgress: (cb: (progress: UpdateDownloadProgress) => void): Promise<UnlistenFn> =>
+    listen<UpdateDownloadProgress>('update-download-progress', (e) => cb(e.payload)),
 }

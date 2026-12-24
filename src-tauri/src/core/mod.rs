@@ -8,3 +8,4 @@ pub mod redactor;
 pub mod state;
 pub mod template;
 pub mod transforms;
+pub mod updater;

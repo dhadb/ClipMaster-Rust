@@ -117,11 +117,42 @@ export interface Settings {
   autoDeleteDays: number
   verificationCodeTtlMinutes: number
   autoCheckUpdates: boolean
+  updateCheckIntervalHours: number
   vibrancyEnabled: boolean
   ocrEnabled: boolean
   redactorRules: RedactorRules
   contextPaste: ContextPasteSettings
   autoCleanUrls: boolean
+}
+
+export interface UpdateInfo {
+  available: boolean
+  currentVersion: string
+  latestVersion: string | null
+  publishedAt: string | null
+  notesZh: string | null
+  notesEn: string | null
+  assetName: string | null
+  assetSize: number | null
+  assetUrl: string | null
+  checksumsUrl: string | null
+  htmlUrl: string | null
+}
+
+export interface UpdateDownloadProgress {
+  phase: 'downloading' | 'verifying' | 'ready' | 'error'
+  downloaded: number
+  total: number
+  percent: number
+  message: string | null
+}
+
+export interface UpdateDownloadResult {
+  path: string
+  sha256: string
+  size: number
+  verified: boolean
+  assetName: string
 }
 
 export interface PrivacyState {
