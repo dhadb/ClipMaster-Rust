@@ -15,25 +15,37 @@ pub fn is_secret_key(key: &str) -> bool {
         .filter(|c| !matches!(*c, '_' | '-' | ' '))
         .flat_map(|c| c.to_lowercase())
         .collect();
-    matches!(
+    // Exact credential field names.
+    if matches!(
         normalized.as_str(),
-        "apikey"
-            | "key"
+        "key"
+            | "apikey"
             | "token"
-            | "accesstoken"
-            | "authtoken"
-            | "refreshtoken"
             | "bearer"
-            | "secret"
-            | "clientsecret"
-            | "appsecret"
-            | "password"
-            | "passwd"
             | "pwd"
+            | "passwd"
+            | "password"
+            | "secret"
             | "credential"
             | "credentials"
-            | "privatekey"
-    )
+    ) {
+        return true;
+    }
+    // Prefixed credential fields such as `openaiApiKey`, `accessToken`,
+    // `clientSecret`, `privateKey`. These stems never terminate a hotkey field
+    // name (`hotkey`, `searchHotkey`, `redactHotkey`), so suffix matching is
+    // safe and does not over-redact hotkeys or things like `maxTokens`.
+    const SECRET_SUFFIXES: &[&str] = &[
+        "apikey",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "credential",
+        "credentials",
+        "privatekey",
+    ];
+    SECRET_SUFFIXES.iter().any(|s| normalized.ends_with(*s))
 }
 
 /// Recursively drop secret-bearing keys from a JSON value. Intentionally keeps
