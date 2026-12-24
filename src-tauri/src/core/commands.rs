@@ -632,6 +632,10 @@ pub fn export_diagnostics(
     // Defense in depth: redact the entire bundle with the user's rules so that
     // any secret/path that slipped into a scalar field is also scrubbed.
     let final_text = redact_text(&raw, &rules).redacted;
+    // Also scrub the machine-specific home directory regardless of whether the
+    // user enabled the `user_paths` rule, so paths like
+    // `C:\Users\<name>\AppData\...` never appear in the bundle.
+    let final_text = crate::core::diagnostics::scrub_user_profile(&final_text);
     std::fs::write(&path, final_text.as_bytes())
         .map_err(|e| format!("无法写入诊断包 / cannot write diagnostics bundle: {e}"))?;
     Ok(path.to_string_lossy().into_owned())

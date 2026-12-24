@@ -281,14 +281,21 @@ fn build_tray_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri:
 /// Rebuild the tray menu and tooltip after the UI language changes. Item ids are
 /// stable, so the existing menu-event handler keeps working unchanged.
 pub fn refresh_tray(app: &AppHandle, language: &str) {
-    let Some(tray) = app.tray_by_id("clipmaster-rust-tray") else {
-        return;
-    };
-    let t = tray_text(language);
-    if let Ok(menu) = build_tray_menu(app, language) {
-        let _ = tray.set_menu(Some(menu));
-    }
-    let _ = tray.set_tooltip(Some(t.tooltip));
+    // The tray icon / menu own HWND-backed resources on Windows. `refresh_tray`
+    // is called from `update_settings`, which runs on a worker thread, so the
+    // rebuild must be dispatched onto the main thread. `setup_tray` (already on
+    // the main thread) builds the initial menu directly and is unchanged.
+    let handle = app.clone();
+    let language = language.to_string();
+    let _ = app.run_on_main_thread(move || {
+        let Some(tray) = handle.tray_by_id("clipmaster-rust-tray") else {
+            return;
+        };
+        if let Ok(menu) = build_tray_menu(&handle, &language) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let _ = tray.set_tooltip(Some(tray_text(&language).tooltip));
+    });
 }
 
 fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {

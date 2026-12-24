@@ -67,6 +67,34 @@ pub fn scrub_settings_secrets(value: &mut serde_json::Value) {
     }
 }
 
+/// Replace the current user's home directory (`USERPROFILE` / `HOME`) with
+/// `<USER>` so machine-specific paths never reach an exported bundle, even when
+/// the user has disabled the `user_paths` redaction rule. Case-insensitive and
+/// slash-direction-agnostic (Windows paths appear with both `\` and `/`).
+pub fn scrub_user_profile(text: &str) -> String {
+    let mut out = text.to_string();
+    for var in ["USERPROFILE", "HOME"] {
+        let Ok(home) = std::env::var(var) else {
+            continue;
+        };
+        let home = home.trim();
+        if home.len() < 4 {
+            continue;
+        }
+        for variant in [
+            home.to_string(),
+            home.replace('\\', "/"),
+            home.replace('/', "\\"),
+        ] {
+            let pattern = format!("(?i){}", regex::escape(&variant));
+            if let Ok(re) = regex::Regex::new(&pattern) {
+                out = re.replace_all(&out, "<USER>").into_owned();
+            }
+        }
+    }
+    out
+}
+
 /// Collect the tail of the `.log` files in `log_dir`, reading at most
 /// `max_bytes` from the newest files backwards. The returned text is decoded
 /// lossily (a tail may start mid-codepoint/mid-line). Non-`.log` files are
@@ -140,6 +168,23 @@ mod tests {
         assert!(!is_secret_key("searchHotkey"));
         assert!(!is_secret_key("redactHotkey"));
         assert!(!is_secret_key("max_history"));
+    }
+
+    #[test]
+    fn scrub_user_profile_removes_home() {
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_default();
+        if home.len() < 4 {
+            return; // no home dir in this environment
+        }
+        let text = format!("db at {home}\\AppData\\Roaming\\com.clipmaster\\history.db");
+        let out = scrub_user_profile(&text);
+        assert!(!out.contains(&home), "home path must be scrubbed: {out}");
+        assert!(out.contains("<USER>"), "placeholder expected: {out}");
+        // Forward-slash variant is also covered.
+        let fwd = home.replace('\\', "/");
+        assert!(!scrub_user_profile(&fwd).contains(&fwd));
     }
 
     #[test]
