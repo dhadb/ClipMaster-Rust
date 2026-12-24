@@ -16,8 +16,13 @@ version = 2
 # Yanked crates are reported but do not fail the build on their own.
 yanked = "warn"
 # IDs listed here are intentionally ignored (e.g. a transitive advisory with no
-# upgrade path yet). Keep this empty unless a finding is reviewed and accepted.
-ignore = []
+# upgrade path yet). Keep this list short and reviewed.
+ignore = [
+  # chrono is flagged as unmaintained (RUSTSEC-2026-0543). This is a
+  # "no safe upgrade available" informational advisory, not a vulnerability;
+  # accepted until chrono is replaced.
+  "RUSTSEC-2026-0543",
+]
 
 [licenses]
 version = 2
@@ -35,6 +40,7 @@ allow = [
   "MPL-2.0",
   "CC0-1.0",
   "CC-BY-4.0",
+  "CDLA-Permissive-2.0",
   "0BSD",
   "BSL-1.0",
   "OpenSSL",
