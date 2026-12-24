@@ -1,0 +1,84 @@
+name: Build Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version being built (x.y.z), used for artifact names and verification'
+        required: true
+        default: '2.1.2'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.3
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: windows-x64
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and unit tests
+        run: |
+          pnpm run typecheck
+          pnpm test
+
+      - name: Build NSIS installer
+        run: pnpm run tauri:build
+
+      - name: Stage release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          version='${{ inputs.version }}'
+          mkdir -p dist-release
+          setup_exe=$(ls src-tauri/target/release/bundle/nsis/ClipMaster_"$version"_x64-setup.exe)
+          cp "$setup_exe" "dist-release/ClipMaster_${version}_x64-setup.exe"
+          cp src-tauri/target/release/clipmaster-rust.exe "dist-release/ClipMaster_${version}_x64-portable.exe"
+          cd dist-release
+          sha256sum "ClipMaster_${version}_x64-setup.exe" "ClipMaster_${version}_x64-portable.exe" > checksums.sha256
+          cat checksums.sha256
+
+      - name: Verify embedded version
+        shell: pwsh
+        run: |
+          $version = '${{ inputs.version }}'
+          $failed = $false
+          foreach ($file in Get-ChildItem dist-release/*.exe) {
+            $info = (Get-Item $file).VersionInfo
+            Write-Host "$($file.Name): ProductVersion=$($info.ProductVersion) FileVersion=$($info.FileVersion)"
+            if ($info.ProductVersion -notlike "$version*") {
+              Write-Host "::error file=$($file.FullName)::Expected version $version, got $($info.ProductVersion)"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClipMaster_${{ inputs.version }}_windows_x64
+          path: dist-release/*
+          if-no-files-found: error
