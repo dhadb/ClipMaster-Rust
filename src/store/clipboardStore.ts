@@ -290,7 +290,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   contextBypassOnce: false,
   ocrStatus: null,
   pasteQueue: { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] },
-  appVersion: '2.1.1',
+  appVersion: '2.1.2',
   updateInfo: null,
   updateChecking: false,
   updateError: null,
@@ -372,14 +372,18 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
 
   setSelectedId: (selectedId) => set({ selectedId }),
   setSettings: (settings) =>
-    set({
+    set((state) => ({
       settings: {
         ...defaultSettings,
         ...settings,
         redactorRules: { ...defaultSettings.redactorRules, ...(settings.redactorRules || {}) },
         contextPaste: { ...defaultSettings.contextPaste, ...(settings.contextPaste || {}) },
+        // Never re-show the legacy import prompt because of a stale settings
+        // event (e.g. the import command emitting the pre-dismissal snapshot).
+        legacyBannerDismissed:
+          state.settings.legacyBannerDismissed || settings.legacyBannerDismissed,
       },
-    }),
+    })),
   setPrivacy: (privacy) => set({ privacy }),
   setStorageHealth: (storageHealth) => set({ storageHealth }),
   setHotkeyStatus: (hotkeyStatus) => set({ hotkeyStatus }),

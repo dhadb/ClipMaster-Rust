@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { AlertCircle, CheckCircle2, DownloadCloud, Loader2, ShieldCheck, X } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
+import { shouldPromptLegacyImport } from '@/lib/legacy'
 import { useI18n } from '@/i18n'
 import { useTx } from '@/lib/text'
 import { Button } from '@/components/ui/button'
@@ -15,13 +16,12 @@ export const LegacyMigrationBanner: React.FC = () => {
   const setLegacyWizardOpen = useClipboardStore((s) => s.setLegacyWizardOpen)
   const { t } = useI18n()
 
-  if (
-    !legacyInfo?.found ||
-    legacyInfo.alreadyMigratedAt ||
-    dismissed ||
-    persistedDismissed ||
-    legacyInfo.totalItems === 0
-  ) {
+  const show = shouldPromptLegacyImport(
+    legacyInfo,
+    { legacyBannerDismissed: persistedDismissed },
+    dismissed,
+  )
+  if (!show || !legacyInfo) {
     return null
   }
 

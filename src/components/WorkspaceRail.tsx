@@ -7,10 +7,10 @@ import {
   FolderHeart,
   Layers,
   Settings2,
-  Sparkles,
   Star,
 } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
+import { shouldPromptLegacyImport } from '@/lib/legacy'
 import { useI18n } from '@/i18n'
 import type { ActiveTab } from '@/types/clipboard'
 import { cn } from '@/lib/cn'
@@ -40,7 +40,14 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
   const workspaceFilter = useClipboardStore((s) => s.workspaceFilter)
   const setWorkspaceFilter = useClipboardStore((s) => s.setWorkspaceFilter)
   const legacyInfo = useClipboardStore((s) => s.legacyInfo)
+  const legacyDismissed = useClipboardStore((s) => s.legacyBannerDismissed)
+  const legacyPersistedDismissed = useClipboardStore((s) => s.settings.legacyBannerDismissed)
   const setLegacyWizardOpen = useClipboardStore((s) => s.setLegacyWizardOpen)
+  const showLegacyPrompt = shouldPromptLegacyImport(
+    legacyInfo,
+    { legacyBannerDismissed: legacyPersistedDismissed },
+    legacyDismissed,
+  )
   const { t } = useI18n()
 
   const favCount = useMemo(() => history.filter((i) => i.favorited).length, [history])
@@ -170,18 +177,14 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
 
       {/* Footer */}
       <div className="space-y-2 pt-2">
-        {!collapsed && legacyInfo?.found && (
+        {!collapsed && showLegacyPrompt && legacyInfo && (
           <button
             type="button"
             onClick={() => setLegacyWizardOpen(true)}
             className="w-full rounded-lg border border-primary/25 bg-primary/[0.07] p-2.5 text-left transition-colors hover:bg-primary/[0.12]"
           >
             <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-primary">
-              {legacyInfo.alreadyMigratedAt ? (
-                <Sparkles className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <DownloadCloud className="h-3.5 w-3.5 shrink-0" />
-              )}
+              <DownloadCloud className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t('nav.legacyBadge')}</span>
             </div>
             <div className="mt-0.5 text-[11px] text-muted-foreground truncate tabular-nums">

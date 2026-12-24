@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
+import { shouldPromptLegacyImport } from '@/lib/legacy'
 import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
 import { useI18n } from '@/i18n'
 import { useTx } from '@/lib/text'
@@ -33,6 +34,8 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
   const setQuickAddOpen = useClipboardStore((s) => s.setQuickAddOpen)
   const privacy = useClipboardStore((s) => s.privacy)
   const legacyInfo = useClipboardStore((s) => s.legacyInfo)
+  const legacyDismissed = useClipboardStore((s) => s.legacyBannerDismissed)
+  const legacyPersistedDismissed = useClipboardStore((s) => s.settings.legacyBannerDismissed)
   const setLegacyWizardOpen = useClipboardStore((s) => s.setLegacyWizardOpen)
   const selectionMode = useClipboardStore((s) => s.selectionMode)
   const setSelectionMode = useClipboardStore((s) => s.setSelectionMode)
@@ -42,7 +45,11 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
 
   const isQuick = viewMode === 'quick'
   const isListTab = activeTab === 'history' || activeTab === 'favorites'
-  const showLegacyDot = Boolean(legacyInfo?.found && !legacyInfo.alreadyMigratedAt && legacyInfo.totalItems > 0)
+  const showLegacyDot = shouldPromptLegacyImport(
+    legacyInfo,
+    { legacyBannerDismissed: legacyPersistedDismissed },
+    legacyDismissed,
+  )
 
   const onDragStart = (e: React.MouseEvent) => {
     if (e.buttons !== 1) return

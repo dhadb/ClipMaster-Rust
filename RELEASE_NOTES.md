@@ -1,9 +1,9 @@
-# ClipMaster Rust 2.1.1
+# ClipMaster Rust 2.1.2
 
 ## 下载与校验 / Downloads & Verification
 
-- 安装版 / Windows Installer: `ClipMaster_2.1.1_x64-setup.exe`
-- 便携版 / Portable: `ClipMaster_2.1.1_x64-portable.exe`
+- 安装版 / Windows Installer: `ClipMaster_2.1.2_x64-setup.exe`
+- 便携版 / Portable: `ClipMaster_2.1.2_x64-portable.exe`
 - 校验 / Checksums: `checksums.sha256`（`sha256sum -c checksums.sha256` 或 PowerShell `Get-FileHash -Algorithm SHA256`）
 
 ## 中文
