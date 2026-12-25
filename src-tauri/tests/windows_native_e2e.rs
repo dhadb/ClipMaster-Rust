@@ -37,6 +37,7 @@
 //! so the suite reports real desktop capability without becoming a flaky CI
 //! blocker. DPAPI cases always run — they have no desktop dependency.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use clipmaster_rust_lib::win32::clipboard_monitor::{
@@ -53,6 +54,16 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+/// Serializes the clipboard tests. The Win32 clipboard is a single global OS
+/// resource, and `cargo test` runs `#[test]` functions in parallel threads by
+/// default; concurrent `OpenClipboard(NULL)` / `EmptyClipboard` /
+/// `SetClipboardData` across two threads race on it, which makes
+/// `SetClipboardData` fail with `ERROR_CLIPBOARD_NOT_OPEN` (0x8007058A). Each
+/// clipboard test holds this lock for its whole body so only one thread drives
+/// the clipboard at a time. (The DPAPI tests do not touch the clipboard and run
+/// lock-free.)
+static CLIPBOARD_LOCK: Mutex<()> = Mutex::new(());
 
 /// RAII wrapper around the Win32 clipboard. `OpenClipboard` is retried because
 /// another process may briefly hold the clipboard (the same reason the
@@ -144,6 +155,9 @@ fn external_get_unicode_text() -> Option<String> {
 
 #[test]
 fn external_set_then_app_reads_text() {
+    let _serial = CLIPBOARD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !clipboard_available() {
         eprintln!("SKIP external_set_then_app_reads_text: Win32 clipboard unavailable");
         return;
@@ -161,6 +175,9 @@ fn external_set_then_app_reads_text() {
 
 #[test]
 fn app_write_then_external_reads_text() {
+    let _serial = CLIPBOARD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !clipboard_available() {
         eprintln!("SKIP app_write_then_external_reads_text: Win32 clipboard unavailable");
         return;
