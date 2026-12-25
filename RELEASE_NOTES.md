@@ -1,47 +1,48 @@
-# ClipMaster Rust 2.3.0
+# ClipMaster Rust 2.4.0
 
 ## 下载与校验 / Downloads & Verification
 
-- 安装版 / Windows Installer: `ClipMaster_2.3.0_x64-setup.exe`
-- 便携版 / Portable: `ClipMaster_2.3.0_x64-portable.exe`
+- 安装版 / Windows Installer: `ClipMaster_2.4.0_x64-setup.exe` / `ClipMaster_2.4.0_arm64-setup.exe`
+- 单文件便携版 / Standalone Portable: `ClipMaster_2.4.0_x64-portable.exe` / `ClipMaster_2.4.0_arm64-portable.exe`
+- 便携压缩包（含 `clipmaster-cli.exe` + `portable.flag`）/ Portable Zip: `ClipMaster_2.4.0_x64-portable.zip` / `ClipMaster_2.4.0_arm64-portable.zip`
 - 校验 / Checksums: `checksums.sha256`（`sha256sum -c checksums.sha256` 或 PowerShell `Get-FileHash -Algorithm SHA256`）
 
 ## 中文
 
-本版本是 ClipMaster Rust 下一代架构与体验升级，覆盖全局生产力增强、隐私锁与保险箱、`.cmsync` 二期、开发工作流自动化，以及全链路安全加固。
+本版本是 ClipMaster Rust 的重大安全、性能与生产力升级，覆盖离线 MCP Server、Vault 独立密钥加密隔离（`CMVT1`）、贴图置顶与吸管取色、局域网扫码快传、`.cmsync` 配置同步、ARM64 原生构建矩阵及全链路安全审查加固。
 
-### 日常生产力与效率引擎
-- **全局文本扩展（Text Expander）**：复用共享 `WH_KEYBOARD_LL` 钩子，为片段/动态模板配置触发词（如 `;email`、`;sig`），在任意应用中自动退格并展开渲染结果；暂停、黑名单应用、提权窗口及锁定状态下自动静默禁用。
-- **多选合并复制 / 双条 LCS Diff / 原生拖拽直出**：多选支持按换行 / 空行 / 逗号 / Markdown 列表一键拼接复制；选中 2 条即可进行行级 LCS 差异对比；通过 Win32 COM `DoDragDrop` 直接把文本、图片或文件列表拖入目标应用。
-- **UIPI 提权检测与按进程粘贴规则**：粘贴前检测目标提权状态并给出轻提示，支持按进程名自定义 `Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` / `Type-as-Keys` 及自定义 Context Paste 规则。
-- **OCR 语言选择 / 区域截屏 / 二维码互转**：设置页支持切换 Windows 已安装 OCR 语言包；全局热键区域框选截图支持 OCR 识字、扫码与打码；检查器支持离线生成二维码 SVG 与识别图中二维码。
+### AI / 开发者工作流与网页出处感知
+- **离线 stdio MCP Server（`clipmaster-cli mcp`）**：暴露 `clipboard_list`、`clipboard_search`（仅匹配脱敏文本防盲探测）、`clipboard_get_redacted`、`clipboard_copy` 与 `template_render`，默认强制脱敏并屏蔽 Vault 与全应用锁状态。
+- **`clipmaster-cli` 正式随包分发**：新增 `get`、`paste`、`watch` 与 PowerShell 补全，已纳入 NSIS 安装包（附可选写入 User `PATH` 钩子）、便携 `.zip` 与 Scoop `bin`。
+- **网页出处（`CF_HTML SourceURL`）与窗口标题感知**：零浏览器插件采集网页 URL 与窗口标题，支持一键回跳原网页、Markdown 引用复制及域名/窗口标题隐私排除与自动规则。
 
-### 隐私防线与零云端同步二期
-- **敏感剪贴板定时清空 & 阅后即焚**：OTP / 脱敏结果复制后定时清空（未被覆盖时执行），提供一键 30s 阅后即焚复制与状态栏倒计时立即清空。
-- **Windows Hello / PIN 应用锁与隐私保险箱（Vault）**：接入 `UserConsentVerifier` 与 PBKDF2-HMAC-SHA256 PIN（带失败冷却），支持 `WTS_SESSION_LOCK`（`Win+L`）与闲置自动锁，支持「整应用锁定」与「仅锁定保险箱」双模式并全面隔离 IPC、图片路径白名单、连填队列、备份、同步与事件。
-- **`.cmsync` 零云端同步二期**：支持已同步设备列表与离线快照清理、可选收藏小图自包含加密 blob 增量同步，以及 `ReadDirectoryChangesW` 文件监听（500ms 防抖）。
+### 生产力、检查器与跨设备体验
+- **贴图置顶（Pin to Screen）与吸管取色**：支持框选截屏或历史卡片置顶为无边框浮窗（滚轮缩放、透明度调节、双击复制）；吸管模式带 11×11 放大镜并联动 WCAG / OKLCH 色板。
+- **Text Expander 与高级搜索升级**：支持展开后恢复剪贴板、`{{cursor}}` 光标定位、`{{date+7d}}` 日期运算、`{{snippet:...}}` 嵌套、空格/Tab 确认触发及 IME 防误触；搜索支持 `-` 反选、时间范围、`/regex/i`、`domain:`/`url:`。
+- **结构化检查器 & 开发者微转换**：CSV/TSV 可筛选表格（转 MD / SQL INSERT）、JSON 折叠树与 JSONPath 复制、带严格 CSP 的安全 HTML 沙箱预览；新增 cURL → fetch/Python requests、Cron 解析、HTML → MD、行去重/排序/SQL IN、HEX/RGB/HSL/OKLCH 互转。
+- **零常驻端口局域网扫码快传 & `.cmsync` 规则配置同步**：临时令牌 HTTP 快传关窗/托盘/锁屏即停、10 分钟空闲自停；`.cmsync` 可选加密同步自定义脱敏/自动/粘贴规则（自动排除本地脚本/PIN/路径/热键）。
 
-### 开发者工作流、架构与可靠性
-- **Copy-Time 自动规则、自定义转换链与本地脚本**：复制瞬间按应用/类型/正则自动打标签、分工作区、置顶/收藏/入保险箱、定时清空或运行安全内置转换；`Tab` 菜单支持自定义转换链及默认关闭、需二次确认、无 Shell、超时清理进程树的本地脚本动作。
-- **`clipmaster-cli` 开发者 CLI**：复用本地脱敏规则与模板引擎，尊重全应用锁并排除保险箱条目。
-- **模块拆分、增量 IPC 与便携版原子自更新**：拆分 `state`/`commands`/`transforms`/`SettingsPanel`，改为增量 `history-delta` + 摘要截断（2 KB / 1 KB）+ 后端搜索，并开放 SHA-256 校验后的便携版「立即替换并重启」。
+### 底层安全、性能与多架构
+- **零拷贝 `Vec<Arc<ClipboardItem>>` 历史 & 懒加载富文本**：增量预规范化检索索引 + 大 HTML/RTF 按需加载，显著降低高频操作开销。
+- **Vault `CMVT1` 独立密钥加密隔离**：采用 300,000 轮 PBKDF2-HMAC-SHA256 独立包裹 Vault DEK，锁定时 `Zeroizing` 擦除；默认仅主应用门禁支持 Windows Hello（可选 `vaultAllowWindowsHello`）。
+- **ARM64 构建矩阵与 WebView2 E2E**：新增 `windows-11-arm`（`aarch64-pc-windows-msvc`）发布构建、架构感知更新器与非阻塞 `tauri-driver` 冒烟测试。
 
 ## English
 
-This release delivers ClipMaster Rust's next-generation productivity suite, Windows Hello/PIN app lock with an isolated Privacy Vault, `.cmsync` phase 2, developer workflow automation, and comprehensive security hardening.
+ClipMaster Rust 2.4.0 delivers an offline MCP server, cryptographic Vault key isolation (`CMVT1`), Pin-to-Screen & Color Eyedropper, on-demand QR LAN transfer, `.cmsync` rule config sync, Windows ARM64 builds, and comprehensive security review hardening.
 
-### Productivity & Native Engines
-- **Global Text Expander**: Reuses the shared `WH_KEYBOARD_LL` hook to expand trigger keywords (e.g. `;email`, `;sig`) into rendered templates in any app, staying silent while paused, locked, or in blocked/elevated windows.
-- **Bulk Merge Copy / 2-Item LCS Diff / Native Drag-Out**: Merge selected items by newline, blank line, comma, or Markdown list; diff exactly 2 items line-by-line via LCS; drag text, images, or file lists out via Win32 COM `DoDragDrop`.
-- **UIPI Elevation Detection & Per-App Paste Rules**: Detects elevated targets before pasting with clear user feedback, and configures per-process paste methods (`Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert`, `Type-as-Keys`) and custom Context Paste rules.
-- **OCR Language Picker, Region Screen Capture & QR Tools**: Select any installed Windows OCR language pack; capture desktop regions via hotkey for OCR, QR decoding, or redaction; generate offline QR SVGs and decode QR codes inside screenshots.
+### AI / Developer Workflows & Web Provenance
+- **Offline Stdio MCP Server (`clipmaster-cli mcp`)**: Exposes `clipboard_list`, `clipboard_search` (redacted-only query matching), `clipboard_get_redacted`, `clipboard_copy`, and `template_render` with mandatory redaction, Vault exclusion, and full-app lock enforcement.
+- **`clipmaster-cli` Bundled Distribution**: Adds `get`, `paste`, `watch`, and PowerShell completions; packaged inside NSIS setup (with opt-out User `PATH` hook), portable `.zip`, and Scoop `bin`.
+- **Extension-Free `SourceURL` & Window Title Capture**: Parses `CF_HTML SourceURL` and `GetWindowTextW` for one-click source reopening, Markdown citations, and domain/window-title privacy rules.
 
-### Privacy Moat & Zero-Cloud Sync Phase 2
-- **Sensitive Clipboard Auto-Clear & Burn-After-Read**: Clears untouched OTP/redacted clipboard content after a timeout, plus one-click 30s burn-after-read copy and a status-bar countdown pill.
-- **Windows Hello / PIN App Lock & Privacy Vault**: Combines WinRT `UserConsentVerifier` and PBKDF2-HMAC-SHA256 PIN fallback (with exponential cooldown), `WTS_SESSION_LOCK` (`Win+L`) / idle auto-lock, and full-app vs vault-only modes strictly enforced across IPC commands, canonical image allowlists, paste queue, backups, sync, and emitted events.
-- **`.cmsync` Phase 2**: Adds synced device listing/cleanup, opt-in favorite small-image self-contained encrypted blobs, and `ReadDirectoryChangesW` folder watching (500ms debounce).
+### Productivity, Inspector & Cross-Device
+- **Pin-to-Screen & Color Eyedropper**: Pin screenshots or history cards as borderless floating windows (wheel zoom, opacity, double-click copy), plus an 11×11 magnifying loupe picker linked to WCAG / OKLCH Color Studio.
+- **Text Expander & Advanced Search**: Adds clipboard restore, `{{cursor}}` placement, `{{date+7d}}` math, nested `{{snippet:...}}`, Space/Tab delimiter confirmation, and IME guard; search supports `-` negation, time bounds, `/regex/i`, and `domain:`/`url:`.
+- **Structured Inspector & Dev Micro-Transforms**: Filterable CSV/TSV table (export MD / SQL INSERT), collapsible JSON tree with JSONPath copy, CSP-hardened HTML sandbox preview, plus cURL → fetch/Python requests, Cron explainer, HTML → MD, line dedupe/sort/SQL IN, and HEX/RGB/HSL/OKLCH conversion.
+- **Zero-Persistent-Port LAN Transfer & `.cmsync` Config Sync**: Token-gated QR transfer stops immediately on close/hide/lock (10-min idle auto-stop); `.cmsync` optionally encrypts and LWW-merges custom rules while excluding local scripts, PINs, paths, and hotkeys.
 
-### Developer Workflow, Architecture & Reliability
-- **Copy-Time Rules, Custom Chains & Opt-In Local Scripts**: Automatically tag, assign workspace, pin/favorite, vault, auto-clear, or apply safe built-in transforms on copy; mount custom transform chains and off-by-default confirmed local scripts (no shell, timeout process-tree kill, 2 MiB output cap) in the `Tab` menu.
-- **`clipmaster-cli` Developer CLI**: Reuses local redaction rules and templates while respecting full-app lock and excluding Vault items.
-- **Monolith Split, Incremental IPC & Portable Atomic Self-Update**: Splits `state`, `commands`, `transforms`, and `SettingsPanel`; introduces incremental `history-delta` with 2 KB / 1 KB summary truncation and backend search; enables SHA-256-verified in-place replace-and-restart for portable builds.
+### Core Security, Performance & Multi-Arch
+- **Zero-Copy `Vec<Arc<ClipboardItem>>` History & Lazy Rich Blobs**: Incremental pre-normalized search index and on-demand HTML/RTF loading.
+- **Vault `CMVT1` Cryptographic Isolation**: Dedicated 300k-iteration PBKDF2-HMAC-SHA256 wrapped Vault DEK zeroized on lock; Windows Hello unlocks only the main app gate by default with an opt-in `vaultAllowWindowsHello` toggle.
+- **Windows ARM64 Matrix & WebView2 E2E**: Adds `windows-11-arm` (`aarch64-pc-windows-msvc`) release builds, arch-aware updater asset selection, and a non-blocking `tauri-driver` WebView2 smoke suite.
