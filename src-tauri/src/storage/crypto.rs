@@ -1,6 +1,6 @@
 use crate::win32::dpapi::{dpapi_protect, dpapi_unprotect};
 use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use rand::RngCore;
@@ -64,12 +64,13 @@ impl AppCipher {
     }
 
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&*self.key));
+        let cipher = Aes256Gcm::new_from_slice(&self.key[..])
+            .map_err(|_| "AES-256-GCM encryption failed".to_string())?;
         let mut nonce_bytes = [0u8; 12];
         rand::thread_rng().fill_bytes(&mut nonce_bytes);
-        let nonce = Nonce::from_slice(&nonce_bytes);
+        let nonce = Nonce::from(nonce_bytes);
         let ciphertext = cipher
-            .encrypt(nonce, plaintext)
+            .encrypt(&nonce, plaintext)
             .map_err(|_| "AES-256-GCM encryption failed".to_string())?;
 
         let mut out = Vec::with_capacity(RUST_MAGIC.len() + 12 + ciphertext.len());
@@ -83,11 +84,14 @@ impl AppCipher {
         if blob.len() < RUST_MAGIC.len() + 12 + 16 || &blob[..RUST_MAGIC.len()] != RUST_MAGIC {
             return Err("Invalid CMRS1 ciphertext header".to_string());
         }
-        let nonce = Nonce::from_slice(&blob[RUST_MAGIC.len()..RUST_MAGIC.len() + 12]);
+        let mut nonce_bytes = [0u8; 12];
+        nonce_bytes.copy_from_slice(&blob[RUST_MAGIC.len()..RUST_MAGIC.len() + 12]);
+        let nonce = Nonce::from(nonce_bytes);
         let ciphertext = &blob[RUST_MAGIC.len() + 12..];
-        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&*self.key));
+        let cipher = Aes256Gcm::new_from_slice(&self.key[..])
+            .map_err(|_| "AES-256-GCM decryption failed".to_string())?;
         cipher
-            .decrypt(nonce, ciphertext)
+            .decrypt(&nonce, ciphertext)
             .map_err(|_| "AES-256-GCM decryption failed".to_string())
     }
 
@@ -168,11 +172,14 @@ impl LegacyElectronCrypto {
                 .aes_key
                 .as_ref()
                 .ok_or_else(|| "Legacy Local State AES key is missing".to_string())?;
-            let nonce = Nonce::from_slice(&payload[3..15]);
+            let mut nonce_bytes = [0u8; 12];
+            nonce_bytes.copy_from_slice(&payload[3..15]);
+            let nonce = Nonce::from(nonce_bytes);
             let ciphertext = &payload[15..];
-            let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&**key));
+            let cipher = Aes256Gcm::new_from_slice(&key[..])
+                .map_err(|_| "Legacy v10 AES-256-GCM decryption failed".to_string())?;
             let plaintext = cipher
-                .decrypt(nonce, ciphertext)
+                .decrypt(&nonce, ciphertext)
                 .map_err(|_| "Legacy v10 AES-256-GCM decryption failed".to_string())?;
             return String::from_utf8(plaintext)
                 .map_err(|e| format!("Legacy decrypted payload is not valid UTF-8: {e}"));
@@ -215,13 +222,13 @@ mod tests {
     #[test]
     fn legacy_v10_and_cmenc1_decryption_matches_electron_format() {
         let key = [0x11u8; 32];
-        let aes = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+        let aes = Aes256Gcm::new_from_slice(&key[..]).unwrap();
         let nonce_bytes = [0x22u8; 12];
-        let nonce = Nonce::from_slice(&nonce_bytes);
+        let nonce = Nonce::from(nonce_bytes);
 
         // Simulate Electron safeStorage.encryptString(json)
         let sample_json = r#"{"schemaVersion":2,"history":[{"content":"hello"}]}"#;
-        let ct = aes.encrypt(nonce, sample_json.as_bytes()).unwrap();
+        let ct = aes.encrypt(&nonce, sample_json.as_bytes()).unwrap();
         let mut v10_blob = Vec::new();
         v10_blob.extend_from_slice(b"v10");
         v10_blob.extend_from_slice(&nonce_bytes);
@@ -234,7 +241,7 @@ mod tests {
         // Simulate CMENC1 + v10(base64(png))
         let fake_png = b"\x89PNG\r\n\x1a\nFAKEIMAGEBYTES";
         let b64 = BASE64.encode(fake_png);
-        let img_ct = aes.encrypt(nonce, b64.as_bytes()).unwrap();
+        let img_ct = aes.encrypt(&nonce, b64.as_bytes()).unwrap();
         let mut cmenc_blob = Vec::new();
         cmenc_blob.extend_from_slice(b"CMENC1");
         cmenc_blob.extend_from_slice(b"v10");
