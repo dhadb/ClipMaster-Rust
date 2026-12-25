@@ -1,6 +1,7 @@
 pub mod backup_sync;
 pub mod history;
 pub mod images_ocr;
+pub mod lan_transfer;
 pub mod paste_queue;
 pub mod pin_window;
 pub mod redactor_actions;

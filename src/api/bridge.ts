@@ -22,6 +22,7 @@ import type {
   ImageMaskRegion,
   ImageRedactionResult,
   ImportHistoryResult,
+  LanTransferStatus,
   LegacyImportOptions,
   LegacyImportResult,
   LegacyInspectResult,
@@ -157,6 +158,7 @@ export const clipmasterAPI = {
     intervalMinutes?: number
     syncFavoriteImages?: boolean
     maxSyncImageKb?: number
+    syncConfig?: boolean
   }) =>
     invoke<FolderSyncStatus>('configure_folder_sync', {
       syncDir: opts.syncDir,
@@ -165,8 +167,13 @@ export const clipmasterAPI = {
       intervalMinutes: opts.intervalMinutes ?? null,
       syncFavoriteImages: opts.syncFavoriteImages ?? false,
       maxSyncImageKb: opts.maxSyncImageKb ?? 1024,
+      syncConfig: opts.syncConfig ?? false,
     }),
   runFolderSync: () => invoke<FolderSyncStatus>('run_folder_sync'),
+  startLanTransfer: (itemId?: string) =>
+    invoke<LanTransferStatus>('start_lan_transfer', { itemId: itemId ?? null }),
+  stopLanTransfer: () => invoke<void>('stop_lan_transfer'),
+  getLanTransferStatus: () => invoke<LanTransferStatus>('get_lan_transfer_status'),
   disableFolderSync: (clearPassphrase = false) =>
     invoke<FolderSyncStatus>('disable_folder_sync', { clearPassphrase }),
   detectImageSensitiveRegions: (itemId: string, rules?: RedactorRules) =>

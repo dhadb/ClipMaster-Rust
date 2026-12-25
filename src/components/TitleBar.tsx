@@ -12,6 +12,7 @@ import {
   ScanLine,
   Settings,
   ShieldAlert,
+  Smartphone,
   Square,
   X,
   Zap,
@@ -36,6 +37,7 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
   const setViewMode = useClipboardStore((s) => s.setViewMode)
   const setActiveTab = useClipboardStore((s) => s.setActiveTab)
   const setQuickAddOpen = useClipboardStore((s) => s.setQuickAddOpen)
+  const openLanTransfer = useClipboardStore((s) => s.openLanTransfer)
   const privacy = useClipboardStore((s) => s.privacy)
   const legacyInfo = useClipboardStore((s) => s.legacyInfo)
   const legacyDismissed = useClipboardStore((s) => s.legacyBannerDismissed)
@@ -289,6 +291,18 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
               aria-label={tx('屏幕吸管取色', 'Color Eyedropper')}
             >
               <Pipette className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </Button>
+          </ActionTooltip>
+
+          <ActionTooltip label={tx('手机扫码局域网快传', 'LAN Transfer (QR)')} side="bottom">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => openLanTransfer(null)}
+              aria-label={tx('手机扫码局域网快传', 'LAN Transfer (QR)')}
+            >
+              <Smartphone className="h-3.5 w-3.5" strokeWidth={1.75} />
             </Button>
           </ActionTooltip>
 

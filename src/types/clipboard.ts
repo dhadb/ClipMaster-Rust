@@ -253,6 +253,17 @@ export interface SyncDeviceInfo {
   modifiedAt: number | null
 }
 
+export interface LanTransferStatus {
+  running: boolean
+  url: string | null
+  port: number | null
+  qrSvg: string | null
+  receivedCount: number
+  sharedPreview: string | null
+  hasSharedImage: boolean
+  expiresAt: number | null
+}
+
 export interface FolderSyncSettings {
   enabled: boolean
   syncDir: string
@@ -261,6 +272,7 @@ export interface FolderSyncSettings {
   intervalMinutes: number
   syncFavoriteImages?: boolean
   maxSyncImageKb?: number
+  syncConfig?: boolean
 }
 
 export interface FolderSyncStatus {
@@ -274,6 +286,7 @@ export interface FolderSyncStatus {
   lastError: string | null
   remoteDevices: number
   syncedItems: number
+  syncConfig?: boolean
 }
 
 export interface Settings {

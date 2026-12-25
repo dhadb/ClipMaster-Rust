@@ -15,7 +15,7 @@ use crate::core::state::dedupe_history;
 use crate::core::template::has_template_variables;
 use crate::models::{
     normalize_tags, normalize_title, normalize_workspace, ClipboardItem, SyncDeviceInfo,
-    CLIPBOARD_TYPES, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
+    SyncedConfigBundle, CLIPBOARD_TYPES, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
 };
 use crate::storage::db::compute_dedupe_hash;
 use crate::storage::encrypted_backup::{decrypt_with_passphrase, encrypt_with_passphrase};
@@ -54,12 +54,16 @@ pub struct DeviceSyncSnapshot {
     pub flag_updates: HashMap<String, SyncFlagState>,
     #[serde(default)]
     pub image_blob_hashes: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_bundle: Option<SyncedConfigBundle>,
 }
 
 pub struct SyncMergeOutcome {
     pub merged_history: Vec<ClipboardItem>,
     pub merged_tombstones: HashMap<String, i64>,
     pub merged_flag_updates: HashMap<String, SyncFlagState>,
+    pub merged_config_bundle: Option<SyncedConfigBundle>,
+    pub config_updated_from_remote: bool,
     pub remote_devices: usize,
     pub synced_items: usize,
     pub changed: bool,
@@ -471,6 +475,8 @@ pub struct SyncCycleConfig<'a> {
     pub sync_favorite_images: bool,
     pub max_sync_image_kb: u32,
     pub images: Option<&'a ImagePipeline>,
+    pub sync_config: bool,
+    pub local_config_bundle: Option<&'a SyncedConfigBundle>,
 }
 
 fn export_favorite_image_blobs(
@@ -559,6 +565,11 @@ pub fn write_local_device_snapshot(
         tombstones: tombstones.clone(),
         flag_updates: flag_updates.clone(),
         image_blob_hashes,
+        config_bundle: if cfg.sync_config {
+            cfg.local_config_bundle.cloned()
+        } else {
+            None
+        },
     };
     let json =
         serde_json::to_vec(&snap).map_err(|e| format!("Failed to serialize sync snapshot: {e}"))?;
@@ -597,6 +608,8 @@ pub fn run_folder_sync_cycle(
         .collect();
     let mut merged_tombstones = local_tombstones.clone();
     let mut merged_flag_updates = local_flag_updates.clone();
+    let mut merged_config_bundle = cfg.local_config_bundle.cloned();
+    let mut config_updated_from_remote = false;
     let mut all_items: Vec<ClipboardItem> = local_history.to_vec();
     let mut remote_devices = 0usize;
     let mut auth_error: Option<String> = None;
@@ -649,6 +662,18 @@ pub fn run_folder_sync_cycle(
         for hash in snap.image_blob_hashes.values() {
             if is_valid_sha256_hex(hash) {
                 referenced_blobs.insert(hash.clone());
+            }
+        }
+        if cfg.sync_config {
+            if let Some(remote_cfg) = snap.config_bundle {
+                let local_ts = merged_config_bundle
+                    .as_ref()
+                    .map(|c| c.updated_at)
+                    .unwrap_or(0);
+                if remote_cfg.updated_at > local_ts {
+                    merged_config_bundle = Some(remote_cfg);
+                    config_updated_from_remote = true;
+                }
             }
         }
         let mut inbound = sanitize_inbound_sync_items(
@@ -747,15 +772,39 @@ pub fn run_folder_sync_cycle(
         != compute_snapshot_fingerprint(&merged_history, &empty_tombs, &empty_flags);
 
     let outbound_items = filter_outbound_items_for_sync(cfg, &merged_history);
-    let outbound_fingerprint =
+    let mut outbound_fingerprint =
         compute_snapshot_fingerprint(&outbound_items, &merged_tombstones, &merged_flag_updates);
+    if cfg.sync_config {
+        let cfg_ts = merged_config_bundle
+            .as_ref()
+            .map(|c| c.updated_at)
+            .unwrap_or(0);
+        outbound_fingerprint.push_str(&format!(":cfg{cfg_ts}"));
+    }
     let own_path = cfg.sync_dir.join(&own_name);
     let needs_write =
         !own_path.exists() || cfg.last_written_fingerprint != Some(outbound_fingerprint.as_str());
 
     let (synced_items, wrote_snapshot) = if needs_write {
+        let write_cfg = SyncCycleConfig {
+            local_config_bundle: merged_config_bundle.as_ref(),
+            ..SyncCycleConfig {
+                sync_dir: cfg.sync_dir,
+                device_id: cfg.device_id,
+                scope: cfg.scope,
+                passphrase: cfg.passphrase,
+                iterations: cfg.iterations,
+                now_ms: cfg.now_ms,
+                last_written_fingerprint: cfg.last_written_fingerprint,
+                sync_favorite_images: cfg.sync_favorite_images,
+                max_sync_image_kb: cfg.max_sync_image_kb,
+                images: cfg.images,
+                sync_config: cfg.sync_config,
+                local_config_bundle: None,
+            }
+        };
         let count = write_local_device_snapshot(
-            cfg,
+            &write_cfg,
             &merged_history,
             &merged_tombstones,
             &merged_flag_updates,
@@ -781,6 +830,8 @@ pub fn run_folder_sync_cycle(
         merged_history,
         merged_tombstones,
         merged_flag_updates,
+        merged_config_bundle,
+        config_updated_from_remote,
         remote_devices,
         synced_items,
         changed,
@@ -848,6 +899,8 @@ mod tests {
             sync_favorite_images: false,
             max_sync_image_kb: 1024,
             images: None,
+            sync_config: false,
+            local_config_bundle: None,
         };
 
         // Device A pushes (scope = favorites-and-templates => excludes item_a_local).
@@ -934,6 +987,8 @@ mod tests {
             sync_favorite_images: false,
             max_sync_image_kb: 1024,
             images: None,
+            sync_config: false,
+            local_config_bundle: None,
         };
 
         // Device A pushes pinned+favorited item; Device B pulls it.
@@ -1032,6 +1087,8 @@ mod tests {
             sync_favorite_images: false,
             max_sync_image_kb: 1024,
             images: None,
+            sync_config: false,
+            local_config_bundle: None,
         };
         let empty_flags = HashMap::new();
         let out_a1 = run_folder_sync_cycle(
@@ -1103,6 +1160,7 @@ mod tests {
             tombstones: peer_tombs,
             flag_updates: HashMap::new(),
             image_blob_hashes: HashMap::new(),
+            config_bundle: None,
         };
         let enc = encrypt_with_passphrase(
             SYNC_MAGIC,
@@ -1124,6 +1182,8 @@ mod tests {
             sync_favorite_images: false,
             max_sync_image_kb: 1024,
             images: None,
+            sync_config: false,
+            local_config_bundle: None,
         };
         let out = run_folder_sync_cycle(
             &cfg,
@@ -1191,6 +1251,8 @@ mod tests {
             sync_favorite_images: true,
             max_sync_image_kb: 256,
             images: Some(&pipe_a),
+            sync_config: false,
+            local_config_bundle: None,
         };
         let out_a = run_folder_sync_cycle(
             &cfg_a,
@@ -1252,6 +1314,7 @@ mod tests {
             tombstones: peer_tombs,
             flag_updates: peer_flags,
             image_blob_hashes: HashMap::new(),
+            config_bundle: None,
         };
         let enc = encrypt_with_passphrase(
             SYNC_MAGIC,
@@ -1273,6 +1336,8 @@ mod tests {
             sync_favorite_images: false,
             max_sync_image_kb: 1024,
             images: None,
+            sync_config: false,
+            local_config_bundle: None,
         };
         let out =
             run_folder_sync_cycle(&cfg, &[local_vault], &HashMap::new(), &HashMap::new()).unwrap();
@@ -1308,6 +1373,57 @@ mod tests {
         std::fs::write(blobs.join("abcd.cmblob"), b"blobdata").unwrap();
         let fp3 = remote_sync_state_fingerprint(&dir, "local");
         assert_ne!(fp2, fp3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_bundle_syncs_via_lww_when_enabled() {
+        let dir = std::env::temp_dir().join(format!("cm-sync-cfg-{}", uuid::Uuid::new_v4()));
+        let pass = "config-sync-secret";
+
+        let bundle_a = SyncedConfigBundle {
+            updated_at: 5000,
+            app_paste_rules: vec![crate::models::AppPasteRule {
+                id: "ap1".to_string(),
+                app_pattern: "mintty".to_string(),
+                paste_method: "shift-insert".to_string(),
+                enabled: true,
+            }],
+            ..SyncedConfigBundle::default()
+        };
+        let cfg_a = SyncCycleConfig {
+            sync_dir: &dir,
+            device_id: "devA",
+            scope: "favorites-and-templates",
+            passphrase: pass,
+            iterations: 10_000,
+            now_ms: 5000,
+            last_written_fingerprint: None,
+            sync_favorite_images: false,
+            max_sync_image_kb: 1024,
+            images: None,
+            sync_config: true,
+            local_config_bundle: Some(&bundle_a),
+        };
+        run_folder_sync_cycle(&cfg_a, &[], &HashMap::new(), &HashMap::new()).unwrap();
+
+        let older_b = SyncedConfigBundle {
+            updated_at: 2000,
+            ..SyncedConfigBundle::default()
+        };
+        let cfg_b = SyncCycleConfig {
+            device_id: "devB",
+            now_ms: 6000,
+            local_config_bundle: Some(&older_b),
+            ..cfg_a
+        };
+        let out_b = run_folder_sync_cycle(&cfg_b, &[], &HashMap::new(), &HashMap::new()).unwrap();
+        assert!(out_b.config_updated_from_remote);
+        assert_eq!(
+            out_b.merged_config_bundle.unwrap().app_paste_rules[0].app_pattern,
+            "mintty"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

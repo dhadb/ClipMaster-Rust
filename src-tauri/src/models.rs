@@ -622,6 +622,22 @@ pub struct SyncDeviceInfo {
     pub modified_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedConfigBundle {
+    pub updated_at: i64,
+    #[serde(default)]
+    pub custom_redactor_rules: Vec<CustomRedactorRule>,
+    #[serde(default)]
+    pub copy_rules: Vec<CopyRule>,
+    #[serde(default)]
+    pub custom_transform_chains: Vec<CustomTransformChain>,
+    #[serde(default)]
+    pub app_paste_rules: Vec<AppPasteRule>,
+    #[serde(default)]
+    pub custom_context_rules: Vec<CustomContextRule>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderSyncSettings {
@@ -639,6 +655,8 @@ pub struct FolderSyncSettings {
     pub sync_favorite_images: bool,
     #[serde(default = "default_max_sync_image_kb")]
     pub max_sync_image_kb: u32,
+    #[serde(default)]
+    pub sync_config: bool,
 }
 
 impl Default for FolderSyncSettings {
@@ -651,6 +669,7 @@ impl Default for FolderSyncSettings {
             interval_minutes: default_sync_interval_minutes(),
             sync_favorite_images: false,
             max_sync_image_kb: default_max_sync_image_kb(),
+            sync_config: false,
         }
     }
 }
@@ -668,6 +687,8 @@ pub struct FolderSyncStatus {
     pub last_error: Option<String>,
     pub remote_devices: usize,
     pub synced_items: usize,
+    #[serde(default)]
+    pub sync_config: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

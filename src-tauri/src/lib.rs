@@ -212,6 +212,7 @@ pub(crate) fn emit_lock_side_effects(
             let _ = win.close();
         }
     }
+    state.lan_transfer.stop();
 }
 
 pub fn show_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
@@ -936,7 +937,11 @@ pub fn run() {
                                 .unwrap_or_else(|e| e.into_inner());
                             *g = false;
                         }
-                        if let Some(delta) = sync_state.run_folder_sync_if_due() {
+                        let (hist_delta, cfg_changed) = sync_state.run_folder_sync_if_due();
+                        if cfg_changed {
+                            let _ = sync_handle.emit("settings-updated", sync_state.get_settings());
+                        }
+                        if let Some(delta) = hist_delta {
                             if !sync_state.is_full_app_locked() {
                                 let _ = sync_handle.emit("history-delta", &delta);
                             }
@@ -1085,6 +1090,9 @@ pub fn run() {
             commands::history::toggle_item_vault,
             commands::backup_sync::list_sync_devices,
             commands::backup_sync::delete_sync_device_snapshot,
+            commands::lan_transfer::start_lan_transfer,
+            commands::lan_transfer::stop_lan_transfer,
+            commands::lan_transfer::get_lan_transfer_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");

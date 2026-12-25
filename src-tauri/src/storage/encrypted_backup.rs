@@ -453,6 +453,7 @@ mod tests {
                 interval_minutes: 10,
                 sync_favorite_images: false,
                 max_sync_image_kb: 1024,
+                sync_config: false,
             },
             ..Default::default()
         };
@@ -506,6 +507,7 @@ mod tests {
                 interval_minutes: 5,
                 sync_favorite_images: false,
                 max_sync_image_kb: 1024,
+                sync_config: false,
             },
             ..Default::default()
         };

@@ -36,6 +36,8 @@ When signing secrets are unset, `release.yml` cleanly skips signing and continue
 Each release workflow generates `dist-release/manifests/scoop/clipmaster-rust.json` with:
 
 - True portable mode (`portable.flag` created automatically on install)
+- Bundled `clipmaster-cli.exe` exposed via Scoop `bin`
+- Multi-architecture support (`64bit` x64 + `arm64` Windows ARM64)
 - Persistent encrypted storage (`persist: "portable-data"`)
 - `checkver` & `autoupdate` pointing at GitHub Releases
 

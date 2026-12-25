@@ -3,6 +3,7 @@ pub mod commands;
 pub mod context_paste;
 pub mod diagnostics;
 pub mod image_pipeline;
+pub mod lan_transfer;
 pub mod mcp;
 pub mod paste_queue;
 pub mod privacy;

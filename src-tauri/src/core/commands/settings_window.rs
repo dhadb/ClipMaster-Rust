@@ -52,6 +52,7 @@ pub fn update_settings(
 ) -> Result<Settings, String> {
     let old = state.get_settings();
     let (next, retention_changed) = state.update_settings(patch)?;
+    state.bump_config_sync_if_changed(&old, &next);
 
     if old.hotkey != next.hotkey
         || old.search_hotkey != next.search_hotkey

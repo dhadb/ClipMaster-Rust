@@ -307,6 +307,7 @@ pub struct AppState {
     pub capture_snapshot: Mutex<Option<crate::win32::screen_capture::ScreenCaptureSnapshot>>,
     pub capture_restore_main: AtomicBool,
     pub pinned_cards: RwLock<HashMap<String, PinnedCardPayload>>,
+    pub lan_transfer: crate::core::lan_transfer::LanTransferManager,
     pub last_error: RwLock<Option<String>>,
     pub sync_runtime: Mutex<FolderSyncRuntime>,
     restored_during_sync: Mutex<HashSet<String>>,
@@ -598,6 +599,7 @@ impl AppState {
             capture_snapshot: Mutex::new(None),
             capture_restore_main: AtomicBool::new(false),
             pinned_cards: RwLock::new(HashMap::new()),
+            lan_transfer: crate::core::lan_transfer::LanTransferManager::new(),
             last_error: RwLock::new(None),
             sync_runtime: Mutex::new(FolderSyncRuntime::default()),
             restored_during_sync: Mutex::new(HashSet::new()),
@@ -757,6 +759,15 @@ impl AppState {
 
     pub fn mark_self_seq(&self, seq: u32) {
         self.last_self_seq.store(seq, Ordering::SeqCst);
+    }
+
+    /// Insert an externally captured non-vault item (e.g. LAN transfer image) and persist.
+    pub fn insert_external_item(&self, item: ClipboardItem) -> HistoryDelta {
+        let id = item.id.clone();
+        let mut list = self.history.read().clone();
+        list.insert(0, Arc::new(item));
+        let (_, delta) = self.apply_retention_impl(list, Some(std::slice::from_ref(&id)), &[]);
+        delta
     }
 
     pub fn get_settings(&self) -> Settings {
@@ -1392,6 +1403,7 @@ mod tests {
             capture_snapshot: parking_lot::Mutex::new(None),
             capture_restore_main: std::sync::atomic::AtomicBool::new(false),
             pinned_cards: parking_lot::RwLock::new(std::collections::HashMap::new()),
+            lan_transfer: crate::core::lan_transfer::LanTransferManager::new(),
             last_error: parking_lot::RwLock::new(None),
             sync_runtime: parking_lot::Mutex::new(super::FolderSyncRuntime::default()),
             restored_during_sync: parking_lot::Mutex::new(std::collections::HashSet::new()),
@@ -1550,6 +1562,7 @@ mod tests {
             capture_snapshot: parking_lot::Mutex::new(None),
             capture_restore_main: std::sync::atomic::AtomicBool::new(false),
             pinned_cards: parking_lot::RwLock::new(std::collections::HashMap::new()),
+            lan_transfer: crate::core::lan_transfer::LanTransferManager::new(),
             last_error: parking_lot::RwLock::new(None),
             sync_runtime: parking_lot::Mutex::new(super::FolderSyncRuntime::default()),
             restored_during_sync: parking_lot::Mutex::new(std::collections::HashSet::new()),

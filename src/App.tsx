@@ -32,6 +32,7 @@ const TemplatePromptModal = lazy(() => import('@/components/TemplatePromptModal'
 const ImageRedactorModal = lazy(() => import('@/components/ImageRedactorModal'))
 const TextDiffModal = lazy(() => import('@/components/TextDiffModal'))
 const QrCodeModal = lazy(() => import('@/components/QrCodeModal'))
+const LanTransferModal = lazy(() => import('@/components/LanTransferModal'))
 const AppLockGate = lazy(() => import('@/components/AppLockGate'))
 const LegacyMigrationModal = lazy(() =>
   import('@/components/LegacyMigrationModal').then((m) => ({ default: m.LegacyMigrationModal })),
@@ -74,6 +75,9 @@ function App() {
   const setAppLockStatus = useClipboardStore((s) => s.setAppLockStatus)
   const setClipboardClearStatus = useClipboardStore((s) => s.setClipboardClearStatus)
   const appLockStatus = useClipboardStore((s) => s.appLockStatus)
+  const lanTransferOpen = useClipboardStore((s) => s.lanTransferOpen)
+  const lanTransferItemId = useClipboardStore((s) => s.lanTransferItemId)
+  const closeLanTransfer = useClipboardStore((s) => s.closeLanTransfer)
   const setUpdateInfo = useClipboardStore((s) => s.setUpdateInfo)
   const setUpdateProgress = useClipboardStore((s) => s.setUpdateProgress)
   const notify = useClipboardStore((s) => s.notify)
@@ -487,6 +491,13 @@ function App() {
             <ImageRedactorModal />
             <TextDiffModal />
             <QrCodeModal />
+            {lanTransferOpen && (
+              <LanTransferModal
+                open={lanTransferOpen}
+                itemId={lanTransferItemId}
+                onClose={closeLanTransfer}
+              />
+            )}
             <LegacyMigrationModal />
           </Suspense>
           <ToastCenter />
