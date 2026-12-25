@@ -1,35 +1,115 @@
 use crate::core::classifier::{classify_content, retain_history_items};
 use crate::core::context_paste::transform_for_target;
-use crate::core::image_pipeline::ImagePipeline;
+use crate::core::image_pipeline::{apply_image_masks, ImagePipeline};
 use crate::core::paste_queue::{PasteQueueEntry, PasteQueueManager};
 use crate::core::privacy::{
     compile_ignored_regexes, is_sensitive_content, local_date_key, matches_blocked_application,
 };
-use crate::core::template::{has_template_variables, render_template};
+use crate::core::template::{has_template_variables, render_template, render_template_with_inputs};
 use crate::core::transforms::clean_tracking_url;
 use crate::models::{
-    normalize_tags, normalize_workspace, BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft,
-    ContextPasteNotice, CopyOptions, CreateItemResult, DataSecurityStatus, DeleteItemsResult,
-    HotkeyStatus, ImageCacheCleanupResult, ImportHistoryResult, LegacyImportOptions,
+    is_english_language, normalize_tags, normalize_title, normalize_workspace,
+    BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft, ContextPasteNotice, CopyOptions,
+    CreateItemResult, DataSecurityStatus, DeleteItemsResult, FolderSyncStatus, HotkeyStatus,
+    ImageCacheCleanupResult, ImageMaskRegion, ImportHistoryResult, LegacyImportOptions,
     LegacyImportResult, LegacyInspectResult, PrivacyState, Settings, StorageHealth,
     UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
 };
 use crate::storage::backup::{create_text_metadata_backup, parse_import_payload};
 use crate::storage::crypto::AppCipher;
 use crate::storage::db::{compute_dedupe_hash, Database};
+use crate::storage::encrypted_backup::{
+    export_encrypted_backup_to_bytes, import_encrypted_backup_from_bytes,
+    DEFAULT_PBKDF2_ITERATIONS, MIN_PASSPHRASE_CHARS,
+};
+use crate::storage::folder_sync::{
+    latest_remote_mtime, prune_flag_updates, prune_tombstones, run_folder_sync_cycle,
+    write_local_device_snapshot, SyncCycleConfig, SyncFlagState,
+};
 use crate::storage::legacy_migrator::{default_legacy_dir, inspect_legacy_dir, migrate_legacy_dir};
 use crate::win32::clipboard_monitor::{
-    current_sequence_number, read_clipboard_snapshot, write_clipboard_image, write_clipboard_text,
+    current_sequence_number, read_clipboard_snapshot, write_clipboard_files, write_clipboard_image,
+    write_clipboard_text,
 };
+use crate::win32::dpapi::{dpapi_protect, dpapi_unprotect};
 use crate::win32::foreground::{ForegroundTarget, ForegroundTracker};
 use crate::win32::ocr::{recognize_image_bytes, OcrWorker};
 use parking_lot::{Mutex, RwLock};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Default)]
+pub struct FolderSyncRuntime {
+    pub last_sync_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub remote_devices: usize,
+    pub synced_items: usize,
+    pub last_remote_mtime: Option<std::time::SystemTime>,
+    pub last_check_at: Option<std::time::Instant>,
+    pub last_written_fingerprint: Option<String>,
+}
+
+const MAX_CMBACKUP_FILE_BYTES: u64 = 160 * 1024 * 1024;
+
+/// Ensure Undo-restored or backup-imported items defeat existing tombstones
+/// without scrambling timestamps on never-deleted backup entries.
+pub fn bump_items_past_tombstones(
+    items: &mut [ClipboardItem],
+    tombstones: &HashMap<String, i64>,
+    now_ms: i64,
+    force_bump_all: bool,
+) {
+    for item in items {
+        let h = compute_dedupe_hash(item);
+        let deleted_at = tombstones.get(&h).copied();
+        if force_bump_all || deleted_at.is_some_and(|d| d >= item.timestamp) {
+            item.timestamp = item
+                .timestamp
+                .max(now_ms)
+                .max(deleted_at.map_or(now_ms, |d| d.saturating_add(1)));
+        }
+    }
+}
+
+/// Merge incoming sync tombstones into the latest DB tombstones without
+/// resurrecting any item hashes explicitly restored (Undo) while sync was in flight.
+pub fn merge_post_sync_tombstones(
+    mut current_db: HashMap<String, i64>,
+    incoming: HashMap<String, i64>,
+    restored_during_cycle: &HashSet<String>,
+    now_ms: i64,
+) -> (HashMap<String, i64>, bool) {
+    let mut skipped_any = false;
+    for (hash, ts) in incoming {
+        if restored_during_cycle.contains(&hash) {
+            skipped_any = true;
+            continue;
+        }
+        let entry = current_db.entry(hash).or_insert(0);
+        if ts > *entry {
+            *entry = ts;
+        }
+    }
+    prune_tombstones(&mut current_db, now_ms);
+    (current_db, skipped_any)
+}
+
+struct SyncInProgressGuard<'a>(&'a AtomicBool);
+
+impl Drop for SyncInProgressGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+pub fn summarize_history(items: &[ClipboardItem]) -> Vec<ClipboardItem> {
+    items.iter().map(ClipboardItem::to_summary).collect()
+}
 
 #[derive(Debug, Clone)]
 pub struct PrivacyRuntime {
@@ -67,12 +147,18 @@ pub struct AppState {
     pub privacy: RwLock<PrivacyRuntime>,
     pub hotkey_status: RwLock<HotkeyStatus>,
     pub view_mode: RwLock<String>,
+    pub last_quick_pos: Mutex<Option<(i32, i32)>>,
     pub last_error: RwLock<Option<String>>,
+    pub sync_runtime: Mutex<FolderSyncRuntime>,
+    restored_during_sync: Mutex<HashSet<String>>,
+    sync_in_progress: AtomicBool,
+    pub suppress_move_record: AtomicBool,
     /// Set when a persistence attempt failed even after the full-rewrite
     /// fallback, meaning the DB may diverge from the in-memory history. The
     /// next write is forced through `replace_all_items` so the table reconverges.
     persist_dirty: AtomicBool,
     pub dpapi_active: bool,
+    pub portable_mode: bool,
     last_self_seq: AtomicU32,
     last_clipboard_seq: AtomicU32,
     last_format_hash: Mutex<String>,
@@ -83,6 +169,38 @@ pub fn isolated_rust_data_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("ClipMaster-Rust")
+}
+
+/// Pure helper determining whether ClipMaster should run in true portable mode
+/// (storing DB, keys, images, and logs beside the executable in `portable-data/`).
+pub fn resolve_data_dir_from(
+    exe_dir: Option<&std::path::Path>,
+    has_portable_arg: bool,
+    default_dir: PathBuf,
+) -> (PathBuf, bool) {
+    if let Some(dir) = exe_dir {
+        let portable_data = dir.join("portable-data");
+        let flagged = has_portable_arg
+            || dir.join("portable.flag").exists()
+            || dir.join("clipmaster-portable.flag").exists()
+            || portable_data.is_dir();
+        if flagged {
+            return (portable_data, true);
+        }
+    }
+    (default_dir, false)
+}
+
+pub fn resolve_data_dir() -> (PathBuf, bool) {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let has_portable_arg = std::env::args().any(|a| a == "--portable");
+    resolve_data_dir_from(
+        exe_dir.as_deref(),
+        has_portable_arg,
+        isolated_rust_data_dir(),
+    )
 }
 
 fn format_hash(content: &str, html: Option<&str>, rtf: Option<&str>) -> String {
@@ -128,6 +246,9 @@ pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
             if existing.ocr_text.is_none() && item.ocr_text.is_some() {
                 existing.ocr_text = item.ocr_text;
             }
+            if existing.title.is_none() && item.title.is_some() {
+                existing.title = item.title;
+            }
             let mut merged_tags = existing.tags.clone();
             merged_tags.extend(item.tags);
             existing.tags = normalize_tags(&merged_tags);
@@ -168,7 +289,7 @@ impl AppState {
     pub fn initialize(
         on_foreground_change: Option<ForegroundChangeCallback>,
     ) -> Result<Self, String> {
-        let data_dir = isolated_rust_data_dir();
+        let (data_dir, portable_mode) = resolve_data_dir();
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("Failed to create ClipMaster-Rust data dir: {e}"))?;
 
@@ -239,6 +360,10 @@ impl AppState {
             clear_hotkey_active: false,
             redact_hotkey: settings.redact_hotkey.clone(),
             redact_hotkey_active: false,
+            plain_paste_hotkey: settings.plain_paste_hotkey.clone(),
+            plain_paste_hotkey_active: false,
+            pause_toggle_hotkey: settings.pause_toggle_hotkey.clone(),
+            pause_toggle_hotkey_active: false,
             is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
             conflict_message: None,
         };
@@ -247,6 +372,8 @@ impl AppState {
 
         // Baseline current clipboard sequence so startup doesn't duplicate already-copied item
         let init_seq = current_sequence_number();
+
+        let initial_quick_pos = settings.last_quick_x.zip(settings.last_quick_y);
 
         Ok(Self {
             data_dir,
@@ -265,14 +392,35 @@ impl AppState {
             }),
             hotkey_status: RwLock::new(hotkey_status),
             view_mode: RwLock::new("library".to_string()),
+            last_quick_pos: Mutex::new(initial_quick_pos),
             last_error: RwLock::new(None),
+            sync_runtime: Mutex::new(FolderSyncRuntime::default()),
+            restored_during_sync: Mutex::new(HashSet::new()),
+            sync_in_progress: AtomicBool::new(false),
+            suppress_move_record: AtomicBool::new(false),
             persist_dirty: AtomicBool::new(startup_persist_dirty),
             dpapi_active,
+            portable_mode,
             last_self_seq: AtomicU32::new(0),
             last_clipboard_seq: AtomicU32::new(init_seq),
             last_format_hash: Mutex::new(String::new()),
             last_image_hash: Mutex::new(String::new()),
         })
+    }
+
+    pub fn flush_quick_window_position(&self) {
+        let Some((x, y)) = *self.last_quick_pos.lock() else {
+            return;
+        };
+        let mut s = self.settings.write();
+        if s.last_quick_x == Some(x) && s.last_quick_y == Some(y) {
+            return;
+        }
+        s.last_quick_x = Some(x);
+        s.last_quick_y = Some(y);
+        let snapshot = s.clone();
+        drop(s);
+        let _ = self.db.lock().save_settings(&snapshot);
     }
 
     pub fn attach_ocr_worker(&self, worker: OcrWorker) {
@@ -394,6 +542,17 @@ impl AppState {
             return Err("无法读取队列中的图片".to_string());
         }
 
+        if entry.item_type == "file-list" {
+            if let Some(ref files) = entry.files {
+                if let Ok(seq) = write_clipboard_files(files) {
+                    self.last_self_seq.store(seq, Ordering::SeqCst);
+                    let joined = files.join("\n");
+                    *self.last_format_hash.lock() = format_hash(&joined, None, None);
+                    return Ok(());
+                }
+            }
+        }
+
         let final_text = if has_template_variables(&entry.content) {
             let settings = self.get_settings();
             let live = self.read_live_clipboard_text(Some(&entry.content));
@@ -416,6 +575,18 @@ impl AppState {
 
     pub fn get_history(&self) -> Vec<ClipboardItem> {
         self.history.read().clone()
+    }
+
+    pub fn get_history_summaries(&self) -> Vec<ClipboardItem> {
+        self.history
+            .read()
+            .iter()
+            .map(ClipboardItem::to_summary)
+            .collect()
+    }
+
+    pub fn get_item_detail(&self, id: &str) -> Option<ClipboardItem> {
+        self.history.read().iter().find(|i| i.id == id).cloned()
     }
 
     pub fn get_settings(&self) -> Settings {
@@ -673,6 +844,11 @@ impl AppState {
             return (false, false);
         };
 
+        if snapshot.excluded_from_history {
+            self.record_protected_item();
+            return (false, true);
+        }
+
         let fg = self.foreground.current_external();
         let privacy_resumed = self.check_pause_auto_resume(fg.as_ref());
 
@@ -795,13 +971,18 @@ impl AppState {
                     classify_content(&text).to_string()
                 };
                 let new_id = uuid::Uuid::new_v4().to_string();
+                let has_html = html.as_ref().is_some_and(|h| !h.is_empty());
+                let has_rtf = rtf.as_ref().is_some_and(|r| !r.is_empty());
                 list.insert(
                     0,
                     ClipboardItem {
                         id: new_id.clone(),
+                        title: None,
                         content: text,
                         html,
                         rtf,
+                        has_html,
+                        has_rtf,
                         item_type,
                         timestamp: now,
                         pinned: false,
@@ -865,9 +1046,12 @@ impl AppState {
                             let new_id = uuid::Uuid::new_v4().to_string();
                             let item = ClipboardItem {
                                 id: new_id.clone(),
+                                title: None,
                                 content: content_label,
                                 html: None,
                                 rtf: None,
+                                has_html: false,
+                                has_rtf: false,
                                 item_type: "image".to_string(),
                                 timestamp: now,
                                 pinned: false,
@@ -916,8 +1100,14 @@ impl AppState {
                     .foreground
                     .peek_quick_paste_target()
                     .map(|t| t.workspace);
-                render_template(text, &live, &settings.redactor_rules, active_app.as_deref())
-                    .rendered
+                render_template_with_inputs(
+                    text,
+                    &live,
+                    &settings.redactor_rules,
+                    active_app.as_deref(),
+                    opts.template_inputs.as_ref(),
+                )
+                .rendered
             } else {
                 text.to_string()
             };
@@ -939,11 +1129,12 @@ impl AppState {
         let mut template_applied = false;
         if item.item_type != "image" && !opts.raw_template && has_template_variables(&base_text) {
             let live = self.read_live_clipboard_text(Some(&base_text));
-            let rendered = render_template(
+            let rendered = render_template_with_inputs(
                 &base_text,
                 &live,
                 &settings.redactor_rules,
                 target.as_ref().map(|t| t.workspace.as_str()),
+                opts.template_inputs.as_ref(),
             );
             base_text = rendered.rendered;
             template_applied = true;
@@ -953,6 +1144,7 @@ impl AppState {
             .apply_context_transform
             .unwrap_or(opts.paste_after_copy && settings.context_paste.enabled);
 
+        let is_en = is_english_language(&settings.language);
         let transformed = if should_apply_context && !opts.plain_text_only {
             transform_for_target(
                 &item,
@@ -961,6 +1153,7 @@ impl AppState {
                 target.as_ref(),
                 &settings.context_paste,
                 &self.images,
+                is_en,
             )
         } else {
             crate::core::context_paste::TransformedPaste {
@@ -994,19 +1187,41 @@ impl AppState {
                 }
             }
         } else {
-            let html = if template_applied {
-                None
+            let wrote_files = if item.item_type == "file-list"
+                && !opts.plain_text_only
+                && transformed.applied_rule.is_none()
+            {
+                if let Some(ref files) = item.files {
+                    match write_clipboard_files(files) {
+                        Ok(seq) => {
+                            self.last_self_seq.store(seq, Ordering::SeqCst);
+                            let joined = files.join("\n");
+                            *self.last_format_hash.lock() = format_hash(&joined, None, None);
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                } else {
+                    false
+                }
             } else {
-                transformed.html.as_deref()
+                false
             };
-            let rtf = if template_applied {
-                None
-            } else {
-                transformed.rtf.as_deref()
-            };
-            let seq = write_clipboard_text(&transformed.text, html, rtf)?;
-            self.last_self_seq.store(seq, Ordering::SeqCst);
-            *self.last_format_hash.lock() = format_hash(&transformed.text, html, rtf);
+            if !wrote_files {
+                let html = if template_applied {
+                    None
+                } else {
+                    transformed.html.as_deref()
+                };
+                let rtf = if template_applied {
+                    None
+                } else {
+                    transformed.rtf.as_deref()
+                };
+                let seq = write_clipboard_text(&transformed.text, html, rtf)?;
+                self.last_self_seq.store(seq, Ordering::SeqCst);
+                *self.last_format_hash.lock() = format_hash(&transformed.text, html, rtf);
+            }
         }
 
         let notice = transformed
@@ -1037,6 +1252,7 @@ impl AppState {
             return Err("Clipboard item is too large".to_string());
         }
         let tags = normalize_tags(&draft.tags);
+        let title = normalize_title(draft.title.as_deref());
         let now = chrono::Utc::now().timestamp_millis();
         let mut list = self.history.read().clone();
         let existing_idx = list
@@ -1049,6 +1265,9 @@ impl AppState {
             let mut merged_tags = item.tags.clone();
             merged_tags.extend(tags);
             item.tags = normalize_tags(&merged_tags);
+            if title.is_some() {
+                item.title = title;
+            }
             item.pinned = item.pinned || draft.pinned;
             item.favorited = item.favorited || draft.favorited;
             let id = item.id.clone();
@@ -1058,10 +1277,13 @@ impl AppState {
             let id = uuid::Uuid::new_v4().to_string();
             let item = ClipboardItem {
                 id: id.clone(),
+                title,
                 item_type: classify_content(&draft.content).to_string(),
                 content: draft.content,
                 html: None,
                 rtf: None,
+                has_html: false,
+                has_rtf: false,
                 timestamp: now,
                 pinned: draft.pinned,
                 favorited: draft.favorited,
@@ -1095,6 +1317,9 @@ impl AppState {
     ) -> Result<Vec<ClipboardItem>, String> {
         let mut list = self.history.read().clone();
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            if let Some(raw_title) = patch.title {
+                item.title = normalize_title(Some(&raw_title));
+            }
             if let Some(content) = patch.content {
                 if item.item_type != "image" {
                     if content.trim().is_empty() {
@@ -1107,6 +1332,8 @@ impl AppState {
                     item.content = content;
                     item.html = None;
                     item.rtf = None;
+                    item.has_html = false;
+                    item.has_rtf = false;
                     item.timestamp = chrono::Utc::now().timestamp_millis();
                 }
             }
@@ -1124,16 +1351,26 @@ impl AppState {
 
     pub fn toggle_pin(&self, id: &str) -> Vec<ClipboardItem> {
         let mut list = self.history.read().clone();
+        let mut changed_item = None;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
             item.pinned = !item.pinned;
+            changed_item = Some(item.clone());
+        }
+        if let Some(ref updated) = changed_item {
+            self.record_flag_updates_for_items(std::slice::from_ref(updated));
         }
         self.apply_retention_and_sync(list)
     }
 
     pub fn toggle_favorite(&self, id: &str) -> Vec<ClipboardItem> {
         let mut list = self.history.read().clone();
+        let mut changed_item = None;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
             item.favorited = !item.favorited;
+            changed_item = Some(item.clone());
+        }
+        if let Some(ref updated) = changed_item {
+            self.record_flag_updates_for_items(std::slice::from_ref(updated));
         }
         self.apply_retention_and_sync(list)
     }
@@ -1150,6 +1387,7 @@ impl AppState {
             .map(normalize_tags)
             .unwrap_or_default();
         let mut list = self.history.read().clone();
+        let mut flag_changed = Vec::new();
         for item in &mut list {
             if !id_set.contains(item.id.as_str()) {
                 continue;
@@ -1160,11 +1398,17 @@ impl AppState {
             if let Some(f) = patch.favorited {
                 item.favorited = f;
             }
+            if patch.pinned.is_some() || patch.favorited.is_some() {
+                flag_changed.push(item.clone());
+            }
             if !extra_tags.is_empty() {
                 let mut merged = item.tags.clone();
                 merged.extend(extra_tags.clone());
                 item.tags = normalize_tags(&merged);
             }
+        }
+        if !flag_changed.is_empty() {
+            self.record_flag_updates_for_items(&flag_changed);
         }
         self.apply_retention_and_sync(list)
     }
@@ -1184,13 +1428,19 @@ impl AppState {
             }
         }
         let history = self.apply_retention_and_sync(remaining);
+        self.record_tombstones_for_items(&deleted);
         DeleteItemsResult { history, deleted }
     }
 
-    pub fn restore_items(&self, items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
+    pub fn restore_items(&self, mut items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
         for item in &items {
             self.images.cancel_delete(item.image_path.as_deref());
         }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let tombstones = self.load_sync_tombstones();
+        // Force-bump timestamps so Undo defeats both local and any peer-held tombstones.
+        bump_items_past_tombstones(&mut items, &tombstones, now_ms, true);
+        self.clear_tombstones_for_items(&items);
         let mut merged = items;
         merged.extend(self.history.read().clone());
         let deduped = dedupe_history(merged);
@@ -1200,13 +1450,16 @@ impl AppState {
     pub fn clear_history(&self, include_protected: bool) -> Vec<ClipboardItem> {
         let current = self.history.read().clone();
         let mut remaining = Vec::new();
+        let mut cleared = Vec::new();
         for item in current {
             if include_protected || (!item.pinned && !item.favorited) {
                 self.images.schedule_delete(item.image_path.as_deref(), 0);
+                cleared.push(item);
             } else {
                 remaining.push(item);
             }
         }
+        self.record_tombstones_for_items(&cleared);
         self.apply_retention_and_sync(remaining)
     }
 
@@ -1251,7 +1504,7 @@ impl AppState {
         mode: &str,
     ) -> Result<ImportHistoryResult, String> {
         let current_settings = self.get_settings();
-        let (imported, settings_patch) = parse_import_payload(&payload, &current_settings)?;
+        let (mut imported, settings_patch) = parse_import_payload(&payload, &current_settings)?;
         let count = imported.len();
         if count == 0 {
             return Ok(ImportHistoryResult {
@@ -1259,6 +1512,10 @@ impl AppState {
                 imported: 0,
             });
         }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let tombstones = self.load_sync_tombstones();
+        bump_items_past_tombstones(&mut imported, &tombstones, now_ms, false);
+        self.clear_tombstones_for_items(&imported);
 
         let merged = if mode == "replace" {
             dedupe_history(imported)
@@ -1313,9 +1570,14 @@ impl AppState {
         let legacy_dir = default_legacy_dir()
             .ok_or_else(|| "Could not resolve %AppData% directory".to_string())?;
         let current_settings = self.get_settings();
-        let payload = migrate_legacy_dir(&legacy_dir, &options, &current_settings, &self.images)?;
+        let mut payload =
+            migrate_legacy_dir(&legacy_dir, &options, &current_settings, &self.images)?;
 
         let imported_items = payload.items.len();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let tombstones = self.load_sync_tombstones();
+        bump_items_past_tombstones(&mut payload.items, &tombstones, now_ms, false);
+        self.clear_tombstones_for_items(&payload.items);
         let mut all = payload.items;
         all.extend(self.history.read().clone());
         let deduped = dedupe_history(all);
@@ -1393,7 +1655,168 @@ impl AppState {
             load_failed: false,
             trimmed_on_save: 0,
             last_error: self.last_error.read().clone(),
+            portable_mode: self.portable_mode,
         }
+    }
+
+    pub fn apply_redacted_image(
+        &self,
+        item_id: &str,
+        regions: &[ImageMaskRegion],
+        save_as_new: bool,
+    ) -> Result<(Option<String>, Vec<ClipboardItem>), String> {
+        let (image_path, orig_title, is_en) = {
+            let guard = self.history.read();
+            let item = guard
+                .iter()
+                .find(|i| i.id == item_id && i.item_type == "image")
+                .ok_or_else(|| "Image record not found".to_string())?;
+            let path = item
+                .image_path
+                .clone()
+                .ok_or_else(|| "Image file path missing".to_string())?;
+            let en = is_english_language(&self.settings.read().language);
+            (path, item.title.clone(), en)
+        };
+
+        let raw_png = self
+            .images
+            .read_image_bytes(&image_path)
+            .ok_or_else(|| "Failed to read cached image".to_string())?;
+        let masked_png = apply_image_masks(&raw_png, regions)?;
+
+        let seq = write_clipboard_image(&masked_png)?;
+        self.last_self_seq.store(seq, Ordering::SeqCst);
+
+        let mut new_item_id = None;
+        if save_as_new {
+            let saved = self.images.import_raw_image_bytes(&masked_png)?;
+            *self.last_image_hash.lock() = saved.hash.clone();
+            let now = chrono::Utc::now().timestamp_millis();
+            let id = uuid::Uuid::new_v4().to_string();
+            let suffix = if is_en {
+                " (Redacted)"
+            } else {
+                "（已打码）"
+            };
+            let title = Some(match orig_title {
+                Some(t) => normalize_title(Some(&format!("{t}{suffix}")))
+                    .unwrap_or_else(|| suffix.trim().to_string()),
+                None => {
+                    if is_en {
+                        "Redacted Screenshot".to_string()
+                    } else {
+                        "已打码截图".to_string()
+                    }
+                }
+            });
+            let mut list = self.history.read().clone();
+            list.insert(
+                0,
+                ClipboardItem {
+                    id: id.clone(),
+                    title,
+                    content: format!("[图片] {}", saved.hash),
+                    html: None,
+                    rtf: None,
+                    has_html: false,
+                    has_rtf: false,
+                    item_type: "image".to_string(),
+                    timestamp: now,
+                    pinned: false,
+                    favorited: false,
+                    copy_count: 1,
+                    first_timestamp: now,
+                    copy_timestamps: vec![now],
+                    workspace: None,
+                    workspace_manual: false,
+                    source_application: Some("ClipMaster".to_string()),
+                    image_path: Some(saved.path),
+                    files: None,
+                    tags: Vec::new(),
+                    ocr_text: None,
+                },
+            );
+            let updated = self.apply_retention_impl(list, Some(std::slice::from_ref(&id)));
+            new_item_id = Some(id);
+            return Ok((new_item_id, updated));
+        } else {
+            // Update last_image_hash to avoid re-capturing our own masked output if clipboard listener echoes.
+            let mut hasher = Sha256::new();
+            hasher.update(&masked_png);
+            let hash = format!("{:x}", hasher.finalize())[..24].to_string();
+            *self.last_image_hash.lock() = hash;
+        }
+
+        Ok((new_item_id, self.get_history()))
+    }
+
+    pub fn export_cmbackup(
+        &self,
+        dest_path: &str,
+        passphrase: &str,
+        include_images: bool,
+    ) -> Result<usize, String> {
+        let items = self.get_history();
+        let settings = self.get_settings();
+        let blob = export_encrypted_backup_to_bytes(
+            &items,
+            &settings,
+            &self.images,
+            passphrase,
+            include_images,
+            DEFAULT_PBKDF2_ITERATIONS,
+        )?;
+        let path = std::path::Path::new(dest_path);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create backup directory: {e}"))?;
+            }
+        }
+        std::fs::write(path, &blob).map_err(|e| format!("Failed to write backup file: {e}"))?;
+        Ok(blob.len())
+    }
+
+    pub fn import_cmbackup(
+        &self,
+        src_path: &str,
+        passphrase: &str,
+        mode: &str,
+    ) -> Result<ImportHistoryResult, String> {
+        let size = std::fs::metadata(src_path)
+            .map_err(|e| format!("Failed to stat backup file: {e}"))?
+            .len();
+        if size > MAX_CMBACKUP_FILE_BYTES {
+            return Err(format!(
+                "Backup file is too large ({size} bytes; max {MAX_CMBACKUP_FILE_BYTES})"
+            ));
+        }
+        let blob =
+            std::fs::read(src_path).map_err(|e| format!("Failed to read backup file: {e}"))?;
+        let current_settings = self.get_settings();
+        let mut decoded =
+            import_encrypted_backup_from_bytes(&blob, passphrase, &current_settings, &self.images)?;
+        let imported = decoded.items.len();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let tombstones = self.load_sync_tombstones();
+        bump_items_past_tombstones(&mut decoded.items, &tombstones, now_ms, false);
+        self.clear_tombstones_for_items(&decoded.items);
+
+        let merged = if mode == "replace" {
+            dedupe_history(decoded.items)
+        } else {
+            let mut all = decoded.items;
+            all.extend(self.history.read().clone());
+            dedupe_history(all)
+        };
+
+        let _ = self.db.lock().save_settings(&decoded.settings);
+        *self.ignored_regexes.write() = compile_ignored_regexes(&decoded.settings.ignored_patterns);
+        *self.settings.write() = decoded.settings;
+
+        let history = self.apply_retention_and_sync(merged);
+        Ok(ImportHistoryResult { history, imported })
     }
 
     pub fn get_data_security_status(&self) -> DataSecurityStatus {
@@ -1403,19 +1826,526 @@ impl AppState {
             migrating: false,
         }
     }
+
+    fn sync_key_path(&self) -> PathBuf {
+        self.data_dir.join("sync.key")
+    }
+
+    fn has_sync_passphrase(&self) -> bool {
+        self.sync_key_path().exists()
+    }
+
+    fn save_sync_passphrase(&self, passphrase: &str) -> Result<(), String> {
+        let protected = dpapi_protect(passphrase.as_bytes())?;
+        let key_path = self.sync_key_path();
+        if let Some(parent) = key_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create sync key dir: {e}"))?;
+        }
+        let tmp = key_path.with_extension("key.tmp");
+        std::fs::write(&tmp, &protected)
+            .map_err(|e| format!("Failed to write sync.key.tmp: {e}"))?;
+        std::fs::rename(&tmp, &key_path).map_err(|e| format!("Failed to commit sync.key: {e}"))?;
+        Ok(())
+    }
+
+    fn load_sync_passphrase(&self) -> Result<Option<Zeroizing<String>>, String> {
+        let key_path = self.sync_key_path();
+        if !key_path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read(&key_path).map_err(|e| format!("Failed to read sync.key: {e}"))?;
+        let plain = dpapi_unprotect(&raw)?;
+        let text = String::from_utf8(plain.to_vec())
+            .map_err(|e| format!("Invalid UTF-8 in sync.key: {e}"))?;
+        Ok(Some(Zeroizing::new(text)))
+    }
+
+    fn delete_sync_passphrase(&self) {
+        let _ = std::fs::remove_file(self.sync_key_path());
+    }
+
+    fn load_sync_flag_updates(&self) -> HashMap<String, SyncFlagState> {
+        self.db
+            .lock()
+            .get_meta("sync_flag_updates")
+            .and_then(|s| serde_json::from_str::<HashMap<String, SyncFlagState>>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_sync_flag_updates(&self, map: &HashMap<String, SyncFlagState>) {
+        if let Ok(json) = serde_json::to_string(map) {
+            let _ = self.db.lock().set_meta("sync_flag_updates", &json);
+        }
+    }
+
+    fn record_flag_updates_for_items(&self, items: &[ClipboardItem]) {
+        if items.is_empty() {
+            return;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let mut map = self.load_sync_flag_updates();
+        for item in items {
+            map.insert(
+                compute_dedupe_hash(item),
+                SyncFlagState {
+                    pinned: item.pinned,
+                    favorited: item.favorited,
+                    updated_at: now_ms,
+                },
+            );
+        }
+        prune_flag_updates(&mut map, now_ms);
+        self.save_sync_flag_updates(&map);
+    }
+
+    fn load_sync_tombstones(&self) -> HashMap<String, i64> {
+        self.db
+            .lock()
+            .get_meta("sync_tombstones")
+            .and_then(|s| serde_json::from_str::<HashMap<String, i64>>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_sync_tombstones(&self, map: &HashMap<String, i64>) {
+        if let Ok(json) = serde_json::to_string(map) {
+            let _ = self.db.lock().set_meta("sync_tombstones", &json);
+        }
+    }
+
+    fn record_tombstones_for_items(&self, items: &[ClipboardItem]) {
+        if items.is_empty() {
+            return;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let mut map = self.load_sync_tombstones();
+        let mut restored = self.restored_during_sync.lock();
+        for item in items {
+            let h = compute_dedupe_hash(item);
+            restored.remove(&h);
+            map.insert(h, now_ms);
+        }
+        drop(restored);
+        prune_tombstones(&mut map, now_ms);
+        self.save_sync_tombstones(&map);
+    }
+
+    fn clear_tombstones_for_items(&self, items: &[ClipboardItem]) {
+        if items.is_empty() {
+            return;
+        }
+        let mut map = self.load_sync_tombstones();
+        let mut restored = self.restored_during_sync.lock();
+        let mut changed = false;
+        for item in items {
+            let h = compute_dedupe_hash(item);
+            restored.insert(h.clone());
+            if map.remove(&h).is_some() {
+                changed = true;
+            }
+        }
+        drop(restored);
+        if changed {
+            self.save_sync_tombstones(&map);
+        }
+    }
+
+    pub fn get_sync_status(&self) -> FolderSyncStatus {
+        let cfg = self.get_settings().folder_sync;
+        let has_passphrase = self.has_sync_passphrase();
+        let rt = self.sync_runtime.lock();
+        FolderSyncStatus {
+            enabled: cfg.enabled,
+            sync_dir: cfg.sync_dir,
+            device_id: cfg.device_id,
+            scope: cfg.scope,
+            interval_minutes: cfg.interval_minutes,
+            has_passphrase,
+            last_sync_at: rt.last_sync_at,
+            last_error: rt.last_error.clone(),
+            remote_devices: rt.remote_devices,
+            synced_items: rt.synced_items,
+        }
+    }
+
+    /// Validate the sync directory and passphrase by completing an initial sync
+    /// cycle BEFORE persisting `sync.key` or `settings.folder_sync.enabled = true`.
+    pub fn configure_and_sync_folder(
+        &self,
+        sync_dir: String,
+        passphrase: Option<String>,
+        scope: String,
+        interval_minutes: u32,
+    ) -> Result<(FolderSyncStatus, bool), String> {
+        let trimmed = sync_dir.trim();
+        if trimmed.is_empty() {
+            return Err("Sync directory is required".to_string());
+        }
+        std::fs::create_dir_all(trimmed)
+            .map_err(|e| format!("Failed to access sync directory: {e}"))?;
+
+        let new_passphrase = match passphrase.filter(|s| !s.trim().is_empty()) {
+            Some(p) => {
+                if p.chars().count() < MIN_PASSPHRASE_CHARS {
+                    return Err(format!(
+                        "Sync passphrase must be at least {MIN_PASSPHRASE_CHARS} characters"
+                    ));
+                }
+                Some(Zeroizing::new(p))
+            }
+            None => None,
+        };
+        let active_pass = match new_passphrase.as_ref() {
+            Some(p) => p.clone(),
+            None => self
+                .load_sync_passphrase()?
+                .ok_or_else(|| "Sync passphrase is required".to_string())?,
+        };
+
+        let mut candidate = self.settings.read().clone();
+        candidate.folder_sync.enabled = true;
+        candidate.folder_sync.sync_dir = trimmed.to_string();
+        if candidate.folder_sync.device_id.is_empty() {
+            candidate.folder_sync.device_id =
+                uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        }
+        candidate.folder_sync.scope = if scope == "all-text" {
+            "all-text".to_string()
+        } else {
+            "favorites-and-templates".to_string()
+        };
+        candidate.folder_sync.interval_minutes = interval_minutes.clamp(1, 1440);
+        let candidate = candidate.sanitize();
+
+        if self
+            .sync_in_progress
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("Another sync cycle is currently running; please retry".to_string());
+        }
+        let _guard = SyncInProgressGuard(&self.sync_in_progress);
+        self.restored_during_sync.lock().clear();
+
+        let local_history = self.history.read().clone();
+        let local_tombstones = self.load_sync_tombstones();
+        let local_flags = self.load_sync_flag_updates();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let sync_path = Path::new(&candidate.folder_sync.sync_dir);
+        let cycle_cfg = SyncCycleConfig {
+            sync_dir: sync_path,
+            device_id: &candidate.folder_sync.device_id,
+            scope: &candidate.folder_sync.scope,
+            passphrase: &active_pass,
+            iterations: DEFAULT_PBKDF2_ITERATIONS,
+            now_ms,
+            last_written_fingerprint: None,
+        };
+        let outcome =
+            run_folder_sync_cycle(&cycle_cfg, &local_history, &local_tombstones, &local_flags)?;
+
+        // Initial sync succeeded — now commit sync.key and settings atomically.
+        if let Some(p) = new_passphrase.as_ref() {
+            self.save_sync_passphrase(p)?;
+        }
+        self.db.lock().save_settings(&candidate)?;
+        *self.settings.write() = candidate.clone();
+
+        let restored_set = std::mem::take(&mut *self.restored_during_sync.lock());
+        let (final_tombstones, had_concurrent_restore) = merge_post_sync_tombstones(
+            self.load_sync_tombstones(),
+            outcome.merged_tombstones,
+            &restored_set,
+            now_ms,
+        );
+        self.save_sync_tombstones(&final_tombstones);
+
+        let mut final_flags = self.load_sync_flag_updates();
+        for (hash, f) in outcome.merged_flag_updates {
+            let replace = match final_flags.get(&hash) {
+                Some(cur) => f.updated_at > cur.updated_at,
+                None => true,
+            };
+            if replace {
+                final_flags.insert(hash, f);
+            }
+        }
+        prune_flag_updates(&mut final_flags, now_ms);
+        self.save_sync_flag_updates(&final_flags);
+
+        if outcome.changed {
+            let mut combined = outcome.merged_history;
+            combined.extend(self.history.read().clone());
+            let mut final_list: Vec<ClipboardItem> = dedupe_history(combined)
+                .into_iter()
+                .filter(|item| {
+                    let h = compute_dedupe_hash(item);
+                    match final_tombstones.get(&h) {
+                        Some(&deleted_at) => item.timestamp > deleted_at,
+                        None => true,
+                    }
+                })
+                .map(|mut item| {
+                    let h = compute_dedupe_hash(&item);
+                    if let Some(flag) = final_flags.get(&h) {
+                        item.pinned = flag.pinned;
+                        item.favorited = flag.favorited;
+                    }
+                    item
+                })
+                .collect();
+            final_list.sort_by(|a, b| {
+                b.pinned
+                    .cmp(&a.pinned)
+                    .then_with(|| b.favorited.cmp(&a.favorited))
+                    .then_with(|| b.timestamp.cmp(&a.timestamp))
+            });
+            self.apply_retention_and_sync(final_list);
+        }
+
+        let (synced_items, final_fp) = if had_concurrent_restore {
+            let latest_history = self.history.read().clone();
+            let count = write_local_device_snapshot(
+                &cycle_cfg,
+                &latest_history,
+                &final_tombstones,
+                &final_flags,
+            )?;
+            let filtered = crate::storage::folder_sync::filter_items_for_sync(
+                &latest_history,
+                cycle_cfg.scope,
+            );
+            let fp = crate::storage::folder_sync::compute_snapshot_fingerprint(
+                &filtered,
+                &final_tombstones,
+                &final_flags,
+            );
+            (count, fp)
+        } else {
+            (outcome.synced_items, outcome.outbound_fingerprint)
+        };
+
+        let remote_mtime = latest_remote_mtime(sync_path, &candidate.folder_sync.device_id);
+        {
+            let mut rt = self.sync_runtime.lock();
+            rt.last_sync_at = Some(now_ms);
+            rt.last_error = None;
+            rt.remote_devices = outcome.remote_devices;
+            rt.synced_items = synced_items;
+            rt.last_remote_mtime = remote_mtime;
+            rt.last_check_at = Some(std::time::Instant::now());
+            rt.last_written_fingerprint = Some(final_fp);
+        }
+        Ok((self.get_sync_status(), outcome.changed))
+    }
+
+    pub fn disable_folder_sync(&self, clear_passphrase: bool) -> Result<FolderSyncStatus, String> {
+        let mut next = self.settings.read().clone();
+        next.folder_sync.enabled = false;
+        self.db.lock().save_settings(&next)?;
+        *self.settings.write() = next;
+        if clear_passphrase {
+            self.delete_sync_passphrase();
+        }
+        {
+            let mut rt = self.sync_runtime.lock();
+            rt.last_error = None;
+            rt.last_remote_mtime = None;
+            rt.last_written_fingerprint = None;
+        }
+        Ok(self.get_sync_status())
+    }
+
+    pub fn run_folder_sync(&self) -> Result<(FolderSyncStatus, bool), String> {
+        if self
+            .sync_in_progress
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Ok((self.get_sync_status(), false));
+        }
+        let _guard = SyncInProgressGuard(&self.sync_in_progress);
+        self.restored_during_sync.lock().clear();
+
+        let cfg = self.get_settings().folder_sync;
+        if !cfg.enabled || cfg.sync_dir.is_empty() || cfg.device_id.is_empty() {
+            return Err("Folder sync is not enabled".to_string());
+        }
+        let pass = self
+            .load_sync_passphrase()?
+            .ok_or_else(|| "Sync passphrase not configured".to_string())?;
+        let prev_fp = self.sync_runtime.lock().last_written_fingerprint.clone();
+
+        // Snapshot state before doing filesystem I/O or PBKDF2 so no locks are held across I/O.
+        let local_history = self.history.read().clone();
+        let local_tombstones = self.load_sync_tombstones();
+        let local_flags = self.load_sync_flag_updates();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let sync_path = Path::new(&cfg.sync_dir);
+
+        let cycle_cfg = SyncCycleConfig {
+            sync_dir: sync_path,
+            device_id: &cfg.device_id,
+            scope: &cfg.scope,
+            passphrase: &pass,
+            iterations: DEFAULT_PBKDF2_ITERATIONS,
+            now_ms,
+            last_written_fingerprint: prev_fp.as_deref(),
+        };
+        let outcome = match run_folder_sync_cycle(
+            &cycle_cfg,
+            &local_history,
+            &local_tombstones,
+            &local_flags,
+        ) {
+            Ok(out) => out,
+            Err(e) => {
+                let mut rt = self.sync_runtime.lock();
+                rt.last_error = Some(e.clone());
+                rt.last_check_at = Some(std::time::Instant::now());
+                return Err(e);
+            }
+        };
+
+        // Re-merge tombstones while honoring any Undo (`restore_items`) performed in flight.
+        let restored_set = std::mem::take(&mut *self.restored_during_sync.lock());
+        let (final_tombstones, had_concurrent_restore) = merge_post_sync_tombstones(
+            self.load_sync_tombstones(),
+            outcome.merged_tombstones,
+            &restored_set,
+            now_ms,
+        );
+        self.save_sync_tombstones(&final_tombstones);
+
+        let mut final_flags = self.load_sync_flag_updates();
+        for (hash, f) in outcome.merged_flag_updates {
+            let replace = match final_flags.get(&hash) {
+                Some(cur) => f.updated_at > cur.updated_at,
+                None => true,
+            };
+            if replace {
+                final_flags.insert(hash, f);
+            }
+        }
+        prune_flag_updates(&mut final_flags, now_ms);
+        self.save_sync_flag_updates(&final_flags);
+
+        if outcome.changed {
+            let mut combined = outcome.merged_history;
+            combined.extend(self.history.read().clone());
+            let mut final_list: Vec<ClipboardItem> = dedupe_history(combined)
+                .into_iter()
+                .filter(|item| {
+                    let h = compute_dedupe_hash(item);
+                    match final_tombstones.get(&h) {
+                        Some(&deleted_at) => item.timestamp > deleted_at,
+                        None => true,
+                    }
+                })
+                .map(|mut item| {
+                    let h = compute_dedupe_hash(&item);
+                    if let Some(flag) = final_flags.get(&h) {
+                        item.pinned = flag.pinned;
+                        item.favorited = flag.favorited;
+                    }
+                    item
+                })
+                .collect();
+            final_list.sort_by(|a, b| {
+                b.pinned
+                    .cmp(&a.pinned)
+                    .then_with(|| b.favorited.cmp(&a.favorited))
+                    .then_with(|| b.timestamp.cmp(&a.timestamp))
+            });
+            self.apply_retention_and_sync(final_list);
+        }
+
+        // Immediately rewrite own snapshot when a concurrent Undo happened so peers
+        // never ingest the stale tombstone written before Undo finished.
+        let (synced_items, final_fp) = if had_concurrent_restore {
+            let latest_history = self.history.read().clone();
+            let count = write_local_device_snapshot(
+                &cycle_cfg,
+                &latest_history,
+                &final_tombstones,
+                &final_flags,
+            )?;
+            let filtered = crate::storage::folder_sync::filter_items_for_sync(
+                &latest_history,
+                cycle_cfg.scope,
+            );
+            let fp = crate::storage::folder_sync::compute_snapshot_fingerprint(
+                &filtered,
+                &final_tombstones,
+                &final_flags,
+            );
+            (count, fp)
+        } else {
+            (outcome.synced_items, outcome.outbound_fingerprint)
+        };
+
+        let remote_mtime = latest_remote_mtime(sync_path, &cfg.device_id);
+        {
+            let mut rt = self.sync_runtime.lock();
+            rt.last_sync_at = Some(now_ms);
+            rt.last_error = None;
+            rt.remote_devices = outcome.remote_devices;
+            rt.synced_items = synced_items;
+            rt.last_remote_mtime = remote_mtime;
+            rt.last_check_at = Some(std::time::Instant::now());
+            rt.last_written_fingerprint = Some(final_fp);
+        }
+
+        Ok((self.get_sync_status(), outcome.changed))
+    }
+
+    pub fn run_folder_sync_if_due(&self) -> Option<Vec<ClipboardItem>> {
+        let cfg = self.get_settings().folder_sync;
+        if !cfg.enabled
+            || cfg.sync_dir.is_empty()
+            || cfg.device_id.is_empty()
+            || !self.has_sync_passphrase()
+        {
+            return None;
+        }
+        let remote_mtime = latest_remote_mtime(Path::new(&cfg.sync_dir), &cfg.device_id);
+        let due = {
+            let rt = self.sync_runtime.lock();
+            match rt.last_check_at {
+                None => true,
+                Some(last) => {
+                    remote_mtime != rt.last_remote_mtime
+                        || last.elapsed()
+                            >= std::time::Duration::from_secs(
+                                (cfg.interval_minutes.max(1) as u64) * 60,
+                            )
+                }
+            }
+        };
+        if !due {
+            return None;
+        }
+        match self.run_folder_sync() {
+            Ok((_, true)) => Some(self.get_history_summaries()),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::dedupe_history;
+    use super::{dedupe_history, resolve_data_dir_from};
     use crate::models::ClipboardItem;
 
     fn item(id: &str, content: &str, ts: i64) -> ClipboardItem {
         ClipboardItem {
             id: id.to_string(),
+            title: None,
             content: content.to_string(),
             html: None,
             rtf: None,
+            has_html: false,
+            has_rtf: false,
             item_type: "text".to_string(),
             timestamp: ts,
             pinned: false,
@@ -1480,5 +2410,103 @@ mod tests {
         let out = dedupe_history(vec![fresh, fav, pinned]);
         let ids: Vec<&str> = out.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, vec!["p", "f", "n"]);
+    }
+
+    #[test]
+    fn resolve_data_dir_detects_portable_triggers() {
+        let base = std::env::temp_dir().join(format!("cm-port-test-{}", uuid::Uuid::new_v4()));
+        let exe_dir = base.join("app");
+        let default_dir = base.join("appdata");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+
+        let (d0, p0) = resolve_data_dir_from(Some(&exe_dir), false, default_dir.clone());
+        assert!(!p0);
+        assert_eq!(d0, default_dir);
+
+        let (d1, p1) = resolve_data_dir_from(Some(&exe_dir), true, default_dir.clone());
+        assert!(p1);
+        assert_eq!(d1, exe_dir.join("portable-data"));
+
+        std::fs::write(exe_dir.join("portable.flag"), b"").unwrap();
+        let (d2, p2) = resolve_data_dir_from(Some(&exe_dir), false, default_dir.clone());
+        assert!(p2);
+        assert_eq!(d2, exe_dir.join("portable-data"));
+
+        std::fs::remove_file(exe_dir.join("portable.flag")).unwrap();
+        std::fs::create_dir_all(exe_dir.join("portable-data")).unwrap();
+        let (d3, p3) = resolve_data_dir_from(Some(&exe_dir), false, default_dir);
+        assert!(p3);
+        assert_eq!(d3, exe_dir.join("portable-data"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clipboard_item_to_summary_strips_large_rich_text_and_keeps_flags() {
+        use crate::models::MAX_SUMMARY_RICH_BYTES;
+
+        let mut large = item("large", "plain preview", 100);
+        large.html = Some("x".repeat(MAX_SUMMARY_RICH_BYTES + 10));
+        large.rtf = Some("y".repeat(MAX_SUMMARY_RICH_BYTES + 10));
+        let large_summary = large.to_summary();
+        assert!(large_summary.has_html);
+        assert!(large_summary.has_rtf);
+        assert!(large_summary.html.is_none());
+        assert!(large_summary.rtf.is_none());
+
+        let mut small = item("small", "plain preview", 200);
+        small.html = Some("<b>hi</b>".to_string());
+        small.rtf = Some(r"{\rtf1 hi}".to_string());
+        let small_summary = small.to_summary();
+        assert!(small_summary.has_html);
+        assert!(small_summary.has_rtf);
+        assert_eq!(small_summary.html.as_deref(), Some("<b>hi</b>"));
+        assert_eq!(small_summary.rtf.as_deref(), Some(r"{\rtf1 hi}"));
+    }
+
+    #[test]
+    fn post_sync_tombstone_merge_respects_concurrent_undo() {
+        use super::merge_post_sync_tombstones;
+        use std::collections::{HashMap, HashSet};
+
+        let mut current_db = HashMap::new();
+        current_db.insert("kept_deleted".to_string(), 5000);
+
+        let mut incoming = HashMap::new();
+        incoming.insert("undone_hash".to_string(), 4000);
+        incoming.insert("remote_deleted".to_string(), 4500);
+
+        let mut restored = HashSet::new();
+        restored.insert("undone_hash".to_string());
+
+        let (merged, skipped) = merge_post_sync_tombstones(current_db, incoming, &restored, 6000);
+        assert!(skipped);
+        assert!(!merged.contains_key("undone_hash"));
+        assert_eq!(merged.get("kept_deleted"), Some(&5000));
+        assert_eq!(merged.get("remote_deleted"), Some(&4500));
+    }
+
+    #[test]
+    fn bump_items_past_tombstones_defeats_peer_tombstones_for_undo_and_backup_import() {
+        use super::bump_items_past_tombstones;
+        use crate::storage::db::compute_dedupe_hash;
+        use std::collections::HashMap;
+
+        let mut undo_item = item("u1", "restored by undo", 1000);
+        let import_victim = item("b1", "previously deleted backup item", 1000);
+        let import_untouched = item("b2", "never deleted backup item", 1000);
+
+        let mut tombs = HashMap::new();
+        tombs.insert(compute_dedupe_hash(&import_victim), 5000);
+
+        // Undo force-bumps even when local tombstone map doesn't contain a peer's tombstone yet.
+        bump_items_past_tombstones(std::slice::from_mut(&mut undo_item), &tombs, 6000, true);
+        assert_eq!(undo_item.timestamp, 6000);
+
+        // Backup import bumps only entries defeated by an existing tombstone.
+        let mut imported = vec![import_victim, import_untouched];
+        bump_items_past_tombstones(&mut imported, &tombs, 4000, false);
+        assert_eq!(imported[0].timestamp, 5001);
+        assert_eq!(imported[1].timestamp, 1000);
     }
 }

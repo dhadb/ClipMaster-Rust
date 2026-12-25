@@ -25,17 +25,25 @@ pub const THUMBNAIL_EDGE: u32 = 256;
 pub const MAX_THUMBNAIL_BYTES: usize = 256 * 1024;
 pub const MAX_TAGS: usize = 8;
 pub const MAX_TAG_LENGTH: usize = 24;
+pub const MAX_TITLE_LENGTH: usize = 80;
+pub const MAX_CUSTOM_REDACTOR_RULES: usize = 32;
 pub const MAX_COPY_TIMESTAMPS: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardItem {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rtf: Option<String>,
+    #[serde(default)]
+    pub has_html: bool,
+    #[serde(default)]
+    pub has_rtf: bool,
     #[serde(rename = "type")]
     pub item_type: String,
     pub timestamp: i64,
@@ -63,6 +71,31 @@ pub struct ClipboardItem {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_text: Option<String>,
+}
+
+pub const MAX_SUMMARY_RICH_BYTES: usize = 4096;
+
+impl ClipboardItem {
+    /// Return a slim copy suitable for list IPC broadcasts: preserves
+    /// `has_html`/`has_rtf` flags while dropping oversized raw HTML/RTF bodies.
+    pub fn to_summary(&self) -> Self {
+        let mut s = self.clone();
+        s.has_html = self.has_html || self.html.as_ref().is_some_and(|h| !h.is_empty());
+        s.has_rtf = self.has_rtf || self.rtf.as_ref().is_some_and(|r| !r.is_empty());
+        if s.html
+            .as_ref()
+            .is_some_and(|h| h.len() > MAX_SUMMARY_RICH_BYTES)
+        {
+            s.html = None;
+        }
+        if s.rtf
+            .as_ref()
+            .is_some_and(|r| r.len() > MAX_SUMMARY_RICH_BYTES)
+        {
+            s.rtf = None;
+        }
+        s
+    }
 }
 
 fn default_copy_count() -> i64 {
@@ -113,6 +146,26 @@ fn default_ide_path_mode() -> String {
     "forward-slash".to_string()
 }
 
+fn default_quick_paste_position() -> String {
+    "cursor-monitor".to_string()
+}
+
+fn default_custom_replacement() -> String {
+    "[REDACTED]".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomRedactorRule {
+    pub id: String,
+    pub name: String,
+    pub pattern: String,
+    #[serde(default = "default_custom_replacement")]
+    pub replacement: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 pub fn default_markdown_assets_dir() -> String {
     dirs::picture_dir()
         .or_else(dirs::home_dir)
@@ -149,6 +202,8 @@ pub struct RedactorRules {
     pub ip_addresses: bool,
     #[serde(default = "default_true")]
     pub user_paths: bool,
+    #[serde(default)]
+    pub custom_rules: Vec<CustomRedactorRule>,
 }
 
 impl Default for RedactorRules {
@@ -164,6 +219,7 @@ impl Default for RedactorRules {
             id_numbers: true,
             ip_addresses: true,
             user_paths: true,
+            custom_rules: Vec::new(),
         }
     }
 }
@@ -208,6 +264,56 @@ fn default_update_interval_hours() -> u32 {
     24
 }
 
+fn default_sync_scope() -> String {
+    "favorites-and-templates".to_string()
+}
+
+fn default_sync_interval_minutes() -> u32 {
+    5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSyncSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub sync_dir: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default = "default_sync_scope")]
+    pub scope: String,
+    #[serde(default = "default_sync_interval_minutes")]
+    pub interval_minutes: u32,
+}
+
+impl Default for FolderSyncSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            sync_dir: String::new(),
+            device_id: String::new(),
+            scope: default_sync_scope(),
+            interval_minutes: default_sync_interval_minutes(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSyncStatus {
+    pub enabled: bool,
+    pub sync_dir: String,
+    pub device_id: String,
+    pub scope: String,
+    pub interval_minutes: u32,
+    pub has_passphrase: bool,
+    pub last_sync_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub remote_devices: usize,
+    pub synced_items: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -217,6 +323,16 @@ pub struct Settings {
     pub clear_hotkey: String,
     #[serde(default = "default_redact_hotkey")]
     pub redact_hotkey: String,
+    #[serde(default)]
+    pub plain_paste_hotkey: String,
+    #[serde(default)]
+    pub pause_toggle_hotkey: String,
+    #[serde(default = "default_quick_paste_position")]
+    pub quick_paste_position: String,
+    #[serde(default)]
+    pub last_quick_x: Option<i32>,
+    #[serde(default)]
+    pub last_quick_y: Option<i32>,
     pub auto_start: bool,
     pub minimize_to_tray: bool,
     pub theme: String,
@@ -256,6 +372,8 @@ pub struct Settings {
     pub auto_clean_urls: bool,
     #[serde(default)]
     pub legacy_banner_dismissed: bool,
+    #[serde(default)]
+    pub folder_sync: FolderSyncSettings,
 }
 
 impl Default for Settings {
@@ -267,6 +385,11 @@ impl Default for Settings {
             search_hotkey: "Alt+Shift+F".to_string(),
             clear_hotkey: "Alt+Shift+Delete".to_string(),
             redact_hotkey: default_redact_hotkey(),
+            plain_paste_hotkey: String::new(),
+            pause_toggle_hotkey: String::new(),
+            quick_paste_position: default_quick_paste_position(),
+            last_quick_x: None,
+            last_quick_y: None,
             auto_start: false,
             minimize_to_tray: true,
             theme: "graphite".to_string(),
@@ -299,6 +422,7 @@ impl Default for Settings {
             context_paste: ContextPasteSettings::default(),
             auto_clean_urls: false,
             legacy_banner_dismissed: false,
+            folder_sync: FolderSyncSettings::default(),
         }
     }
 }
@@ -325,12 +449,30 @@ impl Settings {
         if self.search_hotkey.trim().is_empty() {
             self.search_hotkey = "Alt+Shift+F".to_string();
         }
-        if self.clear_hotkey.trim().is_empty() {
-            self.clear_hotkey = "Alt+Shift+Delete".to_string();
+        self.clear_hotkey = self.clear_hotkey.trim().to_string();
+        self.redact_hotkey = self.redact_hotkey.trim().to_string();
+        self.plain_paste_hotkey = self.plain_paste_hotkey.trim().to_string();
+        self.pause_toggle_hotkey = self.pause_toggle_hotkey.trim().to_string();
+        if !matches!(
+            self.quick_paste_position.as_str(),
+            "cursor-monitor" | "caret-or-cursor" | "center" | "remember-last"
+        ) {
+            self.quick_paste_position = default_quick_paste_position();
         }
-        if self.redact_hotkey.trim().is_empty() {
-            self.redact_hotkey = default_redact_hotkey();
+        self.redactor_rules.custom_rules =
+            sanitize_custom_redactor_rules(self.redactor_rules.custom_rules);
+        self.folder_sync.sync_dir = self.folder_sync.sync_dir.trim().to_string();
+        self.folder_sync.device_id = self
+            .folder_sync
+            .device_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(32)
+            .collect();
+        if self.folder_sync.scope != "all-text" {
+            self.folder_sync.scope = default_sync_scope();
         }
+        self.folder_sync.interval_minutes = self.folder_sync.interval_minutes.clamp(1, 1440);
         if !matches!(
             self.context_paste.ide_path_mode.as_str(),
             "off" | "forward-slash" | "quoted" | "forward-slash-quoted"
@@ -493,6 +635,53 @@ pub fn normalize_tags(input: &[String]) -> Vec<String> {
     out
 }
 
+pub fn normalize_title(input: Option<&str>) -> Option<String> {
+    let raw = input?;
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if (c as u32) < 0x20 { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_TITLE_LENGTH)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+pub fn sanitize_custom_redactor_rules(input: Vec<CustomRedactorRule>) -> Vec<CustomRedactorRule> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for mut r in input {
+        r.id = r.id.trim().chars().take(64).collect();
+        if r.id.is_empty() {
+            r.id = uuid::Uuid::new_v4().to_string();
+        }
+        if !seen.insert(r.id.clone()) {
+            continue;
+        }
+        r.name = r.name.trim().chars().take(40).collect();
+        r.pattern = r.pattern.trim().chars().take(240).collect();
+        r.replacement = r.replacement.trim().chars().take(64).collect();
+        if r.replacement.is_empty() {
+            r.replacement = default_custom_replacement();
+        }
+        if r.name.is_empty() || r.pattern.is_empty() || regex::Regex::new(&r.pattern).is_err() {
+            continue;
+        }
+        out.push(r);
+        if out.len() >= MAX_CUSTOM_REDACTOR_RULES {
+            break;
+        }
+    }
+    out
+}
+
 pub fn normalize_workspace(input: Option<&str>) -> Option<String> {
     let raw = input?;
     let cleaned: String = raw
@@ -535,6 +724,8 @@ pub struct StorageHealth {
     pub load_failed: bool,
     pub trimmed_on_save: usize,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub portable_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -643,6 +834,14 @@ pub struct HotkeyStatus {
     pub redact_hotkey: String,
     #[serde(default)]
     pub redact_hotkey_active: bool,
+    #[serde(default)]
+    pub plain_paste_hotkey: String,
+    #[serde(default)]
+    pub plain_paste_hotkey_active: bool,
+    #[serde(default)]
+    pub pause_toggle_hotkey: String,
+    #[serde(default)]
+    pub pause_toggle_hotkey_active: bool,
     pub is_coexistence_mode: bool,
     pub conflict_message: Option<String>,
 }
@@ -650,6 +849,8 @@ pub struct HotkeyStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardItemDraft {
+    #[serde(default)]
+    pub title: Option<String>,
     pub content: String,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -662,6 +863,7 @@ pub struct ClipboardItemDraft {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateItemPatch {
+    pub title: Option<String>,
     pub content: Option<String>,
     pub tags: Option<Vec<String>>,
     pub workspace: Option<String>,
@@ -686,6 +888,8 @@ pub struct CopyOptions {
     pub apply_context_transform: Option<bool>,
     #[serde(default)]
     pub raw_template: bool,
+    #[serde(default)]
+    pub template_inputs: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -758,12 +962,26 @@ pub struct PasteQueueState {
     pub entries: Vec<PasteQueueEntrySummary>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplatePromptField {
+    pub key: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TemplateRenderResult {
     pub is_template: bool,
     pub rendered: String,
     pub variables: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<TemplatePromptField>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -771,4 +989,59 @@ pub struct TemplateRenderResult {
 pub struct ContextPasteNotice {
     pub target_app: String,
     pub rule_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageMaskRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// "mosaic" | "blur" | "solid"
+    pub style: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrSensitiveRegion {
+    pub kind: String,
+    pub label: String,
+    pub text: String,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageRedactionResult {
+    pub copied: bool,
+    pub pasted: bool,
+    pub new_item_id: Option<String>,
+    pub history: Vec<ClipboardItem>,
+}
+
+/// Resolve whether backend-originated user-facing strings should use English.
+/// Explicit `en*` => true, explicit `zh*` => false, `system` => Windows UI
+/// language (Chinese primary lang => false, otherwise true). Non-Windows falls
+/// back to Chinese to match the app's Chinese-first default.
+pub fn is_english_language(language: &str) -> bool {
+    let lower = language.trim().to_ascii_lowercase();
+    if lower.starts_with("en") {
+        return true;
+    }
+    if lower.starts_with("zh") {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let lang_id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+        (lang_id & 0x3ff) != 0x04
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }

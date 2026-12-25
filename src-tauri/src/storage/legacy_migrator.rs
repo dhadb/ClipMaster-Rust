@@ -394,7 +394,10 @@ pub fn migrate_legacy_dir(
 
             items.push(ClipboardItem {
                 id: uuid::Uuid::new_v4().to_string(),
+                title: None,
                 content: content.to_string(),
+                has_html: html.is_some(),
+                has_rtf: rtf.is_some(),
                 html,
                 rtf,
                 item_type,

@@ -4,10 +4,10 @@ pub mod storage;
 pub mod win32;
 
 use crate::core::commands;
-use crate::core::redactor::{redact_panic_payload, redact_text};
+use crate::core::redactor::{redact_panic_payload, redact_text_localized};
 use crate::core::state::AppState;
 use crate::core::updater;
-use crate::models::{HotkeyStatus, Settings};
+use crate::models::{is_english_language, HotkeyStatus, Settings};
 use crate::win32::clipboard_monitor::start_clipboard_listener;
 use crate::win32::ocr::OcrWorker;
 use crate::win32::quick_paste::send_targeted_paste;
@@ -49,11 +49,68 @@ pub fn apply_window_vibrancy(window: &WebviewWindow, enabled: bool, theme: &str)
     }
 }
 
+struct SuppressMoveGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for SuppressMoveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub fn compute_quick_position_for_window(
+    win: &tauri::WebviewWindow,
+    state: &AppState,
+) -> Option<(i32, i32)> {
+    let settings = state.get_settings();
+    let saved =
+        (*state.last_quick_pos.lock()).or_else(|| settings.last_quick_x.zip(settings.last_quick_y));
+    // Resolve DPI from the target monitor rather than the hidden window's previous monitor.
+    let target_anchor =
+        crate::win32::window_position::anchor_point_for_mode(&settings.quick_paste_position, saved);
+    let scale = target_anchor
+        .and_then(|(ax, ay)| {
+            win.available_monitors().ok().and_then(|monitors| {
+                monitors.into_iter().find_map(|m| {
+                    let mp = m.position();
+                    let ms = m.size();
+                    let in_x = ax >= mp.x && ax < mp.x + ms.width as i32;
+                    let in_y = ay >= mp.y && ay < mp.y + ms.height as i32;
+                    (in_x && in_y).then(|| m.scale_factor())
+                })
+            })
+        })
+        .unwrap_or_else(|| win.scale_factor().unwrap_or(1.0));
+    let phys_w = ((settings.window_width.max(480)) as f64 * scale).round() as i32;
+    let phys_h = ((settings.window_height.max(640)) as f64 * scale).round() as i32;
+    crate::win32::window_position::compute_quick_paste_position(
+        &settings.quick_paste_position,
+        phys_w,
+        phys_h,
+        saved,
+    )
+}
+
 pub fn apply_window_mode(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
+    apply_window_mode_at(app, state, mode, None);
+}
+
+pub fn apply_window_mode_at(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    mode: &str,
+    phys_pos: Option<(i32, i32)>,
+) {
     let normalized = if mode == "quick" { "quick" } else { "library" };
     *state.view_mode.write() = normalized.to_string();
 
     if let Some(win) = app.get_webview_window("main") {
+        // Ignore OS move notifications emitted by programmatic repositioning/centering
+        // so switching modes never clobbers the user's saved `remember-last` coordinates.
+        state
+            .suppress_move_record
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _move_guard = SuppressMoveGuard(&state.suppress_move_record);
+
         if win.is_maximized().unwrap_or(false) {
             let _ = win.unmaximize();
         }
@@ -70,9 +127,18 @@ pub fn apply_window_mode(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
             (1100.0, 720.0, 860.0, 580.0, false)
         };
         let _ = win.set_min_size(Some(LogicalSize::new(min_w, min_h)));
+        // Move to the target monitor first so subsequent logical sizing uses the target DPI,
+        // then re-apply position in case WM_DPICHANGED shifted the frame during resize.
+        if let Some((x, y)) = phys_pos {
+            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        }
         let _ = win.set_size(LogicalSize::new(target_w, target_h));
         let _ = win.set_always_on_top(on_top);
-        let _ = win.center();
+        if let Some((x, y)) = phys_pos {
+            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        } else {
+            let _ = win.center();
+        }
         let _ = app.emit("window-mode", normalized);
     }
 }
@@ -83,9 +149,14 @@ pub fn show_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
         if !already_visible {
             state.foreground.capture_quick_paste_target();
         }
+        let pos = if mode == "quick" {
+            compute_quick_position_for_window(&win, state)
+        } else {
+            None
+        };
         let target = state.foreground.peek_quick_paste_target();
         let _ = app.emit("active-target-changed", &target);
-        apply_window_mode(app, state, mode);
+        apply_window_mode_at(app, state, mode, pos);
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -95,6 +166,9 @@ pub fn show_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
 pub fn toggle_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
     if let Some(win) = app.get_webview_window("main") {
         if win.is_visible().unwrap_or(false) {
+            if *state.view_mode.read() == "quick" {
+                state.flush_quick_window_position();
+            }
             state.foreground.clear_quick_paste_target();
             let _ = win.hide();
         } else {
@@ -113,7 +187,10 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
     let search_hk = normalize_shortcut(&settings.search_hotkey);
     let clear_hk = normalize_shortcut(&settings.clear_hotkey);
     let redact_hk = normalize_shortcut(&settings.redact_hotkey);
+    let plain_paste_hk = normalize_shortcut(&settings.plain_paste_hotkey);
+    let pause_toggle_hk = normalize_shortcut(&settings.pause_toggle_hotkey);
 
+    let is_en = is_english_language(&settings.language);
     let main_ok = {
         let app_handle = app.clone();
         gs.on_shortcut(main_hk.as_str(), move |_app, _shortcut, event| {
@@ -126,7 +203,11 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
         .is_ok()
     };
     if !main_ok {
-        conflicts.push(format!("{} (可能被其他程序占用)", settings.hotkey));
+        conflicts.push(if is_en {
+            format!("{} (may be in use by another app)", settings.hotkey)
+        } else {
+            format!("{} (可能被其他程序占用)", settings.hotkey)
+        });
     }
 
     let search_ok = {
@@ -145,34 +226,78 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
         conflicts.push(settings.search_hotkey.clone());
     }
 
-    let clear_ok = {
+    let clear_ok = if clear_hk.is_empty() {
+        false
+    } else {
         let app_handle = app.clone();
-        gs.on_shortcut(clear_hk.as_str(), move |_app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
-                    let history = st.clear_history(false);
-                    let _ = app_handle.emit("history-updated", &history);
+        let ok = gs
+            .on_shortcut(clear_hk.as_str(), move |_app, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                        let history = st.clear_history(false);
+                        let _ = app_handle.emit(
+                            "history-updated",
+                            crate::core::state::summarize_history(&history),
+                        );
+                    }
                 }
-            }
-        })
-        .is_ok()
+            })
+            .is_ok();
+        if !ok {
+            conflicts.push(settings.clear_hotkey.clone());
+        }
+        ok
     };
-    if !clear_ok {
-        conflicts.push(settings.clear_hotkey.clone());
-    }
 
-    let redact_ok = {
+    let redact_ok = if redact_hk.is_empty() {
+        false
+    } else {
         let app_handle = app.clone();
-        gs.on_shortcut(redact_hk.as_str(), move |_app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
-                    let target = st.foreground.current_external();
-                    let live = st.read_live_clipboard_text(None);
-                    if !live.trim().is_empty() {
-                        let rules = st.get_settings().redactor_rules;
-                        let result = redact_text(&live, &rules);
-                        if st.write_raw_text_silent(&result.redacted).is_ok() {
-                            let _ = app_handle.emit("redactor-pasted", &result);
+        let ok = gs
+            .on_shortcut(redact_hk.as_str(), move |_app, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                        let target = st.foreground.current_external();
+                        let live = st.read_live_clipboard_text(None);
+                        if !live.trim().is_empty() {
+                            let s = st.get_settings();
+                            let result = redact_text_localized(
+                                &live,
+                                &s.redactor_rules,
+                                is_english_language(&s.language),
+                            );
+                            if st.write_raw_text_silent(&result.redacted).is_ok() {
+                                let _ = app_handle.emit("redactor-pasted", &result);
+                                if let Some(fg) = target {
+                                    std::thread::spawn(move || {
+                                        std::thread::sleep(std::time::Duration::from_millis(60));
+                                        send_targeted_paste(&fg);
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .is_ok();
+        if !ok {
+            conflicts.push(settings.redact_hotkey.clone());
+        }
+        ok
+    };
+
+    let plain_paste_ok = if plain_paste_hk.is_empty() {
+        false
+    } else {
+        let app_handle = app.clone();
+        let ok = gs
+            .on_shortcut(plain_paste_hk.as_str(), move |_app, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                        let target = st.foreground.current_external();
+                        let live = st.read_live_clipboard_text(None);
+                        if !live.trim().is_empty() && st.write_raw_text_silent(&live).is_ok() {
+                            let _ = app_handle.emit("plain-pasted", ());
                             if let Some(fg) = target {
                                 std::thread::spawn(move || {
                                     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -182,13 +307,37 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
                         }
                     }
                 }
-            }
-        })
-        .is_ok()
+            })
+            .is_ok();
+        if !ok {
+            conflicts.push(settings.plain_paste_hotkey.clone());
+        }
+        ok
     };
-    if !redact_ok {
-        conflicts.push(settings.redact_hotkey.clone());
-    }
+
+    let pause_toggle_ok = if pause_toggle_hk.is_empty() {
+        false
+    } else {
+        let app_handle = app.clone();
+        let ok = gs
+            .on_shortcut(pause_toggle_hk.as_str(), move |_app, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                        let ps = if st.get_privacy_state().paused {
+                            st.resume_monitoring()
+                        } else {
+                            st.pause_monitoring("until-resume", None)
+                        };
+                        let _ = app_handle.emit("privacy-updated", &ps);
+                    }
+                }
+            })
+            .is_ok();
+        if !ok {
+            conflicts.push(settings.pause_toggle_hotkey.clone());
+        }
+        ok
+    };
 
     HotkeyStatus {
         hotkey: settings.hotkey.clone(),
@@ -199,11 +348,15 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
         clear_hotkey_active: clear_ok,
         redact_hotkey: settings.redact_hotkey.clone(),
         redact_hotkey_active: redact_ok,
+        plain_paste_hotkey: settings.plain_paste_hotkey.clone(),
+        plain_paste_hotkey_active: plain_paste_ok,
+        pause_toggle_hotkey: settings.pause_toggle_hotkey.clone(),
+        pause_toggle_hotkey_active: pause_toggle_ok,
         is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
         conflict_message: if conflicts.is_empty() {
             None
         } else {
-            Some(conflicts.join("、"))
+            Some(conflicts.join(if is_en { ", " } else { "、" }))
         },
     }
 }
@@ -224,7 +377,7 @@ struct TrayText {
 /// to English; `system` (the default) and any unrecognized value fall back to
 /// Chinese, matching the app's Chinese-first default.
 fn tray_text(language: &str) -> TrayText {
-    if language.to_ascii_lowercase().starts_with("en") {
+    if is_english_language(language) {
         TrayText {
             quick: "Quick Paste",
             library: "Open Library",
@@ -398,6 +551,25 @@ fn install_panic_hook(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let (boot_data_dir, boot_portable) = crate::core::state::resolve_data_dir();
+    if boot_portable && std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+        let wv2_dir = boot_data_dir.join("webview2");
+        let _ = std::fs::create_dir_all(&wv2_dir);
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", wv2_dir);
+    }
+    let log_target = if boot_portable {
+        let log_dir = boot_data_dir.join("logs");
+        let _ = std::fs::create_dir_all(&log_dir);
+        tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Folder {
+            path: log_dir,
+            file_name: Some("clipmaster".to_string()),
+        })
+    } else {
+        tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
+            file_name: Some("clipmaster".to_string()),
+        })
+    };
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(state) = app.try_state::<Arc<AppState>>() {
@@ -414,9 +586,7 @@ pub fn run() {
             tauri_plugin_log::Builder::new()
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                        file_name: Some("clipmaster".to_string()),
-                    }),
+                    log_target,
                 ])
                 .level(log::LevelFilter::Info)
                 // Cap log growth: roll the file at 5 MB and keep the 3 newest
@@ -452,7 +622,7 @@ pub fn run() {
             let ocr_state = state.clone();
             let ocr_worker = OcrWorker::start(Arc::new(move |item_id, text| {
                 if ocr_state.set_item_ocr(&item_id, text) {
-                    let _ = ocr_handle.emit("history-updated", ocr_state.get_history());
+                    let _ = ocr_handle.emit("history-updated", ocr_state.get_history_summaries());
                 }
             }));
             state.attach_ocr_worker(ocr_worker);
@@ -482,10 +652,23 @@ pub fn run() {
                             let _ = w.hide();
                         }
                     }
+                    WindowEvent::Moved(pos)
+                        if *win_state.view_mode.read() == "quick"
+                            && !win_state
+                                .suppress_move_record
+                                .load(std::sync::atomic::Ordering::SeqCst) =>
+                    {
+                        if let Some(w) = win_handle.get_webview_window("main") {
+                            if w.is_visible().unwrap_or(false) {
+                                *win_state.last_quick_pos.lock() = Some((pos.x, pos.y));
+                            }
+                        }
+                    }
                     WindowEvent::Focused(false) => {
                         // Auto-hide on blur ONLY in Quick Paste mode (keeps Library comfortable to work in!)
                         let in_quick = *win_state.view_mode.read() == "quick";
                         if in_quick && win_state.get_settings().minimize_to_tray {
+                            win_state.flush_quick_window_position();
                             win_state.foreground.clear_quick_paste_target();
                             if let Some(w) = win_handle.get_webview_window("main") {
                                 let _ = w.hide();
@@ -510,7 +693,7 @@ pub fn run() {
             start_clipboard_listener(Arc::new(move || {
                 let (hist_changed, priv_changed) = clip_state.handle_clipboard_update();
                 if hist_changed {
-                    let _ = clip_handle.emit("history-updated", clip_state.get_history());
+                    let _ = clip_handle.emit("history-updated", clip_state.get_history_summaries());
                 }
                 if priv_changed {
                     let _ = clip_handle.emit("privacy-updated", clip_state.get_privacy_state());
@@ -533,6 +716,20 @@ pub fn run() {
                     if bg_state.paste_queue.check_idle_timeout() {
                         let _ =
                             bg_handle.emit("paste-queue-updated", bg_state.paste_queue.snapshot());
+                    }
+                })
+                .ok();
+
+            // Dedicated folder-sync watcher thread so slow SMB/cloud drives
+            // never stall the 3s housekeeping loop.
+            let sync_handle = handle.clone();
+            let sync_state = state.clone();
+            std::thread::Builder::new()
+                .name("clipmaster-folder-sync".to_string())
+                .spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    if let Some(summaries) = sync_state.run_folder_sync_if_due() {
+                        let _ = sync_handle.emit("history-updated", &summaries);
                     }
                 })
                 .ok();
@@ -565,7 +762,7 @@ pub fn run() {
                             continue;
                         }
                         let current = upd_handle.package_info().version.to_string();
-                        match updater::fetch_latest(&current) {
+                        match updater::fetch_latest(&current, upd_state.portable_mode) {
                             Ok(info) => {
                                 if info.available {
                                     let _ = upd_handle.emit("update-available", &info);
@@ -588,6 +785,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_history,
+            commands::get_item_detail,
             commands::get_settings,
             commands::get_privacy_state,
             commands::get_app_version,
@@ -644,6 +842,15 @@ pub fn run() {
             commands::get_log_dir,
             commands::open_log_dir,
             commands::export_diagnostics,
+            commands::validate_regex,
+            commands::detect_image_sensitive_regions,
+            commands::apply_image_redaction,
+            commands::export_encrypted_backup,
+            commands::import_encrypted_backup,
+            commands::get_sync_status,
+            commands::configure_folder_sync,
+            commands::run_folder_sync,
+            commands::disable_folder_sync,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");

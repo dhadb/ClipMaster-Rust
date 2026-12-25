@@ -1,6 +1,6 @@
 use crate::models::{
-    ImageCacheCleanupResult, ImageInfoPayload, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_IMAGE_PIXELS,
-    MAX_THUMBNAIL_BYTES, THUMBNAIL_EDGE,
+    ImageCacheCleanupResult, ImageInfoPayload, ImageMaskRegion, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE,
+    MAX_IMAGE_PIXELS, MAX_THUMBNAIL_BYTES, THUMBNAIL_EDGE,
 };
 use crate::storage::crypto::AppCipher;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -354,5 +354,224 @@ impl ImagePipeline {
             }
         }
         (count, bytes)
+    }
+}
+
+/// Apply mosaic, box-blur, or solid dark masking regions to a PNG image without
+/// mutating any cached file on disk. Out-of-bounds rectangles are clamped cleanly.
+pub fn apply_image_masks(png_bytes: &[u8], regions: &[ImageMaskRegion]) -> Result<Vec<u8>, String> {
+    let mut img = image::load_from_memory(png_bytes)
+        .map_err(|e| format!("Failed to decode image for redaction: {e}"))?
+        .to_rgba8();
+    let (img_w, img_h) = img.dimensions();
+    if img_w == 0 || img_h == 0 || regions.is_empty() {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .map_err(|e| format!("Failed to encode image: {e}"))?;
+        return Ok(out);
+    }
+
+    for region in regions {
+        let x0 = region.x.min(img_w);
+        let y0 = region.y.min(img_h);
+        let x1 = region.x.saturating_add(region.width).min(img_w);
+        let y1 = region.y.saturating_add(region.height).min(img_h);
+        let rw = x1.saturating_sub(x0);
+        let rh = y1.saturating_sub(y0);
+        if rw == 0 || rh == 0 {
+            continue;
+        }
+
+        match region.style.as_str() {
+            "solid" => {
+                let fill = image::Rgba([18u8, 20u8, 26u8, 255u8]);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        img.put_pixel(x, y, fill);
+                    }
+                }
+            }
+            "blur" => {
+                // 2-pass separable box blur over the region (radius 8).
+                let radius: usize = 8;
+                let w = rw as usize;
+                let h = rh as usize;
+                let mut src = vec![[0u8; 4]; w * h];
+                let mut tmp = vec![[0u8; 4]; w * h];
+                for yy in 0..h {
+                    for xx in 0..w {
+                        src[yy * w + xx] = img.get_pixel(x0 + xx as u32, y0 + yy as u32).0;
+                    }
+                }
+                for _pass in 0..2 {
+                    // Horizontal pass
+                    for yy in 0..h {
+                        for xx in 0..w {
+                            let lo = xx.saturating_sub(radius);
+                            let hi = (xx + radius).min(w - 1);
+                            let mut acc = [0u32; 4];
+                            let count = (hi - lo + 1) as u32;
+                            for kx in lo..=hi {
+                                let p = src[yy * w + kx];
+                                acc[0] += p[0] as u32;
+                                acc[1] += p[1] as u32;
+                                acc[2] += p[2] as u32;
+                                acc[3] += p[3] as u32;
+                            }
+                            tmp[yy * w + xx] = [
+                                (acc[0] / count) as u8,
+                                (acc[1] / count) as u8,
+                                (acc[2] / count) as u8,
+                                (acc[3] / count) as u8,
+                            ];
+                        }
+                    }
+                    // Vertical pass
+                    for yy in 0..h {
+                        let lo = yy.saturating_sub(radius);
+                        let hi = (yy + radius).min(h - 1);
+                        let count = (hi - lo + 1) as u32;
+                        for xx in 0..w {
+                            let mut acc = [0u32; 4];
+                            for ky in lo..=hi {
+                                let p = tmp[ky * w + xx];
+                                acc[0] += p[0] as u32;
+                                acc[1] += p[1] as u32;
+                                acc[2] += p[2] as u32;
+                                acc[3] += p[3] as u32;
+                            }
+                            src[yy * w + xx] = [
+                                (acc[0] / count) as u8,
+                                (acc[1] / count) as u8,
+                                (acc[2] / count) as u8,
+                                (acc[3] / count) as u8,
+                            ];
+                        }
+                    }
+                }
+                for yy in 0..h {
+                    for xx in 0..w {
+                        img.put_pixel(
+                            x0 + xx as u32,
+                            y0 + yy as u32,
+                            image::Rgba(src[yy * w + xx]),
+                        );
+                    }
+                }
+            }
+            _ => {
+                // "mosaic" (default)
+                let block = (rw.min(rh) / 6).clamp(8, 20);
+                let mut by = y0;
+                while by < y1 {
+                    let by_end = (by + block).min(y1);
+                    let mut bx = x0;
+                    while bx < x1 {
+                        let bx_end = (bx + block).min(x1);
+                        let mut acc = [0u64; 4];
+                        let mut count = 0u64;
+                        for y in by..by_end {
+                            for x in bx..bx_end {
+                                let p = img.get_pixel(x, y).0;
+                                acc[0] += p[0] as u64;
+                                acc[1] += p[1] as u64;
+                                acc[2] += p[2] as u64;
+                                acc[3] += p[3] as u64;
+                                count += 1;
+                            }
+                        }
+                        let denom = count.max(1);
+                        let avg = image::Rgba([
+                            (acc[0] / denom) as u8,
+                            (acc[1] / denom) as u8,
+                            (acc[2] / denom) as u8,
+                            (acc[3] / denom) as u8,
+                        ]);
+                        for y in by..by_end {
+                            for x in bx..bx_end {
+                                img.put_pixel(x, y, avg);
+                            }
+                        }
+                        bx = bx_end;
+                    }
+                    by = by_end;
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(|e| format!("Failed to encode redacted PNG: {e}"))?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_png() -> Vec<u8> {
+        let mut img = image::RgbaImage::new(40, 40);
+        for y in 0..40 {
+            for x in 0..40 {
+                let v = if (x + y) % 2 == 0 { 255u8 } else { 0u8 };
+                img.put_pixel(x, y, image::Rgba([v, 100, 200 - v / 2, 255]));
+            }
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    #[test]
+    fn masks_inside_region_without_changing_outside_and_clamps_bounds() {
+        let orig_bytes = synthetic_png();
+        let orig = image::load_from_memory(&orig_bytes).unwrap().to_rgba8();
+
+        // Solid fill + out-of-bounds clamp
+        let solid_png = apply_image_masks(
+            &orig_bytes,
+            &[ImageMaskRegion {
+                x: 20,
+                y: 20,
+                width: 100,
+                height: 100,
+                style: "solid".to_string(),
+            }],
+        )
+        .unwrap();
+        let solid = image::load_from_memory(&solid_png).unwrap().to_rgba8();
+        assert_eq!(solid.get_pixel(5, 5), orig.get_pixel(5, 5));
+        assert_eq!(solid.get_pixel(30, 30).0, [18, 20, 26, 255]);
+
+        // Mosaic & blur execute without panic and preserve outside pixel
+        let multi = apply_image_masks(
+            &orig_bytes,
+            &[
+                ImageMaskRegion {
+                    x: 0,
+                    y: 0,
+                    width: 16,
+                    height: 16,
+                    style: "mosaic".to_string(),
+                },
+                ImageMaskRegion {
+                    x: 18,
+                    y: 0,
+                    width: 16,
+                    height: 16,
+                    style: "blur".to_string(),
+                },
+            ],
+        )
+        .unwrap();
+        let masked = image::load_from_memory(&multi).unwrap().to_rgba8();
+        assert_eq!(masked.get_pixel(5, 35), orig.get_pixel(5, 35));
+        assert_ne!(masked.get_pixel(0, 0), orig.get_pixel(0, 0));
+        assert_ne!(masked.get_pixel(20, 4), orig.get_pixel(20, 4));
     }
 }

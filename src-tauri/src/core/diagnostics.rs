@@ -26,21 +26,24 @@ pub fn is_secret_key(key: &str) -> bool {
             | "passwd"
             | "password"
             | "secret"
+            | "passphrase"
             | "credential"
             | "credentials"
     ) {
         return true;
     }
     // Prefixed credential fields such as `openaiApiKey`, `accessToken`,
-    // `clientSecret`, `privateKey`. These stems never terminate a hotkey field
-    // name (`hotkey`, `searchHotkey`, `redactHotkey`), so suffix matching is
-    // safe and does not over-redact hotkeys or things like `maxTokens`.
+    // `clientSecret`, `privateKey`, `syncPassphrase`. These stems never
+    // terminate a hotkey field name (`hotkey`, `searchHotkey`, `redactHotkey`),
+    // so suffix matching is safe and does not over-redact hotkeys or things
+    // like `maxTokens`.
     const SECRET_SUFFIXES: &[&str] = &[
         "apikey",
         "token",
         "secret",
         "password",
         "passwd",
+        "passphrase",
         "credential",
         "credentials",
         "privatekey",
@@ -164,6 +167,9 @@ mod tests {
         assert!(is_secret_key("client-secret"));
         assert!(is_secret_key("password"));
         assert!(is_secret_key("privateKey"));
+        assert!(is_secret_key("passphrase"));
+        assert!(is_secret_key("syncPassphrase"));
+        assert!(is_secret_key("backup_passphrase"));
         assert!(!is_secret_key("hotkey"));
         assert!(!is_secret_key("searchHotkey"));
         assert!(!is_secret_key("redactHotkey"));

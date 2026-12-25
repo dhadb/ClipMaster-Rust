@@ -34,6 +34,8 @@ pub struct UpdateInfo {
     pub asset_url: Option<String>,
     pub checksums_url: Option<String>,
     pub html_url: Option<String>,
+    #[serde(default)]
+    pub is_portable_asset: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +179,13 @@ fn pick_setup_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> 
     })
 }
 
+fn pick_portable_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> {
+    assets.iter().find(|a| {
+        let name = a["name"].as_str().unwrap_or("").to_lowercase();
+        name.ends_with(".exe") && name.contains("portable")
+    })
+}
+
 fn pick_checksums_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> {
     assets.iter().find(|a| {
         a["name"]
@@ -187,14 +196,26 @@ fn pick_checksums_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Val
 }
 
 /// Build an `UpdateInfo` from a GitHub "latest release" JSON payload.
-pub fn parse_release(json: &serde_json::Value, current_version: &str) -> UpdateInfo {
+pub fn parse_release(
+    json: &serde_json::Value,
+    current_version: &str,
+    is_portable: bool,
+) -> UpdateInfo {
     let tag = json["tag_name"].as_str().unwrap_or("");
     let latest = tag.trim_start_matches(['v', 'V']).to_string();
     let body = json["body"].as_str().unwrap_or("");
     let (notes_zh, notes_en) = split_notes(body);
     let assets = json["assets"].as_array().cloned().unwrap_or_default();
 
-    let setup = pick_setup_asset(&assets);
+    let (chosen, is_portable_asset) = if is_portable {
+        if let Some(p) = pick_portable_asset(&assets) {
+            (Some(p), true)
+        } else {
+            (pick_setup_asset(&assets), false)
+        }
+    } else {
+        (pick_setup_asset(&assets), false)
+    };
     let checksums = pick_checksums_asset(&assets);
 
     let latest_opt = if latest.is_empty() {
@@ -213,12 +234,13 @@ pub fn parse_release(json: &serde_json::Value, current_version: &str) -> UpdateI
         published_at: json["published_at"].as_str().map(|s| s.to_string()),
         notes_zh,
         notes_en,
-        asset_name: setup.and_then(|a| a["name"].as_str().map(|s| s.to_string())),
-        asset_size: setup.and_then(|a| a["size"].as_u64()),
-        asset_url: setup.and_then(|a| a["browser_download_url"].as_str().map(|s| s.to_string())),
+        asset_name: chosen.and_then(|a| a["name"].as_str().map(|s| s.to_string())),
+        asset_size: chosen.and_then(|a| a["size"].as_u64()),
+        asset_url: chosen.and_then(|a| a["browser_download_url"].as_str().map(|s| s.to_string())),
         checksums_url: checksums
             .and_then(|a| a["browser_download_url"].as_str().map(|s| s.to_string())),
         html_url: json["html_url"].as_str().map(|s| s.to_string()),
+        is_portable_asset,
     }
 }
 
@@ -306,7 +328,7 @@ fn atom_first_capture(re: &str, text: &str) -> Option<String> {
 
 /// Fallback for when the GitHub REST API is rate-limited/unavailable: parse the
 /// public releases Atom feed and construct the conventional asset URLs.
-fn parse_atom(atom: &str, current_version: &str) -> Result<UpdateInfo, String> {
+fn parse_atom(atom: &str, current_version: &str, is_portable: bool) -> Result<UpdateInfo, String> {
     let entry = atom
         .split("<entry>")
         .nth(1)
@@ -332,7 +354,11 @@ fn parse_atom(atom: &str, current_version: &str) -> Result<UpdateInfo, String> {
     let text = html_to_text(&unescape_html(&raw_content));
     let (notes_zh, notes_en) = split_notes(&text);
 
-    let asset_name = format!("ClipMaster_{version}_x64-setup.exe");
+    let asset_name = if is_portable {
+        format!("ClipMaster_{version}_x64-portable.exe")
+    } else {
+        format!("ClipMaster_{version}_x64-setup.exe")
+    };
     // Use the real tag (which may or may not carry a leading `v`) in the URL.
     let base = format!("https://github.com/{REPO}/releases/download/{tag}/");
 
@@ -348,25 +374,28 @@ fn parse_atom(atom: &str, current_version: &str) -> Result<UpdateInfo, String> {
         asset_url: Some(format!("{base}{asset_name}")),
         checksums_url: Some(format!("{base}checksums.sha256")),
         html_url,
+        is_portable_asset: is_portable,
     })
 }
 
 /// Fetch and parse the latest GitHub release for the current version.
 /// Uses the REST API first; if it is rate-limited or unreachable, falls back to
 /// the public releases Atom feed so the check still works.
-pub fn fetch_latest(current_version: &str) -> Result<UpdateInfo, String> {
+pub fn fetch_latest(current_version: &str, is_portable: bool) -> Result<UpdateInfo, String> {
     let agent = agent();
     let api_result = fetch_text(&agent, LATEST_URL)
         .and_then(|body| {
             serde_json::from_str::<serde_json::Value>(&body)
                 .map_err(|e| format!("invalid release JSON: {e}"))
         })
-        .map(|json| parse_release(&json, current_version));
+        .map(|json| parse_release(&json, current_version, is_portable));
 
     match api_result {
         Ok(info) => Ok(info),
         Err(api_err) => {
-            match fetch_text(&agent, ATOM_URL).and_then(|body| parse_atom(&body, current_version)) {
+            match fetch_text(&agent, ATOM_URL)
+                .and_then(|body| parse_atom(&body, current_version, is_portable))
+            {
                 Ok(info) => Ok(info),
                 Err(atom_err) => Err(format!("{api_err}; atom fallback failed: {atom_err}")),
             }
@@ -598,13 +627,15 @@ mod tests {
                 "body": "# ClipMaster Rust 2.1.0\n\n## 中文\n\n性能优化。\n\n## English\n\nPerformance.\n",
                 "assets": [
                     {"name":"ClipMaster_2.1.0_x64-setup.exe","size":3159127,"browser_download_url":"https://github.com/x/setup.exe"},
+                    {"name":"ClipMaster_2.1.0_x64-portable.exe","size":2800000,"browser_download_url":"https://github.com/x/portable.exe"},
                     {"name":"checksums.sha256","size":197,"browser_download_url":"https://github.com/x/checksums.sha256"}
                 ]
             }"##,
         )
         .unwrap();
-        let info = parse_release(&json, "2.0.0");
+        let info = parse_release(&json, "2.0.0", false);
         assert!(info.available);
+        assert!(!info.is_portable_asset);
         assert_eq!(info.latest_version.as_deref(), Some("2.1.0"));
         assert_eq!(
             info.asset_name.as_deref(),
@@ -615,16 +646,25 @@ mod tests {
         assert!(info.notes_zh.as_deref().unwrap().contains("性能优化"));
         assert!(info.notes_en.as_deref().unwrap().contains("Performance"));
 
+        let portable = parse_release(&json, "2.0.0", true);
+        assert!(portable.is_portable_asset);
+        assert_eq!(
+            portable.asset_name.as_deref(),
+            Some("ClipMaster_2.1.0_x64-portable.exe")
+        );
+        assert_eq!(portable.asset_size, Some(2800000));
+
         // Same version → not available
-        let same = parse_release(&json, "2.1.0");
+        let same = parse_release(&json, "2.1.0", false);
         assert!(!same.available);
     }
 
     #[test]
     fn parse_atom_fixture() {
         let atom = r#"<feed><entry><id>tag:github.com,2008:Repository/1/v2.1.0</id><updated>2026-12-24T02:41:57Z</updated><link rel="alternate" type="text/html" href="https://github.com/dhadb/ClipMaster-Rust/releases/tag/v2.1.0"/><title>ClipMaster Rust v2.1.0</title><content type="html">&lt;h2&gt;中文&lt;/h2&gt;&lt;p&gt;性能优化。&lt;/p&gt;&lt;h2&gt;English&lt;/h2&gt;&lt;p&gt;Performance.&lt;/p&gt;</content></entry></feed>"#;
-        let info = parse_atom(atom, "2.0.0").expect("parse atom");
+        let info = parse_atom(atom, "2.0.0", false).expect("parse atom");
         assert!(info.available);
+        assert!(!info.is_portable_asset);
         assert_eq!(info.latest_version.as_deref(), Some("2.1.0"));
         assert_eq!(
             info.asset_name.as_deref(),
@@ -642,6 +682,13 @@ mod tests {
             .ends_with("checksums.sha256"));
         assert!(info.notes_zh.as_deref().unwrap().contains("性能优化"));
         assert!(info.notes_en.as_deref().unwrap().contains("Performance"));
+
+        let portable_atom = parse_atom(atom, "2.0.0", true).expect("parse portable atom");
+        assert!(portable_atom.is_portable_asset);
+        assert_eq!(
+            portable_atom.asset_name.as_deref(),
+            Some("ClipMaster_2.1.0_x64-portable.exe")
+        );
     }
 
     fn sample_update() -> UpdateInfo {
@@ -663,6 +710,7 @@ mod tests {
                     .to_string(),
             ),
             html_url: None,
+            is_portable_asset: false,
         }
     }
 
@@ -690,7 +738,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_fetch_latest() {
-        let info = fetch_latest("0.0.1").expect("fetch latest release");
+        let info = fetch_latest("0.0.1", false).expect("fetch latest release");
         assert!(info.available);
         assert!(info.latest_version.is_some());
         assert!(info.asset_url.is_some(), "setup asset url missing");
@@ -700,7 +748,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_download_and_verify() {
-        let info = fetch_latest("0.0.1").expect("fetch latest release");
+        let info = fetch_latest("0.0.1", false).expect("fetch latest release");
         let dir = std::env::temp_dir().join("clipmaster-update-live-test");
         let result = run_download(&info, &dir, |_| {}).expect("download installer");
         assert!(

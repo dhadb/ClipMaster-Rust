@@ -190,6 +190,7 @@ pub fn transform_for_target(
     target: Option<&ForegroundTarget>,
     settings: &ContextPasteSettings,
     images: &ImagePipeline,
+    is_en: bool,
 ) -> TransformedPaste {
     let default_html = if plain_text_only {
         None
@@ -251,7 +252,14 @@ pub fn transform_for_target(
                 },
                 paste_as_image: false,
                 applied_rule: if had_rich {
-                    Some(format!("已自动剥离网页格式并纯文本粘贴到 {}", fg.workspace))
+                    Some(if is_en {
+                        format!(
+                            "Stripped rich formatting and pasted plain text to {}",
+                            fg.workspace
+                        )
+                    } else {
+                        format!("已自动剥离网页格式并纯文本粘贴到 {}", fg.workspace)
+                    })
                 } else {
                     None
                 },
@@ -281,17 +289,24 @@ pub fn transform_for_target(
                     .collect();
                 let transformed = lines.join("\n");
                 if transformed != base_text {
-                    let rule_desc = match settings.ide_path_mode.as_str() {
-                        "forward-slash" => "路径已自动转为正斜杠 /",
-                        "quoted" => "路径已自动加双引号",
-                        _ => "路径已转为 / 并加双引号",
+                    let rule_desc = match (settings.ide_path_mode.as_str(), is_en) {
+                        ("forward-slash", true) => "Converted path separators to /",
+                        ("forward-slash", false) => "路径已自动转为正斜杠 /",
+                        ("quoted", true) => "Wrapped path in double quotes",
+                        ("quoted", false) => "路径已自动加双引号",
+                        (_, true) => "Converted path to / and quoted",
+                        (_, false) => "路径已转为 / 并加双引号",
                     };
                     return TransformedPaste {
                         text: transformed,
                         html: None,
                         rtf: None,
                         paste_as_image: false,
-                        applied_rule: Some(format!("{rule_desc}（{}）", fg.workspace)),
+                        applied_rule: Some(if is_en {
+                            format!("{rule_desc} ({})", fg.workspace)
+                        } else {
+                            format!("{rule_desc}（{}）", fg.workspace)
+                        }),
                     };
                 }
             }
@@ -308,10 +323,14 @@ pub fn transform_for_target(
                         html: None,
                         rtf: None,
                         paste_as_image: false,
-                        applied_rule: Some(format!(
-                            "已清理断行与全角符号后粘贴到 {}",
-                            fg.workspace
-                        )),
+                        applied_rule: Some(if is_en {
+                            format!(
+                                "Reflowed line breaks and normalized punctuation for {}",
+                                fg.workspace
+                            )
+                        } else {
+                            format!("已清理断行与全角符号后粘贴到 {}", fg.workspace)
+                        }),
                     };
                 }
             }
@@ -322,7 +341,11 @@ pub fn transform_for_target(
                 rtf: None,
                 paste_as_image: false,
                 applied_rule: if item.html.is_some() || item.rtf.is_some() {
-                    Some(format!("已以纯文本粘贴到 {}", fg.workspace))
+                    Some(if is_en {
+                        format!("Pasted as plain text to {}", fg.workspace)
+                    } else {
+                        format!("已以纯文本粘贴到 {}", fg.workspace)
+                    })
                 } else {
                     None
                 },
@@ -336,10 +359,17 @@ pub fn transform_for_target(
                         html: None,
                         rtf: None,
                         paste_as_image: false,
-                        applied_rule: Some(format!(
-                            "已保存图片至素材目录并贴出 Markdown 引用（{}）",
-                            fg.workspace
-                        )),
+                        applied_rule: Some(if is_en {
+                            format!(
+                                "Saved image to assets folder and pasted Markdown link ({})",
+                                fg.workspace
+                            )
+                        } else {
+                            format!(
+                                "已保存图片至素材目录并贴出 Markdown 引用（{}）",
+                                fg.workspace
+                            )
+                        }),
                     };
                 }
             }
@@ -371,9 +401,12 @@ mod tests {
     fn dummy_item(item_type: &str, content: &str, html: Option<&str>) -> ClipboardItem {
         ClipboardItem {
             id: "1".to_string(),
+            title: None,
             content: content.to_string(),
             html: html.map(String::from),
             rtf: None,
+            has_html: html.is_some(),
+            has_rtf: false,
             item_type: item_type.to_string(),
             timestamp: 1,
             pinned: false,
@@ -417,9 +450,25 @@ mod tests {
             Some(&wechat),
             &settings,
             &images,
+            false,
         );
         assert!(res.html.is_none());
         assert!(res.applied_rule.is_some());
+
+        let res_en = transform_for_target(
+            &rich,
+            "hello".to_string(),
+            false,
+            Some(&wechat),
+            &settings,
+            &images,
+            true,
+        );
+        assert!(res_en
+            .applied_rule
+            .as_deref()
+            .unwrap()
+            .contains("Stripped rich formatting"));
 
         let path_item = dummy_item("file-path", r"C:\Users\Dev\my app\main.rs", None);
         let vscode = dummy_target("code", "VS Code");
@@ -430,6 +479,7 @@ mod tests {
             Some(&vscode),
             &settings,
             &images,
+            false,
         );
         assert_eq!(res2.text, "C:/Users/Dev/my app/main.rs");
         assert!(res2.applied_rule.is_some());
@@ -443,6 +493,7 @@ mod tests {
             Some(&vscode),
             &quoted_cfg,
             &images,
+            false,
         );
         assert_eq!(res3.text, "\"C:/Users/Dev/my app/main.rs\"");
 
@@ -481,6 +532,7 @@ mod tests {
             Some(&obsidian),
             &settings,
             &images,
+            false,
         );
         assert!(!res.paste_as_image);
         assert!(res.text.starts_with("![img](assets/clip-"));
