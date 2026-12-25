@@ -1,6 +1,7 @@
 pub mod custom_actions;
 pub mod datetime;
 pub mod decode;
+pub mod dev_tools;
 pub mod diff;
 pub mod json_codegen;
 pub mod smart_actions;
@@ -10,6 +11,7 @@ pub mod url;
 pub use custom_actions::*;
 pub use datetime::*;
 pub use decode::*;
+pub use dev_tools::*;
 pub use diff::*;
 pub use json_codegen::*;
 pub use smart_actions::*;

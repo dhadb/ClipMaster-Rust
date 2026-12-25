@@ -7,7 +7,7 @@ use crate::models::{
 };
 use crate::spawn_paste_with_feedback;
 use crate::win32::ocr::{query_ocr_status, recognize_image_bytes};
-use crate::win32::screen_capture::{capture_virtual_screen, crop_normalized_png};
+use crate::win32::screen_capture::{capture_virtual_screen, crop_normalized_png, sample_pixel_hex};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use std::sync::Arc;
@@ -277,6 +277,8 @@ pub fn start_screen_capture_inner(
     let normalized = match mode {
         "qr" => "qr",
         "redact" => "redact",
+        "pin" => "pin",
+        "eyedropper" => "eyedropper",
         _ => "ocr",
     };
 
@@ -412,13 +414,77 @@ pub async fn complete_screen_capture(
     let mode_norm = match mode.as_str() {
         "qr" => "qr".to_string(),
         "redact" => "redact".to_string(),
+        "pin" => "pin".to_string(),
+        "eyedropper" => "eyedropper".to_string(),
         _ => "ocr".to_string(),
     };
 
+    let pin_pos_and_size = if mode_norm == "pin" {
+        let x0 = snapshot.vx + (nx.clamp(0.0, 1.0) * snapshot.vw as f64).floor() as i32;
+        let y0 = snapshot.vy + (ny.clamp(0.0, 1.0) * snapshot.vh as f64).floor() as i32;
+        let pw = ((nw.clamp(0.0, 1.0) * snapshot.vw as f64).round() as u32).clamp(160, 1000);
+        let ph = ((nh.clamp(0.0, 1.0) * snapshot.vh as f64).round() as u32).clamp(90, 800);
+        Some(((x0, y0), (pw, ph)))
+    } else {
+        None
+    };
+
+    let app_for_pin = app.clone();
     let result =
         tauri::async_runtime::spawn_blocking(move || -> Result<ScreenCaptureResult, String> {
+            if mode_norm == "eyedropper" {
+                let hex = sample_pixel_hex(&snapshot, nx, ny)?;
+                let _ = st.write_raw_text_silent(&hex);
+                let created = st.create_item(crate::models::ClipboardItemDraft {
+                    title: None,
+                    trigger_keyword: None,
+                    content: hex.clone(),
+                    tags: vec!["color".to_string()],
+                    pinned: false,
+                    favorited: false,
+                    vault: false,
+                })?;
+                return Ok(ScreenCaptureResult {
+                    mode: mode_norm,
+                    text: Some(hex),
+                    qr_codes: Vec::new(),
+                    saved_item_id: created.item_id,
+                    delta: Some(created.delta),
+                });
+            }
             let cropped = crop_normalized_png(&snapshot, nx, ny, nw, nh)?;
             match mode_norm.as_str() {
+                "pin" => {
+                    let (saved_id, delta) = st.import_captured_image(&cropped)?;
+                    let ((px, py), (pw, ph)) = pin_pos_and_size.unwrap_or(((120, 120), (360, 240)));
+                    let pin_id = uuid::Uuid::new_v4().simple().to_string();
+                    let payload = crate::models::PinnedCardPayload {
+                        id: pin_id,
+                        kind: "image".to_string(),
+                        title: None,
+                        text: None,
+                        image_data_url: Some(format!(
+                            "data:image/png;base64,{}",
+                            B64.encode(&cropped)
+                        )),
+                        width: pw,
+                        height: ph,
+                        from_vault: false,
+                    };
+                    let _ = super::pin_window::open_pin_window(
+                        &app_for_pin,
+                        &st,
+                        payload,
+                        Some((px, py)),
+                    );
+                    Ok(ScreenCaptureResult {
+                        mode: mode_norm,
+                        text: None,
+                        qr_codes: Vec::new(),
+                        saved_item_id: Some(saved_id),
+                        delta: Some(delta),
+                    })
+                }
                 "qr" => {
                     let codes = decode_qr_from_image_bytes(&cropped)?;
                     if let Some(first) = codes.first() {

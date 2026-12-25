@@ -2,10 +2,10 @@ import { match as matchPinyin } from 'pinyin-pro'
 import type { ClipboardItem, ForegroundTarget, TemplatePromptField } from '../types/clipboard'
 
 const TEMPLATE_VAR_RE =
-  /\{\{\s*(clipboard_redacted|clipboard|date(?::[^}]+)?|time|datetime|uuid|weekday|app|input:[^}]+|choice:[^}]+)\s*\}\}/
+  /\{\{\s*(clipboard_redacted|clipboard|date(?:[+-]\d+[dwmyDWMY])?(?::[^}]+)?|time|datetime|uuid|weekday|app|cursor|snippet:[^}]+|input:[^}]+|choice:[^}]+)\s*\}\}/
 
 const TEMPLATE_VAR_GLOBAL_RE =
-  /\{\{\s*(clipboard_redacted|clipboard|date(?::[^}]+)?|time|datetime|uuid|weekday|app|input:[^}]+|choice:[^}]+)\s*\}\}/g
+  /\{\{\s*(clipboard_redacted|clipboard|date(?:[+-]\d+[dwmyDWMY])?(?::[^}]+)?|time|datetime|uuid|weekday|app|cursor|snippet:[^}]+|input:[^}]+|choice:[^}]+)\s*\}\}/g
 
 export function hasTemplateVariables(text: string): boolean {
   return text.includes('{{') && TEMPLATE_VAR_RE.test(text)
@@ -86,6 +86,8 @@ interface SearchDocument {
   tags: string[]
   workspace: string
   sourceApplication: string
+  sourceUrl: string
+  sourceWindowTitle: string
   searchable: string
 }
 
@@ -95,7 +97,68 @@ export interface ClipboardSearchIndex {
 }
 
 function getTokens(rawQuery: string): string[] {
-  return rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  return rawQuery.trim().split(/\s+/).filter(Boolean)
+}
+
+function parseTimeBound(raw: string, isEnd: boolean): number | null {
+  const s = raw.trim().toLowerCase()
+  const now = Date.now()
+  if (s === 'today') {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    return d.getTime()
+  }
+  if (s === 'week') return now - 7 * 86_400_000
+  const rel = /^(\d+)([dhm])$/.exec(s)
+  if (rel) {
+    const n = Number(rel[1])
+    const unit = rel[2]
+    if (unit === 'd') return now - Math.min(Math.max(n, 1), 3650) * 86_400_000
+    if (unit === 'h') return now - Math.min(Math.max(n, 1), 24 * 365) * 3_600_000
+    if (unit === 'm') return now - Math.min(Math.max(n, 1), 60 * 24 * 30) * 60_000
+  }
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  if (dateMatch) {
+    const year = Number(dateMatch[1])
+    const month = Number(dateMatch[2]) - 1
+    const day = Number(dateMatch[3])
+    const d = isEnd
+      ? new Date(year, month, day, 23, 59, 59, 999)
+      : new Date(year, month, day, 0, 0, 0, 0)
+    if (!Number.isNaN(d.getTime())) return d.getTime()
+  }
+  return null
+}
+
+function parseRegexToken(raw: string): RegExp | null {
+  if (!raw.startsWith('/')) return null
+  const rest = raw.slice(1)
+  let pattern = rest
+  let flags = 'i'
+  if (rest.endsWith('/i')) {
+    pattern = rest.slice(0, -2)
+    flags = 'i'
+  } else if (rest.endsWith('/')) {
+    pattern = rest.slice(0, -1)
+    flags = ''
+  }
+  if (!pattern || pattern.length > 128) return null
+  try {
+    return new RegExp(pattern, flags)
+  } catch {
+    return null
+  }
+}
+
+function domainMatches(url: string, pattern: string): boolean {
+  const cleanPattern = pattern.trim().toLowerCase().replace(/^\*\./, '')
+  if (!cleanPattern || !url) return false
+  try {
+    const host = new URL(url).hostname.toLowerCase()
+    return host === cleanPattern || host.endsWith(`.${cleanPattern}`)
+  } catch {
+    return url.toLowerCase().includes(cleanPattern)
+  }
 }
 
 function getSubsequenceIndexes(text: string, token: string): number[] | null {
@@ -127,6 +190,8 @@ function buildDoc(item: ClipboardItem): SearchDocument {
   const tags = normalizeTags(item.tags).map((t) => t.toLowerCase())
   const workspace = item.workspace?.toLowerCase() || ''
   const sourceApplication = item.sourceApplication?.toLowerCase() || ''
+  const sourceUrl = item.sourceUrl?.toLowerCase() || ''
+  const sourceWindowTitle = item.sourceWindowTitle?.toLowerCase() || ''
   return {
     item,
     title,
@@ -136,52 +201,115 @@ function buildDoc(item: ClipboardItem): SearchDocument {
     tags,
     workspace,
     sourceApplication,
-    searchable: `${title}\n${triggerKeyword}\n${content}\n${ocrText}\n${tags.join('\n')}\n${workspace}\n${sourceApplication}`,
+    sourceUrl,
+    sourceWindowTitle,
+    searchable: `${title}\n${triggerKeyword}\n${content}\n${ocrText}\n${tags.join('\n')}\n${workspace}\n${sourceApplication}\n${sourceUrl}\n${sourceWindowTitle}`,
   }
 }
 
-function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
-  const { item, title, content, ocrText, tags, workspace, sourceApplication, searchable } = doc
-  return tokens.every((token) => {
-    if (token.startsWith('#') && token.length > 1) {
-      const q = token.slice(1)
-      return (
-        title.includes(token) ||
-        content.includes(token) ||
-        ocrText.includes(token) ||
-        tags.some((t) => t.includes(q))
-      )
-    }
-    if (token.startsWith('type:') && token.length > 5)
-      return item.type.toLowerCase() === token.slice(5)
-    if (token.startsWith('workspace:') && token.length > 10)
-      return matchesFuzzy(workspace, token.slice(10))
-    if (token.startsWith('app:') && token.length > 4)
-      return matchesFuzzy(sourceApplication, token.slice(4))
-    if (token === 'is:pinned') return item.pinned
-    if (token === 'is:favorite' || token === 'is:favorited') return item.favorited
-    if (token === 'has:title') return Boolean(item.title?.trim())
-    if (token === 'has:trigger') return Boolean(item.triggerKeyword?.trim())
-    if (token === 'has:image') return Boolean(item.imagePath)
-    if (token === 'has:ocr') return Boolean(item.ocrText?.trim())
-    if (token === 'has:template')
-      return Boolean(item.hasTemplate ?? hasTemplateVariables(item.content))
-    if (token === 'has:files') return Boolean(item.files?.length)
-    if (token === 'has:html') return Boolean(item.html || item.hasHtml)
-    if (token === 'has:rtf') return Boolean(item.rtf || item.hasRtf)
-    if (token === 'has:rich') return Boolean(item.html || item.hasHtml || item.rtf || item.hasRtf)
-    return matchesFuzzy(searchable, token)
-  })
+function matchesSingleToken(doc: SearchDocument, rawToken: string): boolean {
+  const {
+    item,
+    title,
+    content,
+    ocrText,
+    tags,
+    workspace,
+    sourceApplication,
+    sourceUrl,
+    searchable,
+  } = doc
+  const negate = rawToken.startsWith('-') && rawToken.length > 1
+  const body = negate ? rawToken.slice(1) : rawToken
+  const token = body.toLowerCase()
+
+  let hit: boolean
+  if (body.startsWith('/')) {
+    const re = parseRegexToken(body)
+    if (!re) return true
+    hit =
+      re.test(item.content) ||
+      Boolean(item.title && re.test(item.title)) ||
+      Boolean(item.ocrText && re.test(item.ocrText))
+  } else if (token.startsWith('#') && token.length > 1) {
+    const q = token.slice(1)
+    hit =
+      title.includes(token) ||
+      content.includes(token) ||
+      ocrText.includes(token) ||
+      tags.some((t) => t.includes(q))
+  } else if (token.startsWith('type:') && token.length > 5) {
+    hit = item.type.toLowerCase() === token.slice(5)
+  } else if (token.startsWith('workspace:') && token.length > 10) {
+    hit = matchesFuzzy(workspace, token.slice(10))
+  } else if (token.startsWith('app:') && token.length > 4) {
+    hit = matchesFuzzy(sourceApplication, token.slice(4))
+  } else if (token.startsWith('domain:') && token.length > 7) {
+    hit = domainMatches(sourceUrl, token.slice(7))
+  } else if (token.startsWith('url:') && token.length > 4) {
+    hit = sourceUrl.includes(token.slice(4))
+  } else if (token.startsWith('after:') && token.length > 6) {
+    const bound = parseTimeBound(token.slice(6), false)
+    if (bound === null) return true
+    hit = item.timestamp >= bound
+  } else if (token.startsWith('before:') && token.length > 7) {
+    const bound = parseTimeBound(token.slice(7), true)
+    if (bound === null) return true
+    hit = item.timestamp <= bound
+  } else if (token === 'is:pinned') {
+    hit = item.pinned
+  } else if (token === 'is:favorite' || token === 'is:favorited') {
+    hit = item.favorited
+  } else if (token === 'has:title') {
+    hit = Boolean(item.title?.trim())
+  } else if (token === 'has:trigger') {
+    hit = Boolean(item.triggerKeyword?.trim())
+  } else if (token === 'has:image') {
+    hit = Boolean(item.imagePath)
+  } else if (token === 'has:ocr') {
+    hit = Boolean(item.ocrText?.trim())
+  } else if (token === 'has:template') {
+    hit = Boolean(item.hasTemplate ?? hasTemplateVariables(item.content))
+  } else if (token === 'has:files') {
+    hit = Boolean(item.files?.length)
+  } else if (token === 'has:html') {
+    hit = Boolean(item.html || item.hasHtml)
+  } else if (token === 'has:rtf') {
+    hit = Boolean(item.rtf || item.hasRtf)
+  } else if (token === 'has:rich') {
+    hit = Boolean(item.html || item.hasHtml || item.rtf || item.hasRtf)
+  } else if (token === 'today' || token === 'week' || /^\d+[dhm]$/.test(token)) {
+    const bound = parseTimeBound(token, false)
+    hit = bound !== null ? item.timestamp >= bound : matchesFuzzy(searchable, token)
+  } else {
+    hit = matchesFuzzy(searchable, token)
+  }
+  return negate ? !hit : hit
 }
 
-function isStructuredToken(token: string): boolean {
+function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
+  return tokens.every((rawToken) => matchesSingleToken(doc, rawToken))
+}
+
+function isStructuredToken(rawToken: string): boolean {
+  const body = rawToken.startsWith('-') && rawToken.length > 1 ? rawToken.slice(1) : rawToken
+  const token = body.toLowerCase()
   return (
+    rawToken.startsWith('-') ||
+    body.startsWith('/') ||
     token.startsWith('#') ||
     token.startsWith('type:') ||
     token.startsWith('workspace:') ||
     token.startsWith('app:') ||
+    token.startsWith('domain:') ||
+    token.startsWith('url:') ||
+    token.startsWith('after:') ||
+    token.startsWith('before:') ||
     token.startsWith('is:') ||
-    token.startsWith('has:')
+    token.startsWith('has:') ||
+    token === 'today' ||
+    token === 'week' ||
+    /^\d+[dhm]$/.test(token)
   )
 }
 
@@ -214,35 +342,68 @@ export function removeSearchDocument(index: ClipboardSearchIndex, id: string): v
 }
 
 export function searchClipboardIndex(index: ClipboardSearchIndex, rawQuery: string): Set<string> {
-  const normalized = rawQuery.trim().toLowerCase().replace(/\s+/g, ' ')
+  const normalized = rawQuery.trim().replace(/\s+/g, ' ')
   if (!normalized) return new Set(index.documents.keys())
-  const cached = index.queryCache.get(normalized)
-  if (cached) return cached
+  const hasTimeToken =
+    /(?:^|\s)-?(?:after:|before:|today(?:\s|$)|week(?:\s|$)|\d+[dhm](?:\s|$))/i.test(normalized)
+  const cacheKey = normalized.toLowerCase()
+  if (!hasTimeToken) {
+    const cached = index.queryCache.get(cacheKey)
+    if (cached) return cached
+  }
 
   const tokens = getTokens(normalized)
   const matches = new Set<string>()
   for (const [id, doc] of index.documents) {
     if (matchesDoc(doc, tokens)) matches.add(id)
   }
-  if (index.queryCache.size >= MAX_SEARCH_CACHE) {
-    const first = index.queryCache.keys().next().value
-    if (first) index.queryCache.delete(first)
+  if (!hasTimeToken) {
+    if (index.queryCache.size >= MAX_SEARCH_CACHE) {
+      const first = index.queryCache.keys().next().value
+      if (first) index.queryCache.delete(first)
+    }
+    index.queryCache.set(cacheKey, matches)
   }
-  index.queryCache.set(normalized, matches)
   return matches
 }
 
 export function getHighlightIndexes(content: string, rawQuery: string): number[] {
   const lower = content.toLowerCase()
   const indexes = new Set<number>()
-  for (const token of getTokens(rawQuery)) {
+  for (const rawToken of getTokens(rawQuery)) {
+    if (rawToken.startsWith('-') && rawToken.length > 1) continue
+    if (rawToken.startsWith('/')) {
+      const re = parseRegexToken(rawToken)
+      if (!re) continue
+      const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`
+      const g = new RegExp(re.source, flags)
+      let m: RegExpExecArray | null
+      let guard = 0
+      while ((m = g.exec(content)) !== null && guard < 200) {
+        guard++
+        if (m[0].length === 0) {
+          g.lastIndex++
+          continue
+        }
+        for (let i = m.index; i < m.index + m[0].length; i += 1) indexes.add(i)
+      }
+      continue
+    }
+    const token = rawToken.toLowerCase()
     if (
       token.startsWith('#') ||
       token.startsWith('type:') ||
       token.startsWith('workspace:') ||
       token.startsWith('app:') ||
+      token.startsWith('domain:') ||
+      token.startsWith('url:') ||
+      token.startsWith('after:') ||
+      token.startsWith('before:') ||
       token.startsWith('is:') ||
-      token.startsWith('has:')
+      token.startsWith('has:') ||
+      token === 'today' ||
+      token === 'week' ||
+      /^\d+[dhm]$/.test(token)
     ) {
       continue
     }

@@ -147,8 +147,21 @@ export interface TextDiffResult {
   lines: DiffLine[]
 }
 
+export interface PinnedCardPayload {
+  id: string
+  kind: 'image' | 'text'
+  title?: string
+  text?: string
+  imageDataUrl?: string
+  width: number
+  height: number
+  fromVault?: boolean
+}
+
+export type ScreenCaptureMode = 'ocr' | 'qr' | 'redact' | 'pin' | 'eyedropper'
+
 export interface ScreenCaptureResult {
-  mode: 'ocr' | 'qr' | 'redact' | string
+  mode: ScreenCaptureMode | string
   text: string | null
   qrCodes: string[]
   savedItemId: string | null
@@ -314,6 +327,9 @@ export interface Settings {
   ocrEnabled: boolean
   ocrLanguage: string
   textExpanderEnabled: boolean
+  textExpanderRestoreClipboard?: boolean
+  textExpanderRequireDelimiter?: boolean
+  textExpanderImeGuard?: boolean
   captureOcrHotkey: string
   redactorRules: RedactorRules
   contextPaste: ContextPasteSettings

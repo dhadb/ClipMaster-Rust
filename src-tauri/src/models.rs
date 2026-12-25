@@ -416,8 +416,26 @@ pub struct TextDiffResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PinnedCardPayload {
+    pub id: String,
+    /// "image" | "text"
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub from_vault: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScreenCaptureResult {
-    /// "ocr" | "qr" | "redact"
+    /// "ocr" | "qr" | "redact" | "pin" | "eyedropper"
     pub mode: String,
     pub text: Option<String>,
     pub qr_codes: Vec<String>,
@@ -726,6 +744,12 @@ pub struct Settings {
     pub ocr_language: String,
     #[serde(default)]
     pub text_expander_enabled: bool,
+    #[serde(default = "default_true")]
+    pub text_expander_restore_clipboard: bool,
+    #[serde(default)]
+    pub text_expander_require_delimiter: bool,
+    #[serde(default = "default_true")]
+    pub text_expander_ime_guard: bool,
     #[serde(default)]
     pub capture_ocr_hotkey: String,
     #[serde(default)]
@@ -802,6 +826,9 @@ impl Default for Settings {
             ocr_enabled: true,
             ocr_language: default_ocr_language(),
             text_expander_enabled: false,
+            text_expander_restore_clipboard: true,
+            text_expander_require_delimiter: false,
+            text_expander_ime_guard: true,
             capture_ocr_hotkey: String::new(),
             redactor_rules: RedactorRules::default(),
             context_paste: ContextPasteSettings::default(),
@@ -1660,6 +1687,8 @@ pub struct TemplateRenderResult {
     pub variables: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<TemplatePromptField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_offset_from_end: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

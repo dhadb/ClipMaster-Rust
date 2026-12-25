@@ -6,6 +6,8 @@ import {
   LayoutGrid,
   Minus,
   PanelLeft,
+  Pin,
+  Pipette,
   Plus,
   ScanLine,
   Settings,
@@ -261,6 +263,32 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
               aria-label={tx('截屏取字 (OCR)', 'Capture OCR')}
             >
               <ScanLine className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </Button>
+          </ActionTooltip>
+
+          <ActionTooltip label={tx('截屏贴图', 'Capture Pin')} side="bottom">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => isTauriRuntime() && void clipmasterAPI.startScreenCapture('pin')}
+              aria-label={tx('截屏贴图', 'Capture Pin')}
+            >
+              <Pin className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </Button>
+          </ActionTooltip>
+
+          <ActionTooltip label={tx('屏幕吸管取色', 'Color Eyedropper')} side="bottom">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() =>
+                isTauriRuntime() && void clipmasterAPI.startScreenCapture('eyedropper')
+              }
+              aria-label={tx('屏幕吸管取色', 'Color Eyedropper')}
+            >
+              <Pipette className="h-3.5 w-3.5" strokeWidth={1.75} />
             </Button>
           </ActionTooltip>
 

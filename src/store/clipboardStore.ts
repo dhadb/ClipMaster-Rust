@@ -102,6 +102,9 @@ export const defaultSettings: Settings = {
   ocrEnabled: true,
   ocrLanguage: 'auto',
   textExpanderEnabled: false,
+  textExpanderRestoreClipboard: true,
+  textExpanderRequireDelimiter: false,
+  textExpanderImeGuard: true,
   captureOcrHotkey: '',
   redactorRules: {
     privateKeys: true,

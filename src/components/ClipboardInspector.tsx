@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react'
+import React, { Suspense, lazy, memo, useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   Check,
@@ -49,6 +49,17 @@ import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { ActionTooltip } from '@/components/ui/tooltip'
 import ImagePreview from './ImagePreview'
+import { parseTabularText } from '@/lib/tabular'
+
+const CsvTablePreview = lazy(() =>
+  import('./StructuredPreviews').then((m) => ({ default: m.CsvTablePreview })),
+)
+const JsonTreePreview = lazy(() =>
+  import('./StructuredPreviews').then((m) => ({ default: m.JsonTreePreview })),
+)
+const SafeHtmlPreview = lazy(() =>
+  import('./StructuredPreviews').then((m) => ({ default: m.SafeHtmlPreview })),
+)
 
 function renderMarkdownProse(md: string, isLight: boolean): React.ReactNode {
   const lines = md.split('\n')
@@ -189,6 +200,8 @@ const ClipboardInspector: React.FC = memo(() => {
   const [tagInput, setTagInput] = useState('')
   const [wsInput, setWsInput] = useState('')
   const [mdMode, setMdMode] = useState<'raw' | 'preview'>('preview')
+  const [jsonView, setJsonView] = useState<'code' | 'tree'>('code')
+  const [textView, setTextView] = useState<'raw' | 'table' | 'html'>('raw')
   const [imgInfo, setImgInfo] = useState<ImageInfoPayload | null>(null)
   const [flashFormat, setFlashFormat] = useState<string | null>(null)
 
@@ -207,6 +220,8 @@ const ClipboardInspector: React.FC = memo(() => {
     setQrResults(null)
     setImgInfo(null)
     setFlashFormat(null)
+    setJsonView('code')
+    setTextView('raw')
     if (item?.type === 'image' && item.imagePath && isTauriRuntime()) {
       void clipmasterAPI
         .getImageInfo(item.imagePath)
@@ -259,6 +274,15 @@ const ClipboardInspector: React.FC = memo(() => {
       return null
     }
   })()
+  const isTabularText =
+    item.type !== 'image' &&
+    item.type !== 'file-list' &&
+    item.type !== 'code' &&
+    item.type !== 'json' &&
+    item.type !== 'link' &&
+    item.type !== 'color' &&
+    Boolean(parseTabularText(item.content))
+  const hasRichHtml = Boolean(item.html || item.hasHtml)
 
   const relativeTime = formatDistanceToNow(item.timestamp, {
     locale: language === 'zh-CN' ? zhCN : enUS,
@@ -347,6 +371,24 @@ const ClipboardInspector: React.FC = memo(() => {
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {item.type !== 'file-list' && (
+            <ActionTooltip label={tx('贴图置顶到屏幕', 'Pin to Screen')}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => {
+                  if (!isTauriRuntime()) return
+                  void clipmasterAPI
+                    .pinItemToScreen(item.id)
+                    .then(() => notify(tx('已贴图置顶到屏幕', 'Pinned to screen'), 'success'))
+                    .catch((err) => notify(String(err), 'danger'))
+                }}
+              >
+                <Maximize2 className="h-3.5 w-3.5 text-primary" />
+              </Button>
+            </ActionTooltip>
+          )}
           <ActionTooltip label={tx('智能转换', 'Smart Actions')} shortcut="Tab">
             <Button
               type="button"
@@ -606,6 +648,7 @@ const ClipboardInspector: React.FC = memo(() => {
                   { label: 'HEX', value: colorInfo.hex },
                   { label: 'RGB', value: colorInfo.rgb },
                   { label: 'HSL', value: colorInfo.hsl },
+                  { label: 'OKLCH', value: colorInfo.oklch },
                 ].map((fmt) => (
                   <button
                     key={fmt.label}
@@ -851,46 +894,80 @@ const ClipboardInspector: React.FC = memo(() => {
             </div>
           ) : item.type === 'code' || item.type === 'json' ? (
             /* ---- Syntax Highlighted Code / JSON ---- */
-            <CodeBlock
-              code={prettyJson ?? item.content}
-              itemType={item.type}
-              isLight={isLight}
-              maxHeight={280}
-              onCopy={(text) => copyRawAndFlash(text, t('toast.copied'))}
-              headerExtra={
-                item.type === 'json' && prettyJson ? (
-                  <div className="flex items-center gap-0.5 mr-1">
+            <div className="space-y-2">
+              {item.type === 'json' && prettyJson && (
+                <div className="inline-flex rounded-lg border border-border bg-foreground/[0.03] p-0.5">
+                  {(['code', 'tree'] as const).map((mode) => (
                     <button
+                      key={mode}
                       type="button"
-                      onClick={() =>
-                        copyRawAndFlash(
-                          prettyJson,
-                          tx('已复制格式化 JSON', 'Copied formatted JSON'),
-                        )
-                      }
-                      className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                      onClick={() => setJsonView(mode)}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        jsonView === mode
+                          ? 'bg-elevated text-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
                     >
-                      <Code2 className="h-3 w-3" />
-                      <span>{tx('格式化', 'Format')}</span>
+                      {mode === 'code' ? tx('代码', 'Code') : tx('树视图', 'Tree')}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        try {
-                          const min = JSON.stringify(JSON.parse(item.content))
-                          copyRawAndFlash(min, tx('已复制压缩 JSON', 'Copied minified JSON'))
-                        } catch {
-                          // ignore
-                        }
-                      }}
-                      className="inline-flex h-6 items-center rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-                    >
-                      {tx('压缩', 'Minify')}
-                    </button>
-                  </div>
-                ) : undefined
-              }
-            />
+                  ))}
+                </div>
+              )}
+              {item.type === 'json' && prettyJson && jsonView === 'tree' ? (
+                <Suspense
+                  fallback={
+                    <div className="h-32 rounded-lg border border-border bg-foreground/[0.02]" />
+                  }
+                >
+                  <JsonTreePreview
+                    raw={item.content}
+                    onCopy={(text, label) => copyRawAndFlash(text, label)}
+                  />
+                </Suspense>
+              ) : (
+                <CodeBlock
+                  code={prettyJson ?? item.content}
+                  itemType={item.type}
+                  isLight={isLight}
+                  maxHeight={280}
+                  onCopy={(text) => copyRawAndFlash(text, t('toast.copied'))}
+                  headerExtra={
+                    item.type === 'json' && prettyJson ? (
+                      <div className="flex items-center gap-0.5 mr-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyRawAndFlash(
+                              prettyJson,
+                              tx('已复制格式化 JSON', 'Copied formatted JSON'),
+                            )
+                          }
+                          className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                        >
+                          <Code2 className="h-3 w-3" />
+                          <span>{tx('格式化', 'Format')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              const min = JSON.stringify(JSON.parse(item.content))
+                              copyRawAndFlash(min, tx('已复制压缩 JSON', 'Copied minified JSON'))
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="inline-flex h-6 items-center rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                        >
+                          {tx('压缩', 'Minify')}
+                        </button>
+                      </div>
+                    ) : undefined
+                  }
+                />
+              )}
+            </div>
           ) : item.type === 'link' ? (
             /* ---- Structured Link Card ---- */
             <div className="space-y-2.5">
@@ -993,11 +1070,89 @@ const ClipboardInspector: React.FC = memo(() => {
               </div>
             </div>
           ) : (
-            /* ---- Plain / Rich Text Viewer ---- */
-            <div className="max-h-64 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3.5 selectable-text">
-              <pre className="whitespace-pre-wrap break-words font-sans text-[12.5px] leading-[1.6] text-foreground">
-                {item.content}
-              </pre>
+            /* ---- Plain / Rich Text / Table Viewer ---- */
+            <div className="space-y-2">
+              {(isTabularText || hasRichHtml) && (
+                <div className="inline-flex rounded-lg border border-border bg-foreground/[0.03] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setTextView('raw')}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                      textView === 'raw'
+                        ? 'bg-elevated text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {tx('纯文本', 'Text')}
+                  </button>
+                  {isTabularText && (
+                    <button
+                      type="button"
+                      onClick={() => setTextView('table')}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        textView === 'table'
+                          ? 'bg-elevated text-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {tx('表格', 'Table')}
+                    </button>
+                  )}
+                  {hasRichHtml && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTextView('html')
+                        if (!item.html && isTauriRuntime()) {
+                          void ensureItemDetail(item.id)
+                        }
+                      }}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        textView === 'html'
+                          ? 'bg-elevated text-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {tx('HTML 预览', 'HTML')}
+                    </button>
+                  )}
+                </div>
+              )}
+              {textView === 'table' && isTabularText ? (
+                <Suspense
+                  fallback={
+                    <div className="h-32 rounded-lg border border-border bg-foreground/[0.02]" />
+                  }
+                >
+                  <CsvTablePreview
+                    raw={item.content}
+                    onCopy={(text, label) => copyRawAndFlash(text, label)}
+                  />
+                </Suspense>
+              ) : textView === 'html' && hasRichHtml ? (
+                item.html ? (
+                  <Suspense
+                    fallback={
+                      <div className="h-32 rounded-lg border border-border bg-foreground/[0.02]" />
+                    }
+                  >
+                    <SafeHtmlPreview html={item.html} />
+                  </Suspense>
+                ) : (
+                  <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 text-[11.5px] text-muted-foreground">
+                    {tx('正在加载富文本 HTML…', 'Loading HTML content…')}
+                  </div>
+                )
+              ) : (
+                <div className="max-h-64 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3.5 selectable-text">
+                  <pre className="whitespace-pre-wrap break-words font-sans text-[12.5px] leading-[1.6] text-foreground">
+                    {item.content}
+                  </pre>
+                </div>
+              )}
             </div>
           )}
         </motion.div>

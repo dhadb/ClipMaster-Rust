@@ -206,6 +206,12 @@ pub(crate) fn emit_lock_side_effects(
     if let Some(cap) = app.get_webview_window("capture") {
         let _ = cap.close();
     }
+    state.pinned_cards.write().clear();
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("pin-") {
+            let _ = win.close();
+        }
+    }
 }
 
 pub fn show_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
@@ -1065,6 +1071,10 @@ pub fn run() {
             commands::images_ocr::get_capture_preview,
             commands::images_ocr::complete_screen_capture,
             commands::images_ocr::cancel_screen_capture,
+            commands::pin_window::pin_item_to_screen,
+            commands::pin_window::get_pin_card,
+            commands::pin_window::copy_pin_card,
+            commands::pin_window::close_pin_window,
             commands::settings_window::get_clipboard_clear_status,
             commands::settings_window::clear_system_clipboard_now,
             commands::settings_window::get_app_lock_status,

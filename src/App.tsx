@@ -243,6 +243,20 @@ function App() {
             } else if (res.mode === 'redact' && res.savedItemId) {
               useClipboardStore.getState().setSelectedId(res.savedItemId)
               useClipboardStore.getState().setImageRedactorItemId(res.savedItemId)
+            } else if (res.mode === 'pin') {
+              notify(isEn ? 'Screenshot pinned to screen' : '已将截屏贴图置顶到屏幕', 'success')
+            } else if (res.mode === 'eyedropper') {
+              const hex = res.text?.trim()
+              notify(
+                hex
+                  ? isEn
+                    ? `Picked ${hex} (copied)`
+                    : `已取色 ${hex} 并复制到剪贴板`
+                  : isEn
+                    ? 'Color pick failed'
+                    : '未能读取像素颜色',
+                hex ? 'success' : 'warning',
+              )
             }
           }),
           clipmasterAPI.onAppLockChanged((status) => {

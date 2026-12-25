@@ -20,8 +20,8 @@ use crate::models::{
     ClipboardItemDraft, ContextPasteNotice, CopyOptions, CreateItemResult, DataSecurityStatus,
     DeleteItemsResult, FolderSyncStatus, HistoryDelta, HotkeyStatus, ImageCacheCleanupResult,
     ImageMaskRegion, ImportHistoryResult, LegacyImportOptions, LegacyImportResult,
-    LegacyInspectResult, PrivacyState, Settings, StorageHealth, SyncDeviceInfo, UpdateItemPatch,
-    MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
+    LegacyInspectResult, PinnedCardPayload, PrivacyState, Settings, StorageHealth, SyncDeviceInfo,
+    UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
 };
 use crate::storage::backup::{create_text_metadata_backup, parse_import_payload};
 use crate::storage::crypto::AppCipher;
@@ -306,6 +306,7 @@ pub struct AppState {
     pub last_quick_pos: Mutex<Option<(i32, i32)>>,
     pub capture_snapshot: Mutex<Option<crate::win32::screen_capture::ScreenCaptureSnapshot>>,
     pub capture_restore_main: AtomicBool,
+    pub pinned_cards: RwLock<HashMap<String, PinnedCardPayload>>,
     pub last_error: RwLock<Option<String>>,
     pub sync_runtime: Mutex<FolderSyncRuntime>,
     restored_during_sync: Mutex<HashSet<String>>,
@@ -596,6 +597,7 @@ impl AppState {
             last_quick_pos: Mutex::new(initial_quick_pos),
             capture_snapshot: Mutex::new(None),
             capture_restore_main: AtomicBool::new(false),
+            pinned_cards: RwLock::new(HashMap::new()),
             last_error: RwLock::new(None),
             sync_runtime: Mutex::new(FolderSyncRuntime::default()),
             restored_during_sync: Mutex::new(HashSet::new()),
@@ -753,6 +755,10 @@ impl AppState {
         Some(item)
     }
 
+    pub fn mark_self_seq(&self, seq: u32) {
+        self.last_self_seq.store(seq, Ordering::SeqCst);
+    }
+
     pub fn get_settings(&self) -> Settings {
         self.settings.read().clone()
     }
@@ -762,20 +768,142 @@ impl AppState {
             return Vec::new();
         }
         self.touch_activity();
-        let tokens: Vec<String> = query
-            .split_whitespace()
-            .filter(|raw| {
-                let lower = raw.to_lowercase();
-                !(lower.starts_with('#')
-                    || lower.starts_with("type:")
-                    || lower.starts_with("workspace:")
-                    || lower.starts_with("app:")
-                    || lower.starts_with("is:")
-                    || lower.starts_with("has:"))
-            })
-            .map(|s| s.to_lowercase())
-            .collect();
-        if tokens.is_empty() {
+        enum ParsedTok {
+            Free(String),
+            Tag(String),
+            Type(String),
+            Workspace(String),
+            App(String),
+            Domain(String),
+            Url(String),
+            Flag(String),
+            After(i64),
+            Before(i64),
+            Regex(regex::Regex),
+        }
+        fn parse_time_bound(raw: &str, is_end: bool) -> Option<i64> {
+            let s = raw.trim().to_ascii_lowercase();
+            let now = chrono::Utc::now().timestamp_millis();
+            if s == "today" {
+                let start = chrono::Local::now()
+                    .date_naive()
+                    .and_hms_opt(0, 0, 0)?
+                    .and_local_timezone(chrono::Local)
+                    .single()?;
+                return Some(start.timestamp_millis());
+            }
+            if s == "week" {
+                return Some(now - 7 * 86_400_000);
+            }
+            if let Some(num) = s.strip_suffix('d') {
+                if let Ok(n) = num.parse::<i64>() {
+                    return Some(now - n.clamp(1, 3650) * 86_400_000);
+                }
+            }
+            if let Some(num) = s.strip_suffix('h') {
+                if let Ok(n) = num.parse::<i64>() {
+                    return Some(now - n.clamp(1, 24 * 365) * 3_600_000);
+                }
+            }
+            if let Some(num) = s.strip_suffix('m') {
+                if let Ok(n) = num.parse::<i64>() {
+                    return Some(now - n.clamp(1, 60 * 24 * 30) * 60_000);
+                }
+            }
+            if let Ok(date) = chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d") {
+                let dt = if is_end {
+                    date.and_hms_opt(23, 59, 59)?
+                } else {
+                    date.and_hms_opt(0, 0, 0)?
+                };
+                return dt
+                    .and_local_timezone(chrono::Local)
+                    .single()
+                    .map(|d| d.timestamp_millis());
+            }
+            None
+        }
+
+        let mut parsed: Vec<(bool, ParsedTok)> = Vec::new();
+        let mut has_search_driver = false;
+        for raw in query.split_whitespace() {
+            let (negate, body) = match raw.strip_prefix('-') {
+                Some(rest) if !rest.is_empty() => (true, rest),
+                _ => (false, raw),
+            };
+            let lower = body.to_lowercase();
+            let tok = if let Some(rest) = body.strip_prefix('/') {
+                let (pat, ci) = if let Some(p) = rest.strip_suffix("/i") {
+                    (p, true)
+                } else if let Some(p) = rest.strip_suffix('/') {
+                    (p, false)
+                } else {
+                    (rest, true)
+                };
+                if !pat.is_empty() && pat.chars().count() <= 128 {
+                    let built = if ci {
+                        regex::RegexBuilder::new(pat).case_insensitive(true).build()
+                    } else {
+                        regex::Regex::new(pat)
+                    };
+                    if let Ok(re) = built {
+                        has_search_driver = true;
+                        ParsedTok::Regex(re)
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            } else if let Some(t) = lower.strip_prefix('#') {
+                ParsedTok::Tag(t.to_string())
+            } else if let Some(v) = lower.strip_prefix("type:") {
+                ParsedTok::Type(v.to_string())
+            } else if let Some(v) = lower.strip_prefix("workspace:") {
+                ParsedTok::Workspace(v.to_string())
+            } else if let Some(v) = lower.strip_prefix("app:") {
+                ParsedTok::App(v.to_string())
+            } else if let Some(v) = lower.strip_prefix("domain:") {
+                has_search_driver = true;
+                ParsedTok::Domain(v.to_string())
+            } else if let Some(v) = lower.strip_prefix("url:") {
+                has_search_driver = true;
+                ParsedTok::Url(v.to_string())
+            } else if let Some(v) = lower.strip_prefix("after:") {
+                if let Some(ts) = parse_time_bound(v, false) {
+                    has_search_driver = true;
+                    ParsedTok::After(ts)
+                } else {
+                    continue;
+                }
+            } else if let Some(v) = lower.strip_prefix("before:") {
+                if let Some(ts) = parse_time_bound(v, true) {
+                    has_search_driver = true;
+                    ParsedTok::Before(ts)
+                } else {
+                    continue;
+                }
+            } else if lower.starts_with("is:") || lower.starts_with("has:") {
+                ParsedTok::Flag(lower)
+            } else if matches!(lower.as_str(), "today" | "week")
+                || (lower.len() >= 2
+                    && lower.ends_with(['d', 'h', 'm'])
+                    && lower[..lower.len() - 1].chars().all(|c| c.is_ascii_digit()))
+            {
+                if let Some(ts) = parse_time_bound(&lower, false) {
+                    has_search_driver = true;
+                    ParsedTok::After(ts)
+                } else {
+                    has_search_driver = true;
+                    ParsedTok::Free(lower)
+                }
+            } else {
+                has_search_driver = true;
+                ParsedTok::Free(lower)
+            };
+            parsed.push((negate, tok));
+        }
+        if !has_search_driver || parsed.is_empty() {
             return Vec::new();
         }
         let max_results = limit.unwrap_or(500).clamp(1, 5000);
@@ -789,16 +917,51 @@ impl AppState {
             let Some(doc) = idx.get(&item.id) else {
                 continue;
             };
-            let all_match = tokens.iter().all(|tok| {
-                doc.content.contains(tok)
-                    || doc.title.contains(tok)
-                    || doc.ocr_text.contains(tok)
-                    || doc.workspace.contains(tok)
-                    || doc.source_application.contains(tok)
-                    || doc.source_url.contains(tok)
-                    || doc.source_window_title.contains(tok)
-                    || doc.tags_joined.contains(tok)
-                    || doc.trigger_keyword.contains(tok)
+            let all_match = parsed.iter().all(|(negate, tok)| {
+                let hit = match tok {
+                    ParsedTok::Free(t) => {
+                        doc.content.contains(t)
+                            || doc.title.contains(t)
+                            || doc.ocr_text.contains(t)
+                            || doc.workspace.contains(t)
+                            || doc.source_application.contains(t)
+                            || doc.source_url.contains(t)
+                            || doc.source_window_title.contains(t)
+                            || doc.tags_joined.contains(t)
+                            || doc.trigger_keyword.contains(t)
+                    }
+                    ParsedTok::Tag(t) => doc.tags.iter().any(|tg| tg.contains(t)),
+                    ParsedTok::Type(t) => doc.item_type == *t,
+                    ParsedTok::Workspace(t) => doc.workspace.contains(t),
+                    ParsedTok::App(t) => doc.source_application.contains(t),
+                    ParsedTok::Domain(d) => {
+                        crate::core::privacy::domain_matches_pattern(&doc.source_url, d)
+                    }
+                    ParsedTok::Url(u) => doc.source_url.contains(u),
+                    ParsedTok::After(ts) => doc.timestamp >= *ts,
+                    ParsedTok::Before(ts) => doc.timestamp <= *ts,
+                    ParsedTok::Regex(re) => {
+                        re.is_match(&item.content)
+                            || item.title.as_deref().is_some_and(|s| re.is_match(s))
+                            || item.ocr_text.as_deref().is_some_and(|s| re.is_match(s))
+                    }
+                    ParsedTok::Flag(f) => match f.as_str() {
+                        "is:pinned" => doc.pinned,
+                        "is:favorite" | "is:favorited" => doc.favorited,
+                        "has:image" => doc.has_image,
+                        "has:ocr" => doc.has_ocr,
+                        "has:html" => doc.has_html,
+                        "has:rtf" => doc.has_rtf,
+                        "has:files" => doc.has_files,
+                        "has:template" => doc.has_template,
+                        _ => false,
+                    },
+                };
+                if *negate {
+                    !hit
+                } else {
+                    hit
+                }
             });
             if all_match {
                 out.push(item.id.clone());
@@ -1228,6 +1391,7 @@ mod tests {
             last_quick_pos: parking_lot::Mutex::new(None),
             capture_snapshot: parking_lot::Mutex::new(None),
             capture_restore_main: std::sync::atomic::AtomicBool::new(false),
+            pinned_cards: parking_lot::RwLock::new(std::collections::HashMap::new()),
             last_error: parking_lot::RwLock::new(None),
             sync_runtime: parking_lot::Mutex::new(super::FolderSyncRuntime::default()),
             restored_during_sync: parking_lot::Mutex::new(std::collections::HashSet::new()),
@@ -1259,9 +1423,19 @@ mod tests {
         assert_eq!(created.delta.kind, "upsert");
         assert!(created.delta.upserted[0].content_truncated);
         assert_eq!(
-            state.search_history_ids("#tagA type:text deep-needle-token", Some(10)),
+            state.search_history_ids("#tagA type:long-text deep-needle-token", Some(10)),
             vec![long_id.clone()]
         );
+        assert!(state
+            .search_history_ids("#tagA type:text deep-needle-token", Some(10))
+            .is_empty());
+        assert_eq!(
+            state.search_history_ids("-#missing 7d /DEEP-NEEDLE/i", Some(10)),
+            vec![long_id.clone()]
+        );
+        assert!(state
+            .search_history_ids("-#tagA deep-needle-token", Some(10))
+            .is_empty());
 
         let del = state.delete_items(std::slice::from_ref(&long_id), 0);
         assert_eq!(del.delta.kind, "remove");
@@ -1375,6 +1549,7 @@ mod tests {
             last_quick_pos: parking_lot::Mutex::new(None),
             capture_snapshot: parking_lot::Mutex::new(None),
             capture_restore_main: std::sync::atomic::AtomicBool::new(false),
+            pinned_cards: parking_lot::RwLock::new(std::collections::HashMap::new()),
             last_error: parking_lot::RwLock::new(None),
             sync_runtime: parking_lot::Mutex::new(super::FolderSyncRuntime::default()),
             restored_during_sync: parking_lot::Mutex::new(std::collections::HashSet::new()),

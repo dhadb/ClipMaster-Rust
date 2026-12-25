@@ -29,9 +29,11 @@ import type {
   OcrStatus,
   PasteFeedbackNotice,
   PasteQueueState,
+  PinnedCardPayload,
   PrivacyState,
   RedactionResult,
   RedactorRules,
+  ScreenCaptureMode,
   ScreenCaptureResult,
   Settings,
   SmartActionExecResult,
@@ -121,17 +123,21 @@ export const clipmasterAPI = {
   startNativeDrag: (itemId: string) => invoke<void>('start_native_drag', { itemId }),
   generateQrSvg: (text: string) => invoke<string>('generate_qr_svg', { text }),
   decodeQrFromItem: (itemId: string) => invoke<string[]>('decode_qr_from_item', { itemId }),
-  startScreenCapture: (mode: 'ocr' | 'qr' | 'redact' = 'ocr') =>
+  startScreenCapture: (mode: ScreenCaptureMode = 'ocr') =>
     invoke<void>('start_screen_capture', { mode }),
   getCapturePreview: () => invoke<string>('get_capture_preview'),
   completeScreenCapture: (
-    mode: 'ocr' | 'qr' | 'redact',
+    mode: ScreenCaptureMode,
     nx: number,
     ny: number,
     nw: number,
     nh: number,
   ) => invoke<ScreenCaptureResult>('complete_screen_capture', { mode, nx, ny, nw, nh }),
   cancelScreenCapture: () => invoke<void>('cancel_screen_capture'),
+  pinItemToScreen: (itemId: string) => invoke<string>('pin_item_to_screen', { itemId }),
+  getPinCard: (pinId: string) => invoke<PinnedCardPayload>('get_pin_card', { pinId }),
+  copyPinCard: (pinId: string) => invoke<boolean>('copy_pin_card', { pinId }),
+  closePinWindow: (pinId: string) => invoke<void>('close_pin_window', { pinId }),
 
   exportBackupJson: () => invoke<string>('export_backup_json'),
   importHistory: (payload: unknown, mode: 'merge' | 'replace' = 'merge') =>
