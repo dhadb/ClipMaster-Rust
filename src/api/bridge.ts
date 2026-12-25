@@ -25,15 +25,18 @@ import type {
   LegacyInspectResult,
   OcrSensitiveRegion,
   OcrStatus,
+  PasteFeedbackNotice,
   PasteQueueState,
   PrivacyState,
   RedactionResult,
   RedactorRules,
+  ScreenCaptureResult,
   Settings,
   SmartActionExecResult,
   SmartActionPreview,
   StorageHealth,
   TemplateRenderResult,
+  TextDiffResult,
   UpdateDownloadProgress,
   UpdateDownloadResult,
   UpdateInfo,
@@ -81,6 +84,22 @@ export const clipmasterAPI = {
   restoreItems: (items: ClipboardItem[]) => invoke<HistoryDelta>('restore_items', { items }),
   clearHistory: () => invoke<HistoryDelta>('clear_history'),
   clearAllHistory: () => invoke<HistoryDelta>('clear_all_history'),
+  diffTexts: (leftId: string, rightId: string) =>
+    invoke<TextDiffResult>('diff_texts', { leftId, rightId }),
+  startNativeDrag: (itemId: string) => invoke<void>('start_native_drag', { itemId }),
+  generateQrSvg: (text: string) => invoke<string>('generate_qr_svg', { text }),
+  decodeQrFromItem: (itemId: string) => invoke<string[]>('decode_qr_from_item', { itemId }),
+  startScreenCapture: (mode: 'ocr' | 'qr' | 'redact' = 'ocr') =>
+    invoke<void>('start_screen_capture', { mode }),
+  getCapturePreview: () => invoke<string>('get_capture_preview'),
+  completeScreenCapture: (
+    mode: 'ocr' | 'qr' | 'redact',
+    nx: number,
+    ny: number,
+    nw: number,
+    nh: number,
+  ) => invoke<ScreenCaptureResult>('complete_screen_capture', { mode, nx, ny, nw, nh }),
+  cancelScreenCapture: () => invoke<void>('cancel_screen_capture'),
 
   exportBackupJson: () => invoke<string>('export_backup_json'),
   importHistory: (payload: unknown, mode: 'merge' | 'replace' = 'merge') =>
@@ -278,6 +297,14 @@ export const clipmasterAPI = {
   onPlainPasted: (cb: () => void): Promise<UnlistenFn> => listen<void>('plain-pasted', () => cb()),
   onContextPasteApplied: (cb: (notice: ContextPasteNotice) => void): Promise<UnlistenFn> =>
     listen<ContextPasteNotice>('context-paste-applied', (e) => cb(e.payload)),
+  onPasteFeedback: (cb: (notice: PasteFeedbackNotice) => void): Promise<UnlistenFn> =>
+    listen<PasteFeedbackNotice>('paste-feedback', (e) => cb(e.payload)),
+  onTextExpanded: (cb: (notice: PasteFeedbackNotice) => void): Promise<UnlistenFn> =>
+    listen<PasteFeedbackNotice>('text-expanded', (e) => cb(e.payload)),
+  onExpanderPromptTemplate: (cb: (itemId: string) => void): Promise<UnlistenFn> =>
+    listen<string>('expander-prompt-template', (e) => cb(e.payload)),
+  onScreenCaptureResult: (cb: (res: ScreenCaptureResult) => void): Promise<UnlistenFn> =>
+    listen<ScreenCaptureResult>('screen-capture-result', (e) => cb(e.payload)),
 
   // Software updates (GitHub Releases)
   checkUpdate: () => invoke<UpdateInfo>('check_update'),

@@ -42,7 +42,8 @@ impl AppState {
             .images
             .read_image_bytes(&image_path)
             .ok_or_else(|| "无法读取图片缓存文件".to_string())?;
-        let text = recognize_image_bytes(&png_bytes)?;
+        let ocr_lang = self.settings.read().ocr_language.clone();
+        let text = recognize_image_bytes(&png_bytes, Some(&ocr_lang))?;
         let cleaned = text.trim().to_string();
         if !cleaned.is_empty() {
             self.set_item_ocr(item_id, cleaned.clone());
@@ -343,6 +344,7 @@ impl AppState {
                         files: if files.is_empty() { None } else { Some(files) },
                         tags: Vec::new(),
                         ocr_text: None,
+                        trigger_keyword: None,
                         content_truncated: false,
                         content_length: 0,
                         ocr_truncated: false,
@@ -417,6 +419,7 @@ impl AppState {
                                 files: None,
                                 tags: Vec::new(),
                                 ocr_text: None,
+                                trigger_keyword: None,
                                 content_truncated: false,
                                 content_length: 0,
                                 ocr_truncated: false,
@@ -447,7 +450,7 @@ impl AppState {
         item_id: Option<&str>,
         raw_text: Option<&str>,
         opts: &CopyOptions,
-    ) -> Result<(HistoryDelta, Option<ContextPasteNotice>), String> {
+    ) -> Result<(HistoryDelta, Option<ContextPasteNotice>, Option<String>), String> {
         let settings = self.get_settings();
         if let Some(text) = raw_text {
             let final_text = if !opts.raw_template && has_template_variables(text) {
@@ -469,17 +472,26 @@ impl AppState {
             };
             self.write_raw_text_silent(&final_text)?;
             let total = self.history.read().len();
-            return Ok((HistoryDelta::upsert(Vec::new(), Vec::new(), total), None));
+            return Ok((
+                HistoryDelta::upsert(Vec::new(), Vec::new(), total),
+                None,
+                Some(final_text),
+            ));
         }
 
         let Some(id) = item_id else {
             let total = self.history.read().len();
-            return Ok((HistoryDelta::upsert(Vec::new(), Vec::new(), total), None));
+            return Ok((
+                HistoryDelta::upsert(Vec::new(), Vec::new(), total),
+                None,
+                None,
+            ));
         };
         let mut list = self.history.read().clone();
         let Some(idx) = list.iter().position(|i| i.id == id) else {
             return Ok((
                 HistoryDelta::upsert(Vec::new(), Vec::new(), list.len()),
+                None,
                 None,
             ));
         };
@@ -595,11 +607,16 @@ impl AppState {
                 rule_label,
             });
 
+        let typing_text = if transformed.paste_as_image {
+            None
+        } else {
+            Some(transformed.text.clone())
+        };
         let now = chrono::Utc::now().timestamp_millis();
         record_item_copy(&mut item, now);
         let changed_id = item.id.clone();
         list.insert(0, item);
         let (_, delta) = self.apply_retention_impl(list, Some(&[changed_id]), &[]);
-        Ok((delta, notice))
+        Ok((delta, notice, typing_text))
     }
 }

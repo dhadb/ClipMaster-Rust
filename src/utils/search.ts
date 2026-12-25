@@ -80,6 +80,7 @@ export function normalizeTags(input: unknown): string[] {
 interface SearchDocument {
   item: ClipboardItem
   title: string
+  triggerKeyword: string
   content: string
   ocrText: string
   tags: string[]
@@ -120,6 +121,7 @@ function matchesFuzzy(text: string, token: string): boolean {
 
 function buildDoc(item: ClipboardItem): SearchDocument {
   const title = item.title?.toLowerCase() || ''
+  const triggerKeyword = item.triggerKeyword?.toLowerCase() || ''
   const content = item.content.toLowerCase()
   const ocrText = item.ocrText?.toLowerCase() || ''
   const tags = normalizeTags(item.tags).map((t) => t.toLowerCase())
@@ -128,12 +130,13 @@ function buildDoc(item: ClipboardItem): SearchDocument {
   return {
     item,
     title,
+    triggerKeyword,
     content,
     ocrText,
     tags,
     workspace,
     sourceApplication,
-    searchable: `${title}\n${content}\n${ocrText}\n${tags.join('\n')}\n${workspace}\n${sourceApplication}`,
+    searchable: `${title}\n${triggerKeyword}\n${content}\n${ocrText}\n${tags.join('\n')}\n${workspace}\n${sourceApplication}`,
   }
 }
 
@@ -158,6 +161,7 @@ function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
     if (token === 'is:pinned') return item.pinned
     if (token === 'is:favorite' || token === 'is:favorited') return item.favorited
     if (token === 'has:title') return Boolean(item.title?.trim())
+    if (token === 'has:trigger') return Boolean(item.triggerKeyword?.trim())
     if (token === 'has:image') return Boolean(item.imagePath)
     if (token === 'has:ocr') return Boolean(item.ocrText?.trim())
     if (token === 'has:template')

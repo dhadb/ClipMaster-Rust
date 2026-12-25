@@ -41,9 +41,14 @@ dirs = "5"
 ureq = "3"
 # Structured logging facade used by tauri-plugin-log (file + stdout sinks).
 log = "0.4"
+# Pure-Rust QR code generation (SVG) and decoding from grayscale images.
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rqrr = "0.9"
 
 [target.'cfg(windows)'.dependencies]
+windows-core = "0.58"
 windows = { version = "0.58", features = [
+  "implement",
   "Foundation",
   "Foundation_Collections",
   "Globalization",
@@ -53,12 +58,15 @@ windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_UI_Accessibility",
   "Win32_UI_Input_KeyboardAndMouse",

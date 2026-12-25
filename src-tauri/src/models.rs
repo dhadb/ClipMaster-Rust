@@ -26,8 +26,18 @@ pub const MAX_THUMBNAIL_BYTES: usize = 256 * 1024;
 pub const MAX_TAGS: usize = 8;
 pub const MAX_TAG_LENGTH: usize = 24;
 pub const MAX_TITLE_LENGTH: usize = 80;
+pub const MAX_TRIGGER_LENGTH: usize = 32;
 pub const MAX_CUSTOM_REDACTOR_RULES: usize = 32;
+pub const MAX_APP_PASTE_RULES: usize = 32;
 pub const MAX_COPY_TIMESTAMPS: usize = 20;
+
+pub fn normalize_trigger_keyword(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.chars().count() < 2 || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(trimmed.chars().take(MAX_TRIGGER_LENGTH).collect())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +45,8 @@ pub struct ClipboardItem {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_keyword: Option<String>,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
@@ -312,6 +324,83 @@ impl Default for RedactorRules {
     }
 }
 
+fn default_ocr_language() -> String {
+    "auto".to_string()
+}
+
+fn default_paste_method() -> String {
+    "ctrl-v".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppPasteRule {
+    pub id: String,
+    pub app_pattern: String,
+    #[serde(default = "default_paste_method")]
+    pub paste_method: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomContextRule {
+    pub id: String,
+    pub name: String,
+    pub app_pattern: String,
+    #[serde(default)]
+    pub strip_rich: bool,
+    #[serde(default)]
+    pub clean_pdf: bool,
+    #[serde(default = "default_ide_path_mode")]
+    pub ide_path_mode: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasteFeedbackNotice {
+    /// "blocked-uipi" | "send-failed" | "expanded"
+    pub status: String,
+    pub target_app: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    /// "equal" | "add" | "remove"
+    pub kind: String,
+    pub left_no: Option<usize>,
+    pub right_no: Option<usize>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextDiffResult {
+    pub left_title: String,
+    pub right_title: String,
+    pub added: usize,
+    pub removed: usize,
+    pub unchanged: usize,
+    pub truncated: bool,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenCaptureResult {
+    /// "ocr" | "qr" | "redact"
+    pub mode: String,
+    pub text: Option<String>,
+    pub qr_codes: Vec<String>,
+    pub saved_item_id: Option<String>,
+    pub delta: Option<HistoryDelta>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextPasteSettings {
@@ -331,6 +420,10 @@ pub struct ContextPasteSettings {
     pub markdown_link_prefix: String,
     #[serde(default = "default_true")]
     pub smart_ranking: bool,
+    #[serde(default)]
+    pub app_paste_rules: Vec<AppPasteRule>,
+    #[serde(default)]
+    pub custom_rules: Vec<CustomContextRule>,
 }
 
 impl Default for ContextPasteSettings {
@@ -344,6 +437,8 @@ impl Default for ContextPasteSettings {
             markdown_assets_dir: default_markdown_assets_dir(),
             markdown_link_prefix: default_markdown_link_prefix(),
             smart_ranking: true,
+            app_paste_rules: Vec::new(),
+            custom_rules: Vec::new(),
         }
     }
 }
@@ -452,6 +547,12 @@ pub struct Settings {
     pub vibrancy_enabled: bool,
     #[serde(default = "default_true")]
     pub ocr_enabled: bool,
+    #[serde(default = "default_ocr_language")]
+    pub ocr_language: String,
+    #[serde(default)]
+    pub text_expander_enabled: bool,
+    #[serde(default)]
+    pub capture_ocr_hotkey: String,
     #[serde(default)]
     pub redactor_rules: RedactorRules,
     #[serde(default)]
@@ -506,6 +607,9 @@ impl Default for Settings {
             update_check_interval_hours: default_update_interval_hours(),
             vibrancy_enabled: true,
             ocr_enabled: true,
+            ocr_language: default_ocr_language(),
+            text_expander_enabled: false,
+            capture_ocr_hotkey: String::new(),
             redactor_rules: RedactorRules::default(),
             context_paste: ContextPasteSettings::default(),
             auto_clean_urls: false,
@@ -541,6 +645,51 @@ impl Settings {
         self.redact_hotkey = self.redact_hotkey.trim().to_string();
         self.plain_paste_hotkey = self.plain_paste_hotkey.trim().to_string();
         self.pause_toggle_hotkey = self.pause_toggle_hotkey.trim().to_string();
+        self.capture_ocr_hotkey = self.capture_ocr_hotkey.trim().to_string();
+        if self.ocr_language.trim().is_empty() {
+            self.ocr_language = default_ocr_language();
+        } else {
+            self.ocr_language = self.ocr_language.trim().to_string();
+        }
+        self.context_paste.app_paste_rules = self
+            .context_paste
+            .app_paste_rules
+            .into_iter()
+            .filter_map(|mut r| {
+                r.app_pattern = r.app_pattern.trim().to_lowercase();
+                if r.app_pattern.is_empty() {
+                    return None;
+                }
+                if !matches!(
+                    r.paste_method.as_str(),
+                    "ctrl-v" | "ctrl-shift-v" | "shift-insert" | "type-as-keys"
+                ) {
+                    r.paste_method = default_paste_method();
+                }
+                Some(r)
+            })
+            .take(MAX_APP_PASTE_RULES)
+            .collect();
+        self.context_paste.custom_rules = self
+            .context_paste
+            .custom_rules
+            .into_iter()
+            .filter_map(|mut r| {
+                r.name = r.name.trim().chars().take(48).collect();
+                r.app_pattern = r.app_pattern.trim().to_lowercase();
+                if r.name.is_empty() || r.app_pattern.is_empty() {
+                    return None;
+                }
+                if !matches!(
+                    r.ide_path_mode.as_str(),
+                    "off" | "forward-slash" | "quoted" | "forward-slash-quoted"
+                ) {
+                    r.ide_path_mode = "off".to_string();
+                }
+                Some(r)
+            })
+            .take(MAX_APP_PASTE_RULES)
+            .collect();
         if !matches!(
             self.quick_paste_position.as_str(),
             "cursor-monitor" | "caret-or-cursor" | "center" | "remember-last"
@@ -930,6 +1079,10 @@ pub struct HotkeyStatus {
     pub pause_toggle_hotkey: String,
     #[serde(default)]
     pub pause_toggle_hotkey_active: bool,
+    #[serde(default)]
+    pub capture_ocr_hotkey: String,
+    #[serde(default)]
+    pub capture_ocr_hotkey_active: bool,
     pub is_coexistence_mode: bool,
     pub conflict_message: Option<String>,
 }
@@ -939,6 +1092,8 @@ pub struct HotkeyStatus {
 pub struct ClipboardItemDraft {
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub trigger_keyword: Option<String>,
     pub content: String,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -952,6 +1107,7 @@ pub struct ClipboardItemDraft {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateItemPatch {
     pub title: Option<String>,
+    pub trigger_keyword: Option<String>,
     pub content: Option<String>,
     pub tags: Option<Vec<String>>,
     pub workspace: Option<String>,

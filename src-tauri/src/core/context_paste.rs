@@ -183,6 +183,25 @@ fn save_markdown_asset_image(
     Some(format!("![img]({link})"))
 }
 
+pub fn resolve_paste_method(
+    target: Option<&ForegroundTarget>,
+    settings: &ContextPasteSettings,
+) -> String {
+    if let Some(fg) = target {
+        let app_key = fg.application_key.to_lowercase();
+        for rule in &settings.app_paste_rules {
+            if !rule.enabled {
+                continue;
+            }
+            let pat = rule.app_pattern.trim().to_lowercase();
+            if !pat.is_empty() && (app_key == pat || app_key.contains(&pat)) {
+                return rule.paste_method.clone();
+            }
+        }
+    }
+    "ctrl-v".to_string()
+}
+
 pub fn transform_for_target(
     item: &ClipboardItem,
     base_text: String,
@@ -222,6 +241,69 @@ pub fn transform_for_target(
             applied_rule: None,
         };
     };
+
+    // Custom per-app context paste rules take precedence over built-in profiles.
+    let app_key = fg.application_key.to_lowercase();
+    for rule in &settings.custom_rules {
+        if !rule.enabled {
+            continue;
+        }
+        let pat = rule.app_pattern.trim().to_lowercase();
+        if pat.is_empty() || !(app_key == pat || app_key.contains(&pat)) {
+            continue;
+        }
+        if item.item_type == "image" && !plain_text_only {
+            return TransformedPaste {
+                text: base_text,
+                html: None,
+                rtf: None,
+                paste_as_image: true,
+                applied_rule: None,
+            };
+        }
+        let mut next_text = base_text;
+        let mut html = default_html;
+        let mut rtf = default_rtf;
+        let mut actions = Vec::new();
+        if rule.strip_rich && (html.is_some() || rtf.is_some()) {
+            html = None;
+            rtf = None;
+            actions.push(if is_en { "plain" } else { "去格式" });
+        }
+        if (item.item_type == "file-path" || item.item_type == "file-list")
+            && rule.ide_path_mode != "off"
+        {
+            let converted: Vec<String> = next_text
+                .lines()
+                .map(|l| {
+                    transform_windows_path(l, &rule.ide_path_mode).unwrap_or_else(|| l.to_string())
+                })
+                .collect();
+            let joined = converted.join("\n");
+            if joined != next_text {
+                next_text = joined;
+                actions.push(if is_en { "path" } else { "路径转换" });
+            }
+        }
+        if rule.clean_pdf && (item.item_type == "text" || item.item_type == "long-text") {
+            let cleaned = normalize_fullwidth_for_code(&clean_pdf_and_web_text(&next_text));
+            if cleaned != next_text {
+                next_text = cleaned;
+                actions.push(if is_en { "clean" } else { "清洗排版" });
+            }
+        }
+        return TransformedPaste {
+            text: next_text,
+            html,
+            rtf,
+            paste_as_image: false,
+            applied_rule: if actions.is_empty() {
+                None
+            } else {
+                Some(format!("{} ({})", rule.name, actions.join(" + ")))
+            },
+        };
+    }
 
     let profile = classify_target_app(&fg.application_key);
 
@@ -421,6 +503,7 @@ mod tests {
             files: None,
             tags: Vec::new(),
             ocr_text: None,
+            trigger_keyword: None,
             content_truncated: false,
             content_length: 0,
             ocr_truncated: false,
@@ -437,6 +520,7 @@ mod tests {
             application_key: app_key.to_string(),
             workspace: workspace.to_string(),
             captured_at: 1,
+            is_elevated: false,
         }
     }
 
@@ -543,6 +627,58 @@ mod tests {
         assert!(res.text.starts_with("![img](assets/clip-"));
         assert!(res.text.ends_with(".png)"));
         assert!(std::fs::read_dir(&assets_dir).unwrap().count() == 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_custom_app_paste_methods_and_context_rules() {
+        use crate::models::{AppPasteRule, CustomContextRule};
+
+        let dir = std::env::temp_dir().join(format!("cm-custom-ctx-{}", uuid::Uuid::new_v4()));
+        let images = ImagePipeline::new(dir.clone(), AppCipher::from_raw_key([4u8; 32])).unwrap();
+
+        let settings = ContextPasteSettings {
+            app_paste_rules: vec![AppPasteRule {
+                id: "r1".to_string(),
+                app_pattern: "mintty".to_string(),
+                paste_method: "shift-insert".to_string(),
+                enabled: true,
+            }],
+            custom_rules: vec![CustomContextRule {
+                id: "c1".to_string(),
+                name: "MyTerm".to_string(),
+                app_pattern: "myterm".to_string(),
+                strip_rich: true,
+                clean_pdf: false,
+                ide_path_mode: "forward-slash-quoted".to_string(),
+                enabled: true,
+            }],
+            ..Default::default()
+        };
+
+        let mintty = dummy_target("mintty", "Mintty");
+        assert_eq!(
+            resolve_paste_method(Some(&mintty), &settings),
+            "shift-insert"
+        );
+        let chrome = dummy_target("chrome", "Chrome");
+        assert_eq!(resolve_paste_method(Some(&chrome), &settings), "ctrl-v");
+
+        let myterm = dummy_target("myterm", "MyTerm");
+        let item = dummy_item("file-path", r"C:\Work\demo.txt", Some("<b>x</b>"));
+        let res = transform_for_target(
+            &item,
+            item.content.clone(),
+            false,
+            Some(&myterm),
+            &settings,
+            &images,
+            true,
+        );
+        assert!(res.html.is_none());
+        assert_eq!(res.text, "\"C:/Work/demo.txt\"");
+        assert!(res.applied_rule.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

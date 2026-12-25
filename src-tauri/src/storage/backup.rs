@@ -185,6 +185,9 @@ pub fn parse_import_payload(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string()),
+            trigger_keyword: crate::models::normalize_trigger_keyword(
+                obj.get("triggerKeyword").and_then(|v| v.as_str()),
+            ),
             content_truncated: false,
             content_length: 0,
             ocr_truncated: false,

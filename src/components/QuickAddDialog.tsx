@@ -59,6 +59,7 @@ const QuickAddDialog: React.FC = () => {
   const tx = useTx()
 
   const [title, setTitle] = useState('')
+  const [triggerKeyword, setTriggerKeyword] = useState('')
   const [content, setContent] = useState('')
   const [tagsRaw, setTagsRaw] = useState('')
   const [pinned, setPinned] = useState(false)
@@ -75,6 +76,7 @@ const QuickAddDialog: React.FC = () => {
         .filter(Boolean)
       const res = await addItem({
         title: title.trim() || undefined,
+        triggerKeyword: triggerKeyword.trim() || undefined,
         content,
         tags,
         pinned,
@@ -85,6 +87,7 @@ const QuickAddDialog: React.FC = () => {
         return
       }
       setTitle('')
+      setTriggerKeyword('')
       setContent('')
       setTagsRaw('')
       notify(t('toast.saved'), 'success')
@@ -140,6 +143,16 @@ const QuickAddDialog: React.FC = () => {
               '可选标题 / 别名（方便搜索和识别模板）',
               'Optional title / alias (for quick lookup)',
             )}
+          />
+
+          <Input
+            value={triggerKeyword}
+            onChange={(e) => setTriggerKeyword(e.target.value)}
+            placeholder={tx(
+              '可选全局扩展触发词（如 ;email、;review，需在设置开启文本扩展）',
+              'Optional expander trigger (e.g. ;email, ;review)',
+            )}
+            className="font-mono text-[12px]"
           />
 
           <Textarea

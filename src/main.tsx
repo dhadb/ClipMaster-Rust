@@ -1,13 +1,25 @@
-import React from 'react'
+import React, { lazy, Suspense } from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import ErrorBoundary from './components/ErrorBoundary'
 import './styles/globals.css'
 
+// eslint-disable-next-line react-refresh/only-export-components
+const ScreenCaptureOverlay = lazy(() => import('./components/ScreenCaptureOverlay'))
+const isCaptureWindow =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('window') === 'capture'
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      {isCaptureWindow ? (
+        <Suspense fallback={null}>
+          <ScreenCaptureOverlay />
+        </Suspense>
+      ) : (
+        <App />
+      )}
     </ErrorBoundary>
   </React.StrictMode>,
 )

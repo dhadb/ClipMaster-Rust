@@ -145,6 +145,13 @@ const HotkeysSettingsTab: React.FC<Props> = ({ patch }) => {
             allowClear: true,
           },
           {
+            key: 'captureOcrHotkey' as const,
+            label: tx('区域截屏识字 (OCR)', 'Region Screen Capture OCR'),
+            val: settings.captureOcrHotkey,
+            ok: hotkeyStatus?.captureOcrHotkeyActive ?? false,
+            allowClear: true,
+          },
+          {
             key: 'clearHotkey' as const,
             label: tx('清理未保护历史', 'Clear Unprotected History'),
             val: settings.clearHotkey,

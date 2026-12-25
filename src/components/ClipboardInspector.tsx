@@ -15,6 +15,7 @@ import {
   Maximize2,
   Pin,
   PinOff,
+  QrCode,
   RefreshCw,
   Save,
   ScanText,
@@ -144,6 +145,7 @@ const ClipboardInspector: React.FC = memo(() => {
   const toggleFavorite = useClipboardStore((s) => s.toggleFavorite)
   const updateItem = useClipboardStore((s) => s.updateItem)
   const updateItemTitle = useClipboardStore((s) => s.updateItemTitle)
+  const updateItemTrigger = useClipboardStore((s) => s.updateItemTrigger)
   const updateItemTags = useClipboardStore((s) => s.updateItemTags)
   const updateItemWorkspace = useClipboardStore((s) => s.updateItemWorkspace)
   const addToStack = useClipboardStore((s) => s.addToStack)
@@ -152,6 +154,7 @@ const ClipboardInspector: React.FC = memo(() => {
   const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
   const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
   const setImageRedactorItemId = useClipboardStore((s) => s.setImageRedactorItemId)
+  const setQrModalText = useClipboardStore((s) => s.setQrModalText)
   const deleteItems = useClipboardStore((s) => s.deleteItems)
   const notify = useClipboardStore((s) => s.notify)
   const { t, typeLabel, language } = useI18n()
@@ -173,6 +176,9 @@ const ClipboardInspector: React.FC = memo(() => {
   const [editing, setEditing] = useState(false)
   const [draftContent, setDraftContent] = useState('')
   const [titleInput, setTitleInput] = useState('')
+  const [triggerInput, setTriggerInput] = useState('')
+  const [qrResults, setQrResults] = useState<string[] | null>(null)
+  const [qrScanning, setQrScanning] = useState(false)
   const [tagInput, setTagInput] = useState('')
   const [wsInput, setWsInput] = useState('')
   const [mdMode, setMdMode] = useState<'raw' | 'preview'>('preview')
@@ -193,6 +199,8 @@ const ClipboardInspector: React.FC = memo(() => {
     setEditing(false)
     setDraftContent(item?.content ?? '')
     setTitleInput(item?.title ?? '')
+    setTriggerInput(item?.triggerKeyword ?? '')
+    setQrResults(null)
     setWsInput(item?.workspace ?? '')
     setImgInfo(null)
     setFlashFormat(null)
@@ -202,7 +210,15 @@ const ClipboardInspector: React.FC = memo(() => {
         .then((info) => setImgInfo(info))
         .catch(() => {})
     }
-  }, [item?.id, item?.title, item?.content, item?.workspace, item?.type, item?.imagePath])
+  }, [
+    item?.id,
+    item?.title,
+    item?.triggerKeyword,
+    item?.content,
+    item?.workspace,
+    item?.type,
+    item?.imagePath,
+  ])
 
   const formatter = useMemo(
     () => new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }),
@@ -415,6 +431,18 @@ const ClipboardInspector: React.FC = memo(() => {
               <Maximize2 className="h-3.5 w-3.5" />
             </Button>
           </ActionTooltip>
+          {item.type !== 'image' && item.type !== 'file-list' && (
+            <ActionTooltip label={tx('生成二维码', 'Show QR Code')}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setQrModalText(item.content)}
+              >
+                <QrCode className="h-3.5 w-3.5" />
+              </Button>
+            </ActionTooltip>
+          )}
           <ActionTooltip label={t('item.delete')} shortcut="Del">
             <Button
               type="button"
@@ -583,6 +611,37 @@ const ClipboardInspector: React.FC = memo(() => {
                       type="button"
                       variant="secondary"
                       size="xs"
+                      disabled={qrScanning}
+                      onClick={() => {
+                        if (!isTauriRuntime()) return
+                        setQrScanning(true)
+                        void clipmasterAPI
+                          .decodeQrFromItem(item.id)
+                          .then((codes) => {
+                            setQrResults(codes)
+                            notify(
+                              codes.length > 0
+                                ? tx(
+                                    `识别到 ${codes.length} 个二维码`,
+                                    `Found ${codes.length} QR code(s)`,
+                                  )
+                                : tx('未检测到二维码', 'No QR code found'),
+                              codes.length > 0 ? 'success' : 'warning',
+                            )
+                          })
+                          .catch((err) => notify(String(err), 'danger'))
+                          .finally(() => setQrScanning(false))
+                      }}
+                    >
+                      <QrCode className="h-3 w-3 text-primary" />
+                      <span>
+                        {qrScanning ? tx('识别中...', 'Scanning...') : tx('识别二维码', 'Scan QR')}
+                      </span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
                       onClick={() => {
                         void clipmasterAPI.saveImageAs(item.imagePath!).then((ok) => {
                           if (ok) notify(tx('图片已保存', 'Image saved'), 'success')
@@ -595,6 +654,32 @@ const ClipboardInspector: React.FC = memo(() => {
                   </div>
                 )}
               </div>
+
+              {qrResults && qrResults.length > 0 && (
+                <div className="rounded-lg border border-primary/30 bg-primary/[0.06] p-3 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-primary">
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>{tx('图中二维码内容', 'Detected QR Codes')}</span>
+                  </div>
+                  {qrResults.map((code, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <code className="flex-1 truncate rounded bg-background/60 px-2 py-1 text-[11px] text-foreground">
+                        {code}
+                      </code>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                          copyRawAndFlash(code, tx('已复制二维码内容', 'Copied QR payload'))
+                        }
+                      >
+                        <Copy className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {/* Offline Windows OCR Text Panel */}
               <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 space-y-2">
@@ -878,6 +963,43 @@ const ClipboardInspector: React.FC = memo(() => {
             </Button>
           </div>
         </div>
+
+        {item.type !== 'image' && item.type !== 'file-list' && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {tx('文本扩展触发词', 'Text Expander Trigger')}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Input
+                value={triggerInput}
+                onChange={(e) => setTriggerInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    void updateItemTrigger(item.id, triggerInput)
+                    notify(t('toast.saved'), 'success')
+                  }
+                }}
+                placeholder={tx(
+                  '如 ;email 或 ;sig（≥2 字符，留空清除）',
+                  'e.g. ;email (min 2 chars)',
+                )}
+                className="h-7 font-mono text-[11.5px]"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                disabled={triggerInput.trim() === (item.triggerKeyword ?? '')}
+                onClick={() => {
+                  void updateItemTrigger(item.id, triggerInput)
+                  notify(t('toast.saved'), 'success')
+                }}
+              >
+                {tx('保存', 'Save')}
+              </Button>
+            </div>
+          </div>
+        )}
 
         <Separator />
 

@@ -1,3 +1,4 @@
+use crate::core::context_paste::resolve_paste_method;
 use crate::core::redactor::redact_text_localized;
 use crate::core::state::AppState;
 use crate::core::template::render_template_with_inputs;
@@ -6,7 +7,7 @@ use crate::models::{
     is_english_language, RedactionResult, RedactorRules, SmartActionExecResult, SmartActionPreview,
     TemplateRenderResult,
 };
-use crate::win32::quick_paste::send_targeted_paste;
+use crate::spawn_paste_with_feedback;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
@@ -70,10 +71,16 @@ pub fn copy_redacted(
             let _ = win.hide();
         }
         if let Some(target) = target {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(55));
-                send_targeted_paste(&target);
-            });
+            let method = resolve_paste_method(Some(&target), &settings.context_paste);
+            let is_en = is_english_language(&settings.language);
+            spawn_paste_with_feedback(
+                app.clone(),
+                target,
+                method,
+                Some(result.redacted.clone()),
+                is_en,
+                55,
+            );
         }
     }
 
@@ -152,10 +159,9 @@ pub fn run_smart_action(
             let _ = win.hide();
         }
         if let Some(target) = target {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(55));
-                send_targeted_paste(&target);
-            });
+            let method = resolve_paste_method(Some(&target), &settings.context_paste);
+            let is_en = is_english_language(&settings.language);
+            spawn_paste_with_feedback(app.clone(), target, method, Some(output.clone()), is_en, 55);
         }
     }
 

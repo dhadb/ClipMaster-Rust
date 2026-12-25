@@ -61,6 +61,10 @@ fn upsert_conn(conn: &Connection, cipher: &AppCipher, item: &ClipboardItem) -> R
         Some(t) if !t.trim().is_empty() => Some(cipher.encrypt_string(t)?),
         _ => None,
     };
+    let trigger_keyword_enc = match &item.trigger_keyword {
+        Some(k) if !k.trim().is_empty() => Some(cipher.encrypt_string(k)?),
+        _ => None,
+    };
     let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
     let copy_ts_json =
         serde_json::to_string(&item.copy_timestamps).unwrap_or_else(|_| "[]".to_string());
@@ -69,8 +73,8 @@ fn upsert_conn(conn: &Connection, cipher: &AppCipher, item: &ClipboardItem) -> R
         "INSERT INTO items (
             id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
             timestamp, first_timestamp, copy_count, pinned, favorited,
-            tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+            tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc, trigger_keyword_enc
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
         ON CONFLICT(id) DO UPDATE SET
             dedupe_hash = excluded.dedupe_hash,
             item_type = excluded.item_type,
@@ -90,7 +94,8 @@ fn upsert_conn(conn: &Connection, cipher: &AppCipher, item: &ClipboardItem) -> R
             workspace_manual = excluded.workspace_manual,
             source_application = excluded.source_application,
             ocr_text_enc = excluded.ocr_text_enc,
-            title_enc = excluded.title_enc",
+            title_enc = excluded.title_enc,
+            trigger_keyword_enc = excluded.trigger_keyword_enc",
         params![
             item.id,
             dedupe_hash,
@@ -112,6 +117,7 @@ fn upsert_conn(conn: &Connection, cipher: &AppCipher, item: &ClipboardItem) -> R
             item.source_application,
             ocr_text_enc,
             title_enc,
+            trigger_keyword_enc,
         ],
     )
     .map_err(|e| format!("Failed to upsert item: {e}"))?;
@@ -200,6 +206,12 @@ impl Database {
             conn.execute("ALTER TABLE items ADD COLUMN title_enc BLOB", [])
                 .map_err(|e| format!("Failed to migrate items table with title_enc: {e}"))?;
         }
+        if !existing_cols.iter().any(|c| c == "trigger_keyword_enc") {
+            conn.execute("ALTER TABLE items ADD COLUMN trigger_keyword_enc BLOB", [])
+                .map_err(|e| {
+                    format!("Failed to migrate items table with trigger_keyword_enc: {e}")
+                })?;
+        }
 
         Ok(Self {
             conn,
@@ -224,7 +236,7 @@ impl Database {
             .prepare(
                 "SELECT id, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
                         timestamp, first_timestamp, copy_count, pinned, favorited,
-                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc
+                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc, trigger_keyword_enc
                  FROM items
                  ORDER BY timestamp DESC",
             )
@@ -251,6 +263,7 @@ impl Database {
                 let source_application: Option<String> = row.get(16)?;
                 let ocr_text_enc: Option<Vec<u8>> = row.get(17)?;
                 let title_enc: Option<Vec<u8>> = row.get(18)?;
+                let trigger_keyword_enc: Option<Vec<u8>> = row.get(19)?;
                 Ok((
                     id,
                     item_type,
@@ -271,6 +284,7 @@ impl Database {
                     source_application,
                     ocr_text_enc,
                     title_enc,
+                    trigger_keyword_enc,
                 ))
             })
             .map_err(|e| format!("Failed to query items: {e}"))?;
@@ -297,6 +311,7 @@ impl Database {
                 source_application,
                 ocr_text_enc,
                 title_enc,
+                trigger_keyword_enc,
             ) = match row_res {
                 Ok(r) => r,
                 Err(_) => continue,
@@ -313,6 +328,9 @@ impl Database {
             let title = title_enc
                 .and_then(|b| self.cipher.decrypt_string(&b).ok())
                 .filter(|s| !s.trim().is_empty());
+            let trigger_keyword = trigger_keyword_enc
+                .and_then(|b| self.cipher.decrypt_string(&b).ok())
+                .and_then(|s| crate::models::normalize_trigger_keyword(Some(&s)));
             let files: Option<Vec<String>> = files_enc
                 .and_then(|b| self.cipher.decrypt_string(&b).ok())
                 .and_then(|s| serde_json::from_str(&s).ok());
@@ -323,6 +341,7 @@ impl Database {
             items.push(ClipboardItem {
                 id,
                 title,
+                trigger_keyword,
                 content,
                 has_html: html.as_ref().is_some_and(|h| !h.is_empty()),
                 has_rtf: rtf.as_ref().is_some_and(|r| !r.is_empty()),
@@ -420,72 +439,8 @@ impl Database {
         tx.execute("DELETE FROM items", [])
             .map_err(|e| format!("Failed to clear items table: {e}"))?;
 
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO items (
-                        id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
-                        timestamp, first_timestamp, copy_count, pinned, favorited,
-                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
-                )
-                .map_err(|e| format!("Failed to prepare batch insert: {e}"))?;
-
-            for item in items {
-                let dedupe_hash = compute_dedupe_hash(item);
-                let content_enc = self.cipher.encrypt_string(&item.content)?;
-                let html_enc = match &item.html {
-                    Some(h) if !h.is_empty() => Some(self.cipher.encrypt_string(h)?),
-                    _ => None,
-                };
-                let rtf_enc = match &item.rtf {
-                    Some(r) if !r.is_empty() => Some(self.cipher.encrypt_string(r)?),
-                    _ => None,
-                };
-                let files_enc = match &item.files {
-                    Some(f) if !f.is_empty() => {
-                        let json = serde_json::to_string(f).unwrap_or_default();
-                        Some(self.cipher.encrypt_string(&json)?)
-                    }
-                    _ => None,
-                };
-                let ocr_text_enc = match &item.ocr_text {
-                    Some(o) if !o.trim().is_empty() => Some(self.cipher.encrypt_string(o)?),
-                    _ => None,
-                };
-                let title_enc = match &item.title {
-                    Some(t) if !t.trim().is_empty() => Some(self.cipher.encrypt_string(t)?),
-                    _ => None,
-                };
-                let tags_json =
-                    serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
-                let copy_ts_json = serde_json::to_string(&item.copy_timestamps)
-                    .unwrap_or_else(|_| "[]".to_string());
-
-                stmt.execute(params![
-                    item.id,
-                    dedupe_hash,
-                    item.item_type,
-                    content_enc,
-                    html_enc,
-                    rtf_enc,
-                    files_enc,
-                    item.image_path,
-                    item.timestamp,
-                    item.first_timestamp,
-                    item.copy_count,
-                    if item.pinned { 1i64 } else { 0i64 },
-                    if item.favorited { 1i64 } else { 0i64 },
-                    tags_json,
-                    copy_ts_json,
-                    item.workspace,
-                    if item.workspace_manual { 1i64 } else { 0i64 },
-                    item.source_application,
-                    ocr_text_enc,
-                    title_enc,
-                ])
-                .map_err(|e| format!("Failed to insert item in transaction: {e}"))?;
-            }
+        for item in items {
+            upsert_conn(&tx, &self.cipher, item)?;
         }
 
         tx.commit()
@@ -592,6 +547,7 @@ mod tests {
         let item = ClipboardItem {
             id: "id-1".to_string(),
             title: Some("Invoice note".to_string()),
+            trigger_keyword: None,
             content: "secret clipboard text 123".to_string(),
             html: Some("<b>secret</b>".to_string()),
             rtf: None,
@@ -675,6 +631,7 @@ mod tests {
         let make = |id: &str, content: &str, ts: i64| ClipboardItem {
             id: id.to_string(),
             title: None,
+            trigger_keyword: None,
             content: content.to_string(),
             html: None,
             rtf: None,
@@ -743,6 +700,7 @@ mod tests {
         let make = |id: &str, ts: i64| ClipboardItem {
             id: id.to_string(),
             title: None,
+            trigger_keyword: None,
             content: format!("content-{id}"),
             html: None,
             rtf: None,

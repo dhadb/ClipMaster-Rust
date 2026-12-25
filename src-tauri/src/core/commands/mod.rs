@@ -51,6 +51,7 @@ mod tests {
             files: Some(vec![r"C:\Temp\recorded.txt".to_string()]),
             tags: Vec::new(),
             ocr_text: None,
+            trigger_keyword: None,
             content_truncated: false,
             content_length: 0,
             ocr_truncated: false,

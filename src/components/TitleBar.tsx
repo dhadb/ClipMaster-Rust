@@ -7,7 +7,9 @@ import {
   Minus,
   PanelLeft,
   Plus,
+  ScanLine,
   Settings,
+  ShieldAlert,
   Square,
   X,
   Zap,
@@ -39,6 +41,7 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
   const setLegacyWizardOpen = useClipboardStore((s) => s.setLegacyWizardOpen)
   const selectionMode = useClipboardStore((s) => s.selectionMode)
   const setSelectionMode = useClipboardStore((s) => s.setSelectionMode)
+  const activeTarget = useClipboardStore((s) => s.activeTarget)
   const hotkeyStatus = useClipboardStore((s) => s.hotkeyStatus)
   const { t } = useI18n()
   const tx = useTx()
@@ -139,6 +142,21 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
             <span>{t('app.paused')}</span>
           </span>
         )}
+
+        {activeTarget?.isElevated && (
+          <ActionTooltip
+            label={tx(
+              `目标「${activeTarget.workspace}」以管理员权限运行，普通权限无法自动 Ctrl+V`,
+              `Target "${activeTarget.workspace}" runs elevated — manual Ctrl+V may be needed`,
+            )}
+            side="bottom"
+          >
+            <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 px-2 py-0.5 text-[10.5px] font-medium text-destructive shrink-0">
+              <ShieldAlert className="h-3 w-3" />
+              <span>{tx('管理员', 'Admin')}</span>
+            </span>
+          </ActionTooltip>
+        )}
       </div>
 
       {/* Center: Framer Motion Segmented Switcher (Library mode) */}
@@ -233,6 +251,18 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
               </Button>
             </ActionTooltip>
           )}
+
+          <ActionTooltip label={tx('截屏取字 (OCR)', 'Capture OCR')} side="bottom">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => isTauriRuntime() && void clipmasterAPI.startScreenCapture('ocr')}
+              aria-label={tx('截屏取字 (OCR)', 'Capture OCR')}
+            >
+              <ScanLine className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </Button>
+          </ActionTooltip>
 
           <ActionTooltip label={t('search.addSnippet')} shortcut="Ctrl+N" side="bottom">
             <Button

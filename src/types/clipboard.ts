@@ -28,6 +28,7 @@ export type LanguageSetting = 'system' | 'zh-CN' | 'en-US'
 export interface ClipboardItem {
   id: string
   title?: string
+  triggerKeyword?: string
   content: string
   html?: string
   rtf?: string
@@ -101,6 +102,55 @@ export interface RedactorRules {
 export type QuickPastePosition = 'cursor-monitor' | 'caret-or-cursor' | 'center' | 'remember-last'
 
 export type IdePathMode = 'off' | 'forward-slash' | 'quoted' | 'forward-slash-quoted'
+export type PasteMethod = 'ctrl-v' | 'ctrl-shift-v' | 'shift-insert' | 'type-as-keys'
+
+export interface AppPasteRule {
+  id: string
+  appPattern: string
+  pasteMethod: PasteMethod
+  enabled: boolean
+}
+
+export interface CustomContextRule {
+  id: string
+  name: string
+  appPattern: string
+  stripRich: boolean
+  cleanPdf: boolean
+  idePathMode: IdePathMode
+  enabled: boolean
+}
+
+export interface PasteFeedbackNotice {
+  status: 'blocked-uipi' | 'send-failed' | 'expanded' | string
+  targetApp: string
+  message: string
+}
+
+export interface DiffLine {
+  kind: 'equal' | 'add' | 'remove'
+  leftNo: number | null
+  rightNo: number | null
+  text: string
+}
+
+export interface TextDiffResult {
+  leftTitle: string
+  rightTitle: string
+  added: number
+  removed: number
+  unchanged: number
+  truncated: boolean
+  lines: DiffLine[]
+}
+
+export interface ScreenCaptureResult {
+  mode: 'ocr' | 'qr' | 'redact' | string
+  text: string | null
+  qrCodes: string[]
+  savedItemId: string | null
+  delta: HistoryDelta | null
+}
 
 export interface ContextPasteSettings {
   enabled: boolean
@@ -111,6 +161,8 @@ export interface ContextPasteSettings {
   markdownAssetsDir: string
   markdownLinkPrefix: string
   smartRanking: boolean
+  appPasteRules?: AppPasteRule[]
+  customRules?: CustomContextRule[]
 }
 
 export type FolderSyncScope = 'favorites-and-templates' | 'all-text'
@@ -175,6 +227,9 @@ export interface Settings {
   updateCheckIntervalHours: number
   vibrancyEnabled: boolean
   ocrEnabled: boolean
+  ocrLanguage: string
+  textExpanderEnabled: boolean
+  captureOcrHotkey: string
   redactorRules: RedactorRules
   contextPaste: ContextPasteSettings
   autoCleanUrls: boolean
@@ -276,6 +331,8 @@ export interface HotkeyStatus {
   plainPasteHotkeyActive: boolean
   pauseToggleHotkey: string
   pauseToggleHotkeyActive: boolean
+  captureOcrHotkey: string
+  captureOcrHotkeyActive: boolean
   isCoexistenceMode: boolean
   conflictMessage: string | null
 }
@@ -309,6 +366,7 @@ export interface ImportHistoryResult {
 
 export interface ClipboardItemDraft {
   title?: string
+  triggerKeyword?: string
   content: string
   tags?: string[]
   pinned?: boolean
@@ -317,6 +375,7 @@ export interface ClipboardItemDraft {
 
 export interface UpdateItemPatch {
   title?: string
+  triggerKeyword?: string
   content?: string
   tags?: string[]
   workspace?: string
@@ -343,6 +402,7 @@ export interface ForegroundTarget {
   applicationKey: string
   workspace: string
   capturedAt: number
+  isElevated?: boolean
 }
 
 export interface OcrStatus {

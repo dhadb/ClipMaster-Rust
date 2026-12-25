@@ -122,6 +122,8 @@ beforeEach(() => {
           plainPasteHotkeyActive: false,
           pauseToggleHotkey: '',
           pauseToggleHotkeyActive: false,
+          captureOcrHotkey: '',
+          captureOcrHotkeyActive: false,
           isCoexistenceMode: true,
           conflictMessage: null,
         }

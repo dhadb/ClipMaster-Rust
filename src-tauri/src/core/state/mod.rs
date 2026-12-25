@@ -14,12 +14,12 @@ use crate::core::privacy::{
 use crate::core::template::{has_template_variables, render_template, render_template_with_inputs};
 use crate::core::transforms::clean_tracking_url;
 use crate::models::{
-    is_english_language, normalize_tags, normalize_title, normalize_workspace,
-    BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft, ContextPasteNotice, CopyOptions,
-    CreateItemResult, DataSecurityStatus, DeleteItemsResult, FolderSyncStatus, HistoryDelta,
-    HotkeyStatus, ImageCacheCleanupResult, ImageMaskRegion, ImportHistoryResult,
-    LegacyImportOptions, LegacyImportResult, LegacyInspectResult, PrivacyState, Settings,
-    StorageHealth, UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
+    is_english_language, normalize_tags, normalize_title, normalize_trigger_keyword,
+    normalize_workspace, BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft,
+    ContextPasteNotice, CopyOptions, CreateItemResult, DataSecurityStatus, DeleteItemsResult,
+    FolderSyncStatus, HistoryDelta, HotkeyStatus, ImageCacheCleanupResult, ImageMaskRegion,
+    ImportHistoryResult, LegacyImportOptions, LegacyImportResult, LegacyInspectResult,
+    PrivacyState, Settings, StorageHealth, UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
 };
 use crate::storage::backup::{create_text_metadata_backup, parse_import_payload};
 use crate::storage::crypto::AppCipher;
@@ -154,6 +154,8 @@ pub struct AppState {
     pub hotkey_status: RwLock<HotkeyStatus>,
     pub view_mode: RwLock<String>,
     pub last_quick_pos: Mutex<Option<(i32, i32)>>,
+    pub capture_snapshot: Mutex<Option<crate::win32::screen_capture::ScreenCaptureSnapshot>>,
+    pub capture_restore_main: AtomicBool,
     pub last_error: RwLock<Option<String>>,
     pub sync_runtime: Mutex<FolderSyncRuntime>,
     restored_during_sync: Mutex<HashSet<String>>,
@@ -254,6 +256,9 @@ pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
             }
             if existing.title.is_none() && item.title.is_some() {
                 existing.title = item.title;
+            }
+            if existing.trigger_keyword.is_none() && item.trigger_keyword.is_some() {
+                existing.trigger_keyword = item.trigger_keyword;
             }
             let mut merged_tags = existing.tags.clone();
             merged_tags.extend(item.tags);
@@ -370,6 +375,8 @@ impl AppState {
             plain_paste_hotkey_active: false,
             pause_toggle_hotkey: settings.pause_toggle_hotkey.clone(),
             pause_toggle_hotkey_active: false,
+            capture_ocr_hotkey: settings.capture_ocr_hotkey.clone(),
+            capture_ocr_hotkey_active: false,
             is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
             conflict_message: None,
         };
@@ -399,6 +406,8 @@ impl AppState {
             hotkey_status: RwLock::new(hotkey_status),
             view_mode: RwLock::new("library".to_string()),
             last_quick_pos: Mutex::new(initial_quick_pos),
+            capture_snapshot: Mutex::new(None),
+            capture_restore_main: AtomicBool::new(false),
             last_error: RwLock::new(None),
             sync_runtime: Mutex::new(FolderSyncRuntime::default()),
             restored_during_sync: Mutex::new(HashSet::new()),
@@ -492,6 +501,11 @@ impl AppState {
                 .map(str::to_lowercase)
                 .unwrap_or_default();
             let tags_l = item.tags.join(" ").to_lowercase();
+            let trig_l = item
+                .trigger_keyword
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
             let all_match = tokens.iter().all(|tok| {
                 content_l.contains(tok)
                     || title_l.contains(tok)
@@ -499,6 +513,7 @@ impl AppState {
                     || ws_l.contains(tok)
                     || app_l.contains(tok)
                     || tags_l.contains(tok)
+                    || trig_l.contains(tok)
             });
             if all_match {
                 out.push(item.id.clone());
@@ -700,6 +715,7 @@ mod tests {
             files: None,
             tags: Vec::new(),
             ocr_text: None,
+            trigger_keyword: None,
             content_truncated: false,
             content_length: 0,
             ocr_truncated: false,
@@ -868,11 +884,15 @@ mod tests {
                 plain_paste_hotkey_active: false,
                 pause_toggle_hotkey: String::new(),
                 pause_toggle_hotkey_active: false,
+                capture_ocr_hotkey: String::new(),
+                capture_ocr_hotkey_active: false,
                 is_coexistence_mode: false,
                 conflict_message: None,
             }),
             view_mode: parking_lot::RwLock::new("library".to_string()),
             last_quick_pos: parking_lot::Mutex::new(None),
+            capture_snapshot: parking_lot::Mutex::new(None),
+            capture_restore_main: std::sync::atomic::AtomicBool::new(false),
             last_error: parking_lot::RwLock::new(None),
             sync_runtime: parking_lot::Mutex::new(super::FolderSyncRuntime::default()),
             restored_during_sync: parking_lot::Mutex::new(std::collections::HashSet::new()),
@@ -892,6 +912,7 @@ mod tests {
         let created = state
             .create_item(crate::models::ClipboardItemDraft {
                 title: None,
+                trigger_keyword: None,
                 content: long_text,
                 tags: vec!["tagA".to_string()],
                 pinned: false,

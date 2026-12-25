@@ -1,12 +1,20 @@
+use crate::core::context_paste::resolve_paste_method;
+use crate::core::qr::{decode_qr_from_image_bytes, generate_qr_svg as build_qr_svg};
 use crate::core::state::AppState;
 use crate::models::{
     is_english_language, ImageCacheCleanupResult, ImageInfoPayload, ImageMaskRegion,
-    ImageRedactionResult, OcrSensitiveRegion, OcrStatus, RedactorRules,
+    ImageRedactionResult, OcrSensitiveRegion, OcrStatus, RedactorRules, ScreenCaptureResult,
 };
-use crate::win32::ocr::query_ocr_status;
-use crate::win32::quick_paste::send_targeted_paste;
+use crate::spawn_paste_with_feedback;
+use crate::win32::ocr::{query_ocr_status, recognize_image_bytes};
+use crate::win32::screen_capture::{capture_virtual_screen, crop_normalized_png};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindowBuilder,
+};
 
 #[tauri::command]
 pub fn get_image_data_url(
@@ -47,8 +55,9 @@ pub fn cleanup_image_cache(state: State<'_, Arc<AppState>>) -> ImageCacheCleanup
 }
 
 #[tauri::command]
-pub fn get_ocr_status() -> OcrStatus {
-    query_ocr_status()
+pub fn get_ocr_status(state: State<'_, Arc<AppState>>) -> OcrStatus {
+    let lang = state.settings.read().ocr_language.clone();
+    query_ocr_status(Some(&lang))
 }
 
 #[tauri::command]
@@ -81,7 +90,7 @@ pub async fn detect_image_sensitive_regions(
     item_id: String,
     rules: Option<RedactorRules>,
 ) -> Result<Vec<OcrSensitiveRegion>, String> {
-    let (image_path, active_rules, is_en) = {
+    let (image_path, active_rules, is_en, ocr_lang) = {
         let settings = state.get_settings();
         let path = state
             .history
@@ -94,6 +103,7 @@ pub async fn detect_image_sensitive_regions(
             path,
             rules.unwrap_or(settings.redactor_rules),
             is_english_language(&settings.language),
+            settings.ocr_language,
         )
     };
     let png_bytes = state
@@ -102,7 +112,12 @@ pub async fn detect_image_sensitive_regions(
         .ok_or_else(|| "Failed to read cached image".to_string())?;
 
     tauri::async_runtime::spawn_blocking(move || {
-        crate::win32::ocr::detect_sensitive_boxes_in_image(&png_bytes, &active_rules, is_en)
+        crate::win32::ocr::detect_sensitive_boxes_in_image(
+            &png_bytes,
+            &active_rules,
+            is_en,
+            Some(&ocr_lang),
+        )
     })
     .await
     .map_err(|e| format!("OCR box task failed: {e}"))?
@@ -134,10 +149,10 @@ pub async fn apply_image_redaction(
             let _ = win.hide();
         }
         if let Some(target) = target {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(55));
-                send_targeted_paste(&target);
-            });
+            let settings = state.get_settings();
+            let method = resolve_paste_method(Some(&target), &settings.context_paste);
+            let is_en = is_english_language(&settings.language);
+            spawn_paste_with_feedback(app.clone(), target, method, None, is_en, 55);
         }
     }
     Ok(ImageRedactionResult {
@@ -146,4 +161,213 @@ pub async fn apply_image_redaction(
         new_item_id,
         delta,
     })
+}
+
+#[tauri::command]
+pub fn generate_qr_svg(text: String) -> Result<String, String> {
+    build_qr_svg(&text)
+}
+
+#[tauri::command]
+pub async fn decode_qr_from_item(
+    state: State<'_, Arc<AppState>>,
+    item_id: String,
+) -> Result<Vec<String>, String> {
+    let image_path = state
+        .history
+        .read()
+        .iter()
+        .find(|i| i.id == item_id && i.item_type == "image")
+        .and_then(|i| i.image_path.clone())
+        .ok_or_else(|| "Image item not found".to_string())?;
+    let bytes = state
+        .images
+        .read_image_bytes(&image_path)
+        .ok_or_else(|| "Failed to read cached image".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || decode_qr_from_image_bytes(&bytes))
+        .await
+        .map_err(|e| format!("QR decode task failed: {e}"))?
+}
+
+pub fn start_screen_capture_inner(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    mode: &str,
+) -> Result<(), String> {
+    let normalized = match mode {
+        "qr" => "qr",
+        "redact" => "redact",
+        _ => "ocr",
+    };
+
+    if let Some(existing) = app.get_webview_window("capture") {
+        let _ = existing.close();
+    }
+
+    let was_visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    state
+        .capture_restore_main
+        .store(was_visible, std::sync::atomic::Ordering::SeqCst);
+    if was_visible {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.hide();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+
+    let snapshot = capture_virtual_screen()?;
+    let (vx, vy, vw, vh) = (snapshot.vx, snapshot.vy, snapshot.vw, snapshot.vh);
+    *state.capture_snapshot.lock() = Some(snapshot);
+
+    let url = format!("index.html?window=capture&mode={normalized}");
+    let win = WebviewWindowBuilder::new(app, "capture", WebviewUrl::App(url.into()))
+        .title("ClipMaster Capture")
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .resizable(false)
+        .skip_taskbar(true)
+        .shadow(false)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("Failed to open capture overlay: {e}"))?;
+
+    let _ = win.set_position(PhysicalPosition::new(vx, vy));
+    let _ = win.set_size(PhysicalSize::new(vw.max(1) as u32, vh.max(1) as u32));
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_screen_capture(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    mode: Option<String>,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    let mode_str = mode.unwrap_or_else(|| "ocr".to_string());
+    tauri::async_runtime::spawn_blocking(move || start_screen_capture_inner(&app, &st, &mode_str))
+        .await
+        .map_err(|e| format!("Capture start failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_capture_preview(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let guard = state.capture_snapshot.lock();
+    let snap = guard
+        .as_ref()
+        .ok_or_else(|| "No active capture snapshot".to_string())?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        B64.encode(&snap.png_bytes)
+    ))
+}
+
+#[tauri::command]
+pub async fn complete_screen_capture(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    mode: String,
+    nx: f64,
+    ny: f64,
+    nw: f64,
+    nh: f64,
+) -> Result<ScreenCaptureResult, String> {
+    if let Some(win) = app.get_webview_window("capture") {
+        let _ = win.close();
+    }
+    let snapshot = state
+        .capture_snapshot
+        .lock()
+        .take()
+        .ok_or_else(|| "No active capture snapshot".to_string())?;
+    let restore = state
+        .capture_restore_main
+        .swap(false, std::sync::atomic::Ordering::SeqCst);
+    let st = state.inner().clone();
+    let mode_norm = match mode.as_str() {
+        "qr" => "qr".to_string(),
+        "redact" => "redact".to_string(),
+        _ => "ocr".to_string(),
+    };
+
+    let result =
+        tauri::async_runtime::spawn_blocking(move || -> Result<ScreenCaptureResult, String> {
+            let cropped = crop_normalized_png(&snapshot, nx, ny, nw, nh)?;
+            match mode_norm.as_str() {
+                "qr" => {
+                    let codes = decode_qr_from_image_bytes(&cropped)?;
+                    if let Some(first) = codes.first() {
+                        let _ = st.write_raw_text_silent(first);
+                    }
+                    Ok(ScreenCaptureResult {
+                        mode: mode_norm,
+                        text: None,
+                        qr_codes: codes,
+                        saved_item_id: None,
+                        delta: None,
+                    })
+                }
+                "redact" => {
+                    let (saved_id, delta) = st.import_captured_image(&cropped)?;
+                    Ok(ScreenCaptureResult {
+                        mode: mode_norm,
+                        text: None,
+                        qr_codes: Vec::new(),
+                        saved_item_id: Some(saved_id),
+                        delta: Some(delta),
+                    })
+                }
+                _ => {
+                    let ocr_lang = st.settings.read().ocr_language.clone();
+                    let text = recognize_image_bytes(&cropped, Some(&ocr_lang))?;
+                    let cleaned = text.trim().to_string();
+                    if !cleaned.is_empty() {
+                        let _ = st.write_raw_text_silent(&cleaned);
+                    }
+                    Ok(ScreenCaptureResult {
+                        mode: mode_norm,
+                        text: Some(cleaned),
+                        qr_codes: Vec::new(),
+                        saved_item_id: None,
+                        delta: None,
+                    })
+                }
+            }
+        })
+        .await
+        .map_err(|e| format!("Capture processing failed: {e}"))??;
+
+    if let Some(ref delta) = result.delta {
+        let _ = app.emit("history-delta", delta);
+    }
+    if restore || result.mode == "redact" || !result.qr_codes.is_empty() {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+    }
+    let _ = app.emit("screen-capture-result", &result);
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn cancel_screen_capture(app: AppHandle, state: State<'_, Arc<AppState>>) {
+    *state.capture_snapshot.lock() = None;
+    if let Some(win) = app.get_webview_window("capture") {
+        let _ = win.close();
+    }
+    let restore = state
+        .capture_restore_main
+        .swap(false, std::sync::atomic::Ordering::SeqCst);
+    if restore {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+    }
 }

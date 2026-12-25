@@ -30,6 +30,8 @@ const SmartActionMenu = lazy(() => import('@/components/SmartActionMenu'))
 const RedactorDiffModal = lazy(() => import('@/components/RedactorDiffModal'))
 const TemplatePromptModal = lazy(() => import('@/components/TemplatePromptModal'))
 const ImageRedactorModal = lazy(() => import('@/components/ImageRedactorModal'))
+const TextDiffModal = lazy(() => import('@/components/TextDiffModal'))
+const QrCodeModal = lazy(() => import('@/components/QrCodeModal'))
 const LegacyMigrationModal = lazy(() =>
   import('@/components/LegacyMigrationModal').then((m) => ({ default: m.LegacyMigrationModal })),
 )
@@ -104,70 +106,159 @@ function App() {
         return
       }
       try {
-        const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15, u16] =
-          await Promise.all([
-            clipmasterAPI.onHistoryDelta((delta) => mounted && applyHistoryDelta(delta)),
-            clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
-            clipmasterAPI.onPrivacyUpdated((p) => mounted && setPrivacy(p)),
-            clipmasterAPI.onStorageHealthChanged((sh) => mounted && setStorageHealth(sh)),
-            clipmasterAPI.onHotkeyStatusChanged((hk) => mounted && setHotkeyStatus(hk)),
-            clipmasterAPI.onWindowMode((m) => mounted && setViewMode(m)),
-            clipmasterAPI.onFocusSearch(() => {
-              if (!mounted) return
-              setActiveTab('history')
-              setViewMode('quick')
-              setTimeout(() => window.dispatchEvent(new Event('clipmaster-focus-search')), 20)
-            }),
-            clipmasterAPI.onShowSettings(() => {
-              if (!mounted) return
-              setViewMode('library')
-              setActiveTab('settings')
-            }),
-            clipmasterAPI.onActiveTargetChanged((target) => mounted && setActiveTarget(target)),
-            clipmasterAPI.onPasteQueueUpdated((q) => mounted && setPasteQueue(q)),
-            clipmasterAPI.onPasteQueueFinished(() => {
-              if (!mounted) return
-              const isEn =
-                resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+        const [
+          u1,
+          u2,
+          u3,
+          u4,
+          u5,
+          u6,
+          u7,
+          u8,
+          u9,
+          u10,
+          u11,
+          u12,
+          u13,
+          u14,
+          u15,
+          u16,
+          u17,
+          u18,
+          u19,
+          u20,
+        ] = await Promise.all([
+          clipmasterAPI.onHistoryDelta((delta) => mounted && applyHistoryDelta(delta)),
+          clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
+          clipmasterAPI.onPrivacyUpdated((p) => mounted && setPrivacy(p)),
+          clipmasterAPI.onStorageHealthChanged((sh) => mounted && setStorageHealth(sh)),
+          clipmasterAPI.onHotkeyStatusChanged((hk) => mounted && setHotkeyStatus(hk)),
+          clipmasterAPI.onWindowMode((m) => mounted && setViewMode(m)),
+          clipmasterAPI.onFocusSearch(() => {
+            if (!mounted) return
+            setActiveTab('history')
+            setViewMode('quick')
+            setTimeout(() => window.dispatchEvent(new Event('clipmaster-focus-search')), 20)
+          }),
+          clipmasterAPI.onShowSettings(() => {
+            if (!mounted) return
+            setViewMode('library')
+            setActiveTab('settings')
+          }),
+          clipmasterAPI.onActiveTargetChanged((target) => mounted && setActiveTarget(target)),
+          clipmasterAPI.onPasteQueueUpdated((q) => mounted && setPasteQueue(q)),
+          clipmasterAPI.onPasteQueueFinished(() => {
+            if (!mounted) return
+            const isEn = resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+            notify(
+              isEn
+                ? 'Paste queue finished; stopped listening automatically'
+                : '连填队列已全部粘贴完成，自动退出监听',
+              'success',
+            )
+          }),
+          clipmasterAPI.onRedactorPasted((res) => {
+            if (!mounted) return
+            const isEn = resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+            notify(
+              res.totalRedactions > 0
+                ? isEn
+                  ? `Redacted ${res.totalRedactions} sensitive item(s) & pasted`
+                  : `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`
+                : isEn
+                  ? 'No sensitive data found; pasted directly'
+                  : '未发现敏感信息，已直接粘贴',
+              'success',
+            )
+          }),
+          clipmasterAPI.onPlainPasted(() => {
+            if (!mounted) return
+            const isEn = resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+            notify(isEn ? 'Pasted plain text' : '已纯文本粘贴', 'neutral')
+          }),
+          clipmasterAPI.onContextPasteApplied((notice) => {
+            if (mounted && notice.ruleLabel) notify(notice.ruleLabel, 'neutral')
+          }),
+          clipmasterAPI.onUpdateAvailable((info) => {
+            if (mounted) setUpdateInfo(info)
+          }),
+          clipmasterAPI.onUpdateDownloadProgress((progress) => {
+            if (mounted) setUpdateProgress(progress)
+          }),
+          clipmasterAPI.onPasteFeedback((notice) => {
+            if (!mounted) return
+            notify(
+              notice.message,
+              notice.status === 'blocked-uipi'
+                ? 'warning'
+                : notice.status === 'send-failed'
+                  ? 'danger'
+                  : 'neutral',
+            )
+          }),
+          clipmasterAPI.onTextExpanded((notice) => {
+            if (mounted && notice.message) notify(notice.message, 'success')
+          }),
+          clipmasterAPI.onExpanderPromptTemplate((itemId) => {
+            if (!mounted) return
+            useClipboardStore.getState().setPendingTemplatePrompt({ itemId })
+          }),
+          clipmasterAPI.onScreenCaptureResult((res) => {
+            if (!mounted) return
+            const isEn = resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+            if (res.mode === 'ocr') {
               notify(
-                isEn
-                  ? 'Paste queue finished; stopped listening automatically'
-                  : '连填队列已全部粘贴完成，自动退出监听',
-                'success',
-              )
-            }),
-            clipmasterAPI.onRedactorPasted((res) => {
-              if (!mounted) return
-              const isEn =
-                resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
-              notify(
-                res.totalRedactions > 0
+                res.text?.trim()
                   ? isEn
-                    ? `Redacted ${res.totalRedactions} sensitive item(s) & pasted`
-                    : `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`
+                    ? 'Captured OCR text copied to clipboard'
+                    : '截屏识别文字已复制到剪贴板'
                   : isEn
-                    ? 'No sensitive data found; pasted directly'
-                    : '未发现敏感信息，已直接粘贴',
-                'success',
+                    ? 'No text detected in selected region'
+                    : '框选区域未识别到文字',
+                res.text?.trim() ? 'success' : 'warning',
               )
-            }),
-            clipmasterAPI.onPlainPasted(() => {
-              if (!mounted) return
-              const isEn =
-                resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
-              notify(isEn ? 'Pasted plain text' : '已纯文本粘贴', 'neutral')
-            }),
-            clipmasterAPI.onContextPasteApplied((notice) => {
-              if (mounted && notice.ruleLabel) notify(notice.ruleLabel, 'neutral')
-            }),
-            clipmasterAPI.onUpdateAvailable((info) => {
-              if (mounted) setUpdateInfo(info)
-            }),
-            clipmasterAPI.onUpdateDownloadProgress((progress) => {
-              if (mounted) setUpdateProgress(progress)
-            }),
-          ])
-        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15, u16)
+            } else if (res.mode === 'qr') {
+              if (res.qrCodes.length > 0) {
+                notify(
+                  isEn
+                    ? `Decoded ${res.qrCodes.length} QR code(s); first copied`
+                    : `已识别 ${res.qrCodes.length} 个二维码，首条已复制`,
+                  'success',
+                )
+              } else {
+                notify(
+                  isEn ? 'No QR code detected in selected region' : '框选区域未识别到二维码',
+                  'warning',
+                )
+              }
+            } else if (res.mode === 'redact' && res.savedItemId) {
+              useClipboardStore.getState().setSelectedId(res.savedItemId)
+              useClipboardStore.getState().setImageRedactorItemId(res.savedItemId)
+            }
+          }),
+        ])
+        unlisteners.push(
+          u1,
+          u2,
+          u3,
+          u4,
+          u5,
+          u6,
+          u7,
+          u8,
+          u9,
+          u10,
+          u11,
+          u12,
+          u13,
+          u14,
+          u15,
+          u16,
+          u17,
+          u18,
+          u19,
+          u20,
+        )
 
         const [hist, cfg, priv, health, hk, ver, target, pq, ocr] = await Promise.all([
           clipmasterAPI.getHistory(),
@@ -242,6 +333,10 @@ function App() {
           st.setSmartActionItemId(null)
         } else if (st.imageRedactorItemId) {
           st.setImageRedactorItemId(null)
+        } else if (st.diffItemIds) {
+          st.setDiffItemIds(null)
+        } else if (st.qrModalText) {
+          st.setQrModalText(null)
         } else if (st.redactorModalItemId) {
           st.setRedactorModalItemId(null)
         } else if (st.pendingTemplatePrompt) {
@@ -327,6 +422,8 @@ function App() {
             <RedactorDiffModal />
             <TemplatePromptModal />
             <ImageRedactorModal />
+            <TextDiffModal />
+            <QrCodeModal />
             <LegacyMigrationModal />
           </Suspense>
           <ToastCenter />

@@ -255,6 +255,7 @@ mod tests {
             files: None,
             tags: Vec::new(),
             ocr_text: None,
+            trigger_keyword: None,
             content_truncated: false,
             content_length: 0,
             ocr_truncated: false,

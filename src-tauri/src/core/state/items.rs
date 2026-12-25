@@ -15,6 +15,7 @@ impl AppState {
         }
         let tags = normalize_tags(&draft.tags);
         let title = normalize_title(draft.title.as_deref());
+        let trigger_keyword = normalize_trigger_keyword(draft.trigger_keyword.as_deref());
         let now = chrono::Utc::now().timestamp_millis();
         let mut list = self.history.read().clone();
         let existing_idx = list
@@ -29,6 +30,9 @@ impl AppState {
             item.tags = normalize_tags(&merged_tags);
             if title.is_some() {
                 item.title = title;
+            }
+            if trigger_keyword.is_some() {
+                item.trigger_keyword = trigger_keyword;
             }
             item.pinned = item.pinned || draft.pinned;
             item.favorited = item.favorited || draft.favorited;
@@ -59,6 +63,7 @@ impl AppState {
                 files: None,
                 tags,
                 ocr_text: None,
+                trigger_keyword,
                 content_truncated: false,
                 content_length: 0,
                 ocr_truncated: false,
@@ -82,6 +87,13 @@ impl AppState {
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
             if let Some(raw_title) = patch.title {
                 item.title = normalize_title(Some(&raw_title));
+            }
+            if let Some(raw_trigger) = patch.trigger_keyword {
+                item.trigger_keyword = if item.item_type == "image" {
+                    None
+                } else {
+                    normalize_trigger_keyword(Some(&raw_trigger))
+                };
             }
             if let Some(content) = patch.content {
                 if item.item_type != "image" {
@@ -365,6 +377,7 @@ impl AppState {
                     files: None,
                     tags: Vec::new(),
                     ocr_text: None,
+                    trigger_keyword: None,
                     content_truncated: false,
                     content_length: 0,
                     ocr_truncated: false,
@@ -388,5 +401,56 @@ impl AppState {
             new_item_id,
             HistoryDelta::upsert(Vec::new(), Vec::new(), total),
         ))
+    }
+
+    pub fn import_captured_image(
+        &self,
+        png_bytes: &[u8],
+    ) -> Result<(String, HistoryDelta), String> {
+        let saved = self.images.import_raw_image_bytes(png_bytes)?;
+        *self.last_image_hash.lock() = saved.hash.clone();
+        let is_en = is_english_language(&self.settings.read().language);
+        let now = chrono::Utc::now().timestamp_millis();
+        let id = uuid::Uuid::new_v4().to_string();
+        let title = Some(if is_en {
+            "Captured Region".to_string()
+        } else {
+            "区域截图".to_string()
+        });
+        let mut list = self.history.read().clone();
+        list.insert(
+            0,
+            ClipboardItem {
+                id: id.clone(),
+                title,
+                content: format!("[图片] {}", saved.hash),
+                html: None,
+                rtf: None,
+                has_html: false,
+                has_rtf: false,
+                item_type: "image".to_string(),
+                timestamp: now,
+                pinned: false,
+                favorited: false,
+                copy_count: 1,
+                first_timestamp: now,
+                copy_timestamps: vec![now],
+                workspace: None,
+                workspace_manual: false,
+                source_application: Some("ClipMaster".to_string()),
+                image_path: Some(saved.path),
+                files: None,
+                tags: Vec::new(),
+                ocr_text: None,
+                trigger_keyword: None,
+                content_truncated: false,
+                content_length: 0,
+                ocr_truncated: false,
+                has_template: false,
+                has_interactive_template: false,
+            },
+        );
+        let (_, delta) = self.apply_retention_impl(list, Some(std::slice::from_ref(&id)), &[]);
+        Ok((id, delta))
     }
 }
