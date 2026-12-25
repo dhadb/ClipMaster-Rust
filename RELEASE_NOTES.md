@@ -1,33 +1,49 @@
-# ClipMaster Rust 2.1.2
+# ClipMaster Rust 2.1.3
 
 ## 下载与校验 / Downloads & Verification
 
-- 安装版 / Windows Installer: `ClipMaster_2.1.2_x64-setup.exe`
-- 便携版 / Portable: `ClipMaster_2.1.2_x64-portable.exe`
+- 安装版 / Windows Installer: `ClipMaster_2.1.3_x64-setup.exe`
+- 便携版 / Portable: `ClipMaster_2.1.3_x64-portable.exe`
 - 校验 / Checksums: `checksums.sha256`（`sha256sum -c checksums.sha256` 或 PowerShell `Get-FileHash -Algorithm SHA256`）
 
 ## 中文
 
-本版本修复旧版数据导入相关问题，并包含 2.1.0 的“检查更新”与性能优化。
+本版本聚焦隐私加固、稳定性与工程质量，并完成底层依赖迁移。
 
-### 修复
-- **导入旧版数据不再覆盖保留策略**：此前导入会应用旧版的“最大历史条数 / 自动清理周期 / 验证码过期”设置，并随即按新策略裁剪历史，可能导致现有记录减少。现在导入时保留这些策略。
-- **导入不再改变外观与语言**：主题、强调色、云母/亚克力磨砂、字号、不透明度、列表密度与界面语言在导入时保持不变。
-- **“发现可导入数据”横幅**：导入成功后立即隐藏并持久化；手动关闭也会被记住，重启后不再反复出现。
+### 隐私与日志
+- **日志脱敏**：运行时日志与崩溃记录中的敏感值（API Key、令牌、用户资料等）会被自动脱敏；崩溃负载先脱敏再截断，避免信息泄露与日志膨胀。
+- **日志轮转**：日志文件按大小轮转并限制保留数量，防止无限增长。
 
-### 包含 2.1.0
-- **检查更新**：设置页“存储与关于”支持手动/自动检查，展示版本、发布时间与中英文说明，下载显示进度并强制 SHA-256 校验，校验通过后才可运行安装程序（不静默安装）。
-- **性能与体验**：剪贴板热路径增量持久化、SQLite 调优、启动期清理、缩略图缓存、列表渲染与相对时间刷新等。
+### 稳定性与体验
+- **诊断信息导出**：设置页可一键导出脱敏后的诊断信息包（含日志尾部与版本/环境信息），便于反馈问题；导出内容同样经过脱敏。
+- **托盘菜单国际化**：托盘菜单文案随界面语言切换。
+- **错误边界与分包**：前端加入错误边界，异常时展示可恢复提示而非白屏；前端产物做代码分包以优化首屏体积（图表库单独成块）。
+
+### 依赖与兼容
+- 升级底层依赖：`parking_lot` 0.13、`aes-gcm` 0.11、`ureq` 3（更新检查改用 rustls/aws-lc-rs）。以上升级均通过依赖审计与许可证检查。
+- **TypeScript 7 暂缓**：TypeScript 7（原生 Go 编译器）当前与 `typescript-eslint` 不兼容，本版本暂不升级，后续单独评估。
+
+### 测试与 CI
+- 新增保留策略/去重/分类等单元测试、jsdom 冒烟流程，以及 Windows 原生剪贴板与 DPAPI 的端到端测试。
+- CI 增加依赖许可证与安全审计、Rust 行覆盖率门槛、前端 lint/格式/覆盖率/包体预算门禁，并对 `main` 启用分支保护（PR + 必需检查）。
 
 ## English
 
-This release fixes issues around importing legacy data, and includes the 2.1.0 update checker and performance work.
+This release focuses on privacy hardening, stability and engineering quality, and completes the underlying dependency migration.
 
-### Fixes
-- **Importing legacy data no longer overwrites retention settings** (max history / auto-delete age / OTP TTL), which previously pruned existing history right after import and could reduce the record count. These settings are now preserved on import.
-- **Importing no longer changes appearance or language** (theme, accent, Mica/Acrylic vibrancy, font size, opacity, list density, UI language).
-- **The "importable data" banner** is hidden and persisted after a successful import; manual dismissal is also remembered across restarts.
+### Privacy & logging
+- **Log redaction**: sensitive values in runtime logs and crash records (API keys, tokens, user profile, etc.) are automatically redacted; panic payloads are redacted then truncated to avoid leaks and unbounded growth.
+- **Log rotation**: log files rotate by size and are capped in count to prevent unbounded growth.
 
-### Includes 2.1.0
-- **Check for updates**: manual/auto check under Storage & About, showing version, publish date and bilingual notes, with progress and mandatory SHA-256 verification; the installer only becomes runnable after verification and is never installed silently.
-- **Performance & UX**: incremental clipboard hot-path persistence, SQLite tuning, startup cleanup, thumbnail caching, list rendering and live relative-time refresh.
+### Stability & UX
+- **Diagnostics export**: a one-click export of a redacted diagnostics bundle (log tail + version/environment) from Settings for easier bug reports; the exported content is redacted too.
+- **Tray menu i18n**: tray menu labels follow the UI language.
+- **Error boundary & code-splitting**: the frontend now has an error boundary that shows a recoverable message instead of a blank screen, and the bundle is code-split to improve first-load size (charts isolated into their own chunk).
+
+### Dependencies & compatibility
+- Upgraded `parking_lot` 0.13, `aes-gcm` 0.11 and `ureq` 3 (update checker now uses rustls/aws-lc-rs). All upgrades pass dependency audit and licence checks.
+- **TypeScript 7 deferred**: TypeScript 7 (the native Go compiler) is currently incompatible with `typescript-eslint`; not upgraded in this release and will be evaluated separately.
+
+### Tests & CI
+- Added unit tests (retention/dedupe/classification), a jsdom smoke flow, and Windows-native E2E for the real clipboard and DPAPI.
+- CI now runs dependency licence/security audit, a Rust line-coverage floor, and frontend lint/format/coverage/bundle-budget gates, and `main` is branch-protected (PR + required checks).
