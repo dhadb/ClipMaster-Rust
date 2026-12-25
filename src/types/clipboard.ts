@@ -27,9 +27,12 @@ export type LanguageSetting = 'system' | 'zh-CN' | 'en-US'
 
 export interface ClipboardItem {
   id: string
+  title?: string
   content: string
   html?: string
   rtf?: string
+  hasHtml?: boolean
+  hasRtf?: boolean
   type: ClipboardType
   timestamp: number
   pinned: boolean
@@ -61,6 +64,14 @@ export interface SensitiveContentRules {
   identityNumbers: boolean
 }
 
+export interface CustomRedactorRule {
+  id: string
+  name: string
+  pattern: string
+  replacement: string
+  enabled: boolean
+}
+
 export interface RedactorRules {
   privateKeys: boolean
   jwt: boolean
@@ -72,7 +83,10 @@ export interface RedactorRules {
   idNumbers: boolean
   ipAddresses: boolean
   userPaths: boolean
+  customRules?: CustomRedactorRule[]
 }
+
+export type QuickPastePosition = 'cursor-monitor' | 'caret-or-cursor' | 'center' | 'remember-last'
 
 export type IdePathMode = 'off' | 'forward-slash' | 'quoted' | 'forward-slash-quoted'
 
@@ -87,12 +101,40 @@ export interface ContextPasteSettings {
   smartRanking: boolean
 }
 
+export type FolderSyncScope = 'favorites-and-templates' | 'all-text'
+
+export interface FolderSyncSettings {
+  enabled: boolean
+  syncDir: string
+  deviceId: string
+  scope: FolderSyncScope
+  intervalMinutes: number
+}
+
+export interface FolderSyncStatus {
+  enabled: boolean
+  syncDir: string
+  deviceId: string
+  scope: FolderSyncScope
+  intervalMinutes: number
+  hasPassphrase: boolean
+  lastSyncAt: number | null
+  lastError: string | null
+  remoteDevices: number
+  syncedItems: number
+}
+
 export interface Settings {
   maxHistory: number
   hotkey: string
   searchHotkey: string
   clearHotkey: string
   redactHotkey: string
+  plainPasteHotkey: string
+  pauseToggleHotkey: string
+  quickPastePosition: QuickPastePosition
+  lastQuickX?: number | null
+  lastQuickY?: number | null
   autoStart: boolean
   minimizeToTray: boolean
   theme: ThemeSetting
@@ -125,6 +167,7 @@ export interface Settings {
   contextPaste: ContextPasteSettings
   autoCleanUrls: boolean
   legacyBannerDismissed: boolean
+  folderSync: FolderSyncSettings
 }
 
 export interface UpdateInfo {
@@ -139,6 +182,7 @@ export interface UpdateInfo {
   assetUrl: string | null
   checksumsUrl: string | null
   htmlUrl: string | null
+  isPortableAsset?: boolean
 }
 
 export interface UpdateDownloadProgress {
@@ -175,6 +219,7 @@ export interface StorageHealth {
   loadFailed: boolean
   trimmedOnSave: number
   lastError: string | null
+  portableMode?: boolean
 }
 
 export interface LegacyInspectResult {
@@ -215,6 +260,10 @@ export interface HotkeyStatus {
   clearHotkeyActive: boolean
   redactHotkey: string
   redactHotkeyActive: boolean
+  plainPasteHotkey: string
+  plainPasteHotkeyActive: boolean
+  pauseToggleHotkey: string
+  pauseToggleHotkeyActive: boolean
   isCoexistenceMode: boolean
   conflictMessage: string | null
 }
@@ -247,6 +296,7 @@ export interface ImportHistoryResult {
 }
 
 export interface ClipboardItemDraft {
+  title?: string
   content: string
   tags?: string[]
   pinned?: boolean
@@ -254,6 +304,7 @@ export interface ClipboardItemDraft {
 }
 
 export interface UpdateItemPatch {
+  title?: string
   content?: string
   tags?: string[]
   workspace?: string
@@ -270,6 +321,7 @@ export interface CopyOptions {
   plainTextOnly?: boolean
   applyContextTransform?: boolean
   rawTemplate?: boolean
+  templateInputs?: Record<string, string>
 }
 
 export interface ForegroundTarget {
@@ -336,13 +388,49 @@ export interface PasteQueueState {
   entries: PasteQueueEntrySummary[]
 }
 
+export interface TemplatePromptField {
+  key: string
+  kind: 'input' | 'choice'
+  label: string
+  defaultValue?: string
+  options?: string[]
+}
+
 export interface TemplateRenderResult {
   isTemplate: boolean
   rendered: string
   variables: string[]
+  fields?: TemplatePromptField[]
 }
 
 export interface ContextPasteNotice {
   targetApp: string
   ruleLabel: string
+}
+
+export type ImageMaskStyle = 'mosaic' | 'blur' | 'solid'
+
+export interface ImageMaskRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+  style: ImageMaskStyle
+}
+
+export interface OcrSensitiveRegion {
+  kind: string
+  label: string
+  text: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface ImageRedactionResult {
+  copied: boolean
+  pasted: boolean
+  newItemId: string | null
+  history: ClipboardItem[]
 }
