@@ -14,8 +14,7 @@ const buttonVariants = cva(
           'bg-primary text-primary-foreground shadow-sm hover:brightness-110 active:brightness-95',
         secondary:
           'bg-secondary/80 text-secondary-foreground border border-border hover:bg-secondary',
-        ghost:
-          'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
+        ghost: 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
         outline:
           'border border-border-strong/70 bg-transparent text-foreground hover:bg-foreground/[0.05]',
         destructive:
@@ -38,17 +37,22 @@ const buttonVariants = cva(
 )
 
 export interface ButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {
+  extends React.ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonVariants> {
   asChild?: boolean
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant, size, asChild = false, ...props }, ref) => {
     const Comp = asChild ? Slot : 'button'
-    return <Comp ref={ref} className={cn(buttonVariants({ variant, size, className }))} {...props} />
+    return (
+      <Comp ref={ref} className={cn(buttonVariants({ variant, size, className }))} {...props} />
+    )
   },
 )
 Button.displayName = 'Button'
 
+// Exporting the cva variants alongside the component is the standard shadcn
+// pattern consumers rely on to compose styles; the Fast Refresh limitation on
+// this leaf primitive is acceptable, so the rule is a false positive here.
+// eslint-disable-next-line react-refresh/only-export-components
 export { Button, buttonVariants }

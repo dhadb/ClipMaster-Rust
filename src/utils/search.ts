@@ -1,7 +1,8 @@
 import { match as matchPinyin } from 'pinyin-pro'
 import type { ClipboardItem, ForegroundTarget } from '../types/clipboard'
 
-const TEMPLATE_VAR_RE = /\{\{\s*(clipboard_redacted|clipboard|date(?::[^}]+)?|time|datetime|uuid|weekday|app)\s*\}\}/
+const TEMPLATE_VAR_RE =
+  /\{\{\s*(clipboard_redacted|clipboard|date(?::[^}]+)?|time|datetime|uuid|weekday|app)\s*\}\}/
 
 export function hasTemplateVariables(text: string): boolean {
   return text.includes('{{') && TEMPLATE_VAR_RE.test(text)
@@ -91,9 +92,12 @@ function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
       const q = token.slice(1)
       return content.includes(token) || ocrText.includes(token) || tags.some((t) => t.includes(q))
     }
-    if (token.startsWith('type:') && token.length > 5) return item.type.toLowerCase() === token.slice(5)
-    if (token.startsWith('workspace:') && token.length > 10) return matchesFuzzy(workspace, token.slice(10))
-    if (token.startsWith('app:') && token.length > 4) return matchesFuzzy(sourceApplication, token.slice(4))
+    if (token.startsWith('type:') && token.length > 5)
+      return item.type.toLowerCase() === token.slice(5)
+    if (token.startsWith('workspace:') && token.length > 10)
+      return matchesFuzzy(workspace, token.slice(10))
+    if (token.startsWith('app:') && token.length > 4)
+      return matchesFuzzy(sourceApplication, token.slice(4))
     if (token === 'is:pinned') return item.pinned
     if (token === 'is:favorite' || token === 'is:favorited') return item.favorited
     if (token === 'has:image') return Boolean(item.imagePath)
@@ -158,7 +162,9 @@ export function getHighlightIndexes(content: string, rawQuery: string): number[]
       continue
     }
     if (/^[a-z]+$/i.test(token) && /[\u3400-\u9fff]/.test(content)) {
-      matchPinyin(content, token, { insensitive: true, precision: 'any' })?.forEach((i) => indexes.add(i))
+      matchPinyin(content, token, { insensitive: true, precision: 'any' })?.forEach((i) =>
+        indexes.add(i),
+      )
     }
   }
   return [...indexes].sort((a, b) => a - b)
@@ -197,7 +203,11 @@ export function parseColorFormats(raw: string): { hex: string; rgb: string; hsl:
   const hexMatch = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i)
   if (hexMatch) {
     let h = hexMatch[1]
-    if (h.length === 3) h = h.split('').map((c) => c + c).join('')
+    if (h.length === 3)
+      h = h
+        .split('')
+        .map((c) => c + c)
+        .join('')
     r = parseInt(h.slice(0, 2), 16)
     g = parseInt(h.slice(2, 4), 16)
     b = parseInt(h.slice(4, 6), 16)
@@ -209,7 +219,10 @@ export function parseColorFormats(raw: string): { hex: string; rgb: string; hsl:
     b = Math.min(255, Number(rgbMatch[3]))
   }
 
-  const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`
+  const hex = `#${[r, g, b]
+    .map((v) => v.toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase()}`
   const rgb = `rgb(${r}, ${g}, ${b})`
   const rn = r / 255
   const gn = g / 255

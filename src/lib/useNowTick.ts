@@ -26,5 +26,9 @@ function subscribe(callback: () => void): () => void {
 }
 
 export function useNowTick(): number {
-  return useSyncExternalStore(subscribe, () => nowValue, () => nowValue)
+  return useSyncExternalStore(
+    subscribe,
+    () => nowValue,
+    () => nowValue,
+  )
 }

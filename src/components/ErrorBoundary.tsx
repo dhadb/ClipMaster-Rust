@@ -129,7 +129,8 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
             backgroundColor: 'hsl(var(--popover, 228 15% 13%))',
             border: '1px solid hsl(var(--border-strong, 225 14% 25%))',
             borderRadius: '14px',
-            boxShadow: '0 24px 64px -16px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+            boxShadow:
+              '0 24px 64px -16px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
             padding: '28px 28px 24px',
             display: 'flex',
             flexDirection: 'column',
@@ -152,17 +153,34 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
                 color: 'hsl(var(--destructive, 0 74% 60%))',
               }}
             >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
                 <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
                 <line x1="12" y1="9" x2="12" y2="13" />
                 <line x1="12" y1="17" x2="12.01" y2="17" />
               </svg>
             </span>
             <div style={{ minWidth: 0 }}>
-              <h1 style={{ margin: 0, fontSize: '17px', fontWeight: 600, letterSpacing: '-0.01em' }}>
+              <h1
+                style={{ margin: 0, fontSize: '17px', fontWeight: 600, letterSpacing: '-0.01em' }}
+              >
                 {tx('界面出现异常', 'Something went wrong')}
               </h1>
-              <p style={{ margin: '3px 0 0', fontSize: '12.5px', color: 'hsl(var(--muted-foreground, 222 12% 58%))' }}>
+              <p
+                style={{
+                  margin: '3px 0 0',
+                  fontSize: '12.5px',
+                  color: 'hsl(var(--muted-foreground, 222 12% 58%))',
+                }}
+              >
                 {tx(
                   'ClipMaster 遇到了意外错误，你可以复制诊断信息反馈，或重新加载界面。',
                   'ClipMaster hit an unexpected error. Copy the diagnostics to report it, or reload the app.',
@@ -194,7 +212,9 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
 
           {/* Collapsible stack */}
           {error.stack && (
-            <details style={{ borderRadius: '10px', border: '1px solid hsl(var(--border, 225 14% 18%))' }}>
+            <details
+              style={{ borderRadius: '10px', border: '1px solid hsl(var(--border, 225 14% 18%))' }}
+            >
               <summary
                 style={{
                   cursor: 'pointer',
@@ -245,7 +265,9 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
                 cursor: 'pointer',
               }}
             >
-              {copied ? tx('已复制诊断信息', 'Diagnostics copied') : tx('复制诊断信息', 'Copy diagnostics')}
+              {copied
+                ? tx('已复制诊断信息', 'Diagnostics copied')
+                : tx('复制诊断信息', 'Copy diagnostics')}
             </button>
             <button
               type="button"
@@ -268,7 +290,14 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
             </button>
           </div>
 
-          <p style={{ margin: 0, fontSize: '11px', color: 'hsl(var(--muted-foreground, 222 12% 58%))', textAlign: 'center' }}>
+          <p
+            style={{
+              margin: 0,
+              fontSize: '11px',
+              color: 'hsl(var(--muted-foreground, 222 12% 58%))',
+              textAlign: 'center',
+            }}
+          >
             ClipMaster v{version}
           </p>
         </div>

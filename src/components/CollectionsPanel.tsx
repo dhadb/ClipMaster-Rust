@@ -38,7 +38,9 @@ const CollectionsPanel: React.FC = () => {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-[920px] px-8 py-7 space-y-6 animate-in fade-in-0 duration-200">
         <header className="space-y-1">
-          <h1 className="text-[20px] font-semibold tracking-tight text-foreground">{t('nav.collections')}</h1>
+          <h1 className="text-[20px] font-semibold tracking-tight text-foreground">
+            {t('nav.collections')}
+          </h1>
           <p className="text-[12.5px] text-muted-foreground">
             {tx(
               '将高频搜索词、类型与时间条件保存为动态集合，随剪贴板变化实时更新',
@@ -95,7 +97,9 @@ const CollectionsPanel: React.FC = () => {
                     </span>
                     <div className="min-w-0 space-y-1.5">
                       <div className="flex items-center gap-2">
-                        <span className="truncate text-[13.5px] font-semibold text-foreground">{f.label}</span>
+                        <span className="truncate text-[13.5px] font-semibold text-foreground">
+                          {f.label}
+                        </span>
                         <Badge variant="subtle">{count}</Badge>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
@@ -103,7 +107,9 @@ const CollectionsPanel: React.FC = () => {
                         {f.filterType && <Badge variant="accent">{typeLabel(f.filterType)}</Badge>}
                         {f.timeFilter !== 'all' && (
                           <Badge variant="outline">
-                            {f.timeFilter === 'today' ? t('search.timeToday') : t('search.timeWeek')}
+                            {f.timeFilter === 'today'
+                              ? t('search.timeToday')
+                              : t('search.timeWeek')}
                           </Badge>
                         )}
                       </div>

@@ -59,8 +59,10 @@ export const clipmasterAPI = {
     }),
 
   createItem: (draft: ClipboardItemDraft) => invoke<CreateItemResult>('create_item', { draft }),
-  updateItem: (id: string, patch: UpdateItemPatch) => invoke<ClipboardItem[]>('update_item', { id, patch }),
-  updateItemTags: (id: string, tags: string[]) => invoke<ClipboardItem[]>('update_item_tags', { id, tags }),
+  updateItem: (id: string, patch: UpdateItemPatch) =>
+    invoke<ClipboardItem[]>('update_item', { id, patch }),
+  updateItemTags: (id: string, tags: string[]) =>
+    invoke<ClipboardItem[]>('update_item_tags', { id, tags }),
   togglePin: (id: string) => invoke<ClipboardItem[]>('toggle_pin', { id }),
   toggleFavorite: (id: string) => invoke<ClipboardItem[]>('toggle_favorite', { id }),
   batchUpdateItems: (ids: string[], patch: BatchUpdateItemPatch) =>
@@ -81,7 +83,8 @@ export const clipmasterAPI = {
 
   getImageDataUrl: (imagePath: string, size: 'thumb' | 'detail' = 'thumb') =>
     invoke<string | null>('get_image_data_url', { imagePath, size }),
-  getImageInfo: (imagePath: string) => invoke<ImageInfoPayload | null>('get_image_info', { imagePath }),
+  getImageInfo: (imagePath: string) =>
+    invoke<ImageInfoPayload | null>('get_image_info', { imagePath }),
   saveImageAs: async (imagePath: string): Promise<boolean> => {
     const destPath = await saveDialog({
       defaultPath: 'clipmaster-image.png',
@@ -189,7 +192,8 @@ export const clipmasterAPI = {
   onHotkeyStatusChanged: (cb: (status: HotkeyStatus) => void): Promise<UnlistenFn> =>
     listen<HotkeyStatus>('hotkey-status-changed', (e) => cb(e.payload)),
   onFocusSearch: (cb: () => void): Promise<UnlistenFn> => listen<void>('focus-search', () => cb()),
-  onShowSettings: (cb: () => void): Promise<UnlistenFn> => listen<void>('show-settings', () => cb()),
+  onShowSettings: (cb: () => void): Promise<UnlistenFn> =>
+    listen<void>('show-settings', () => cb()),
   onWindowMode: (cb: (mode: ViewMode) => void): Promise<UnlistenFn> =>
     listen<ViewMode>('window-mode', (e) => cb(e.payload)),
   onActiveTargetChanged: (cb: (target: ForegroundTarget | null) => void): Promise<UnlistenFn> =>

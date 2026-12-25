@@ -5,7 +5,14 @@ import { useI18n } from '@/i18n'
 import { useTx } from '@/lib/text'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 
@@ -23,13 +30,15 @@ const STARTER_PROMPTS = [
     zh: 'AI 代码审查（自动脱敏）',
     en: 'AI Code Review (Redacted)',
     tags: 'AI, 模板, 代码审查',
-    content: '请帮我审查下面这段代码，指出潜在 Bug、边界条件问题与性能优化建议：\n\n```\n{{clipboard_redacted}}\n```',
+    content:
+      '请帮我审查下面这段代码，指出潜在 Bug、边界条件问题与性能优化建议：\n\n```\n{{clipboard_redacted}}\n```',
   },
   {
     zh: 'AI 报错排查',
     en: 'AI Error Debug',
     tags: 'AI, 模板, Debug',
-    content: '下面是一段报错日志（已自动脱敏，时间 {{datetime}}），请分析根本原因并给出修复步骤：\n\n{{clipboard_redacted}}',
+    content:
+      '下面是一段报错日志（已自动脱敏，时间 {{datetime}}），请分析根本原因并给出修复步骤：\n\n{{clipboard_redacted}}',
   },
   {
     zh: '技术文档中英互译',
@@ -74,9 +83,17 @@ const QuickAddDialog: React.FC = () => {
     <Dialog open={open} onOpenChange={(next) => !saving && setOpen(next)}>
       <DialogContent className="max-w-[540px] p-0 overflow-hidden">
         <DialogHeader>
-          <DialogTitle>{tx(`${t('search.addSnippet')} / 动态 Prompt 模板`, `${t('search.addSnippet')} / Dynamic Template`)}</DialogTitle>
+          <DialogTitle>
+            {tx(
+              `${t('search.addSnippet')} / 动态 Prompt 模板`,
+              `${t('search.addSnippet')} / Dynamic Template`,
+            )}
+          </DialogTitle>
           <DialogDescription>
-            {tx('支持动态变量，粘贴时自动拼入实时剪贴板、脱敏文本、日期或 UUID', 'Supports dynamic variables expanded automatically on paste')}
+            {tx(
+              '支持动态变量，粘贴时自动拼入实时剪贴板、脱敏文本、日期或 UUID',
+              'Supports dynamic variables expanded automatically on paste',
+            )}
           </DialogDescription>
         </DialogHeader>
 
@@ -113,13 +130,18 @@ const QuickAddDialog: React.FC = () => {
             }}
             rows={6}
             className="font-mono text-[12px]"
-            placeholder={tx('输入常用回复、开发命令或动态模板，如：{{clipboard_redacted}}', 'Enter a snippet, command, or template like {{clipboard_redacted}}')}
+            placeholder={tx(
+              '输入常用回复、开发命令或动态模板，如：{{clipboard_redacted}}',
+              'Enter a snippet, command, or template like {{clipboard_redacted}}',
+            )}
             autoFocus
           />
 
           {/* Variable Insertion */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-muted-foreground">{tx('插入变量：', 'Variables:')}</span>
+            <span className="text-[11px] text-muted-foreground">
+              {tx('插入变量：', 'Variables:')}
+            </span>
             {TEMPLATE_VARS.map((v) => (
               <button
                 key={v.token}
@@ -136,7 +158,10 @@ const QuickAddDialog: React.FC = () => {
           <Input
             value={tagsRaw}
             onChange={(e) => setTagsRaw(e.target.value)}
-            placeholder={tx('标签（逗号或空格分隔，如：AI, 模板, 常用命令）', 'Tags (comma or space separated)')}
+            placeholder={tx(
+              '标签（逗号或空格分隔，如：AI, 模板, 常用命令）',
+              'Tags (comma or space separated)',
+            )}
           />
 
           <div className="flex items-center gap-6 pt-1">

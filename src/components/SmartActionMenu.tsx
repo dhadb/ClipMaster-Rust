@@ -7,7 +7,13 @@ import { cn } from '@/lib/cn'
 import { useTx } from '@/lib/text'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 const SmartActionMenu: React.FC = () => {
   const itemId = useClipboardStore((s) => s.smartActionItemId)
@@ -18,7 +24,10 @@ const SmartActionMenu: React.FC = () => {
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
 
-  const item = useMemo(() => (itemId ? history.find((i) => i.id === itemId) ?? null : null), [history, itemId])
+  const item = useMemo(
+    () => (itemId ? (history.find((i) => i.id === itemId) ?? null) : null),
+    [history, itemId],
+  )
 
   const [actions, setActions] = useState<SmartActionPreview[]>([])
   const [loading, setLoading] = useState(false)
@@ -148,7 +157,12 @@ const SmartActionMenu: React.FC = () => {
             ) : actions.length === 0 ? (
               <div className="py-10 text-center text-[12px] text-muted-foreground space-y-1.5">
                 <Sparkles className="h-5 w-5 mx-auto opacity-60" />
-                <div>{tx('当前条目暂无推荐的瞬时转换动作', 'No instant transforms available for this item')}</div>
+                <div>
+                  {tx(
+                    '当前条目暂无推荐的瞬时转换动作',
+                    'No instant transforms available for this item',
+                  )}
+                </div>
               </div>
             ) : (
               actions.map((act, idx) => {
@@ -171,9 +185,13 @@ const SmartActionMenu: React.FC = () => {
                         <Badge variant="subtle" className="text-[10px] text-primary">
                           {act.category}
                         </Badge>
-                        <span className="text-[12.5px] font-medium text-foreground truncate">{act.title}</span>
+                        <span className="text-[12.5px] font-medium text-foreground truncate">
+                          {act.title}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-muted-foreground mt-0.5 truncate">{act.subtitle}</div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                        {act.subtitle}
+                      </div>
                     </div>
                     {act.badge && (
                       <Badge variant="success" className="shrink-0 text-[10px]">
@@ -192,7 +210,8 @@ const SmartActionMenu: React.FC = () => {
             </div>
             <div className="flex-1 overflow-auto rounded-lg border border-border bg-background/70 p-2.5 selectable-text">
               <pre className="text-[11.5px] font-mono leading-relaxed whitespace-pre-wrap break-all text-foreground">
-                {activeAction?.preview || tx('选择左侧任意动作查看瞬时转换结果', 'Select an action to preview')}
+                {activeAction?.preview ||
+                  tx('选择左侧任意动作查看瞬时转换结果', 'Select an action to preview')}
               </pre>
             </div>
           </div>
@@ -200,16 +219,29 @@ const SmartActionMenu: React.FC = () => {
 
         <DialogFooter className="justify-between">
           <span className="text-[11px] text-muted-foreground">
-            {tx('↑↓ 选择 · Enter 执行 · Shift+Enter 仅复制 · Esc 关闭', '↑↓ Select · Enter Run · Shift+Enter Copy · Esc Close')}
+            {tx(
+              '↑↓ 选择 · Enter 执行 · Shift+Enter 仅复制 · Esc 关闭',
+              '↑↓ Select · Enter Run · Shift+Enter Copy · Esc Close',
+            )}
           </span>
           {activeAction && (
             <div className="flex items-center gap-1.5">
-              <Button type="button" variant="outline" size="xs" onClick={() => void execute(activeAction, false)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => void execute(activeAction, false)}
+              >
                 <Copy className="h-3 w-3" />
                 <span>{tx('复制结果', 'Copy')}</span>
               </Button>
               {viewMode === 'quick' && (
-                <Button type="button" variant="primary" size="xs" onClick={() => void execute(activeAction, true)}>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  onClick={() => void execute(activeAction, true)}
+                >
                   <Zap className="h-3 w-3" />
                   <span>{tx('直接贴出', 'Paste')}</span>
                 </Button>

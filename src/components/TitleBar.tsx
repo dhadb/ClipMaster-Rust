@@ -62,7 +62,10 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
 
   const switchMode = (next: 'quick' | 'library') => {
     setViewMode(next)
-    if (next === 'quick' && (activeTab === 'settings' || activeTab === 'stats' || activeTab === 'collections')) {
+    if (
+      next === 'quick' &&
+      (activeTab === 'settings' || activeTab === 'stats' || activeTab === 'collections')
+    ) {
       setActiveTab('history')
     }
     if (isTauriRuntime()) {
@@ -95,7 +98,9 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
       <div className="flex items-center gap-1.5 min-w-0">
         {!isQuick && onToggleNav && (
           <ActionTooltip
-            label={navCollapsed ? tx('展开侧栏', 'Expand sidebar') : tx('收起侧栏', 'Collapse sidebar')}
+            label={
+              navCollapsed ? tx('展开侧栏', 'Expand sidebar') : tx('收起侧栏', 'Collapse sidebar')
+            }
             side="bottom"
           >
             <Button
@@ -103,7 +108,9 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
               variant="ghost"
               size="icon-sm"
               onClick={onToggleNav}
-              aria-label={navCollapsed ? tx('展开侧栏', 'Expand sidebar') : tx('收起侧栏', 'Collapse sidebar')}
+              aria-label={
+                navCollapsed ? tx('展开侧栏', 'Expand sidebar') : tx('收起侧栏', 'Collapse sidebar')
+              }
             >
               <PanelLeft className="h-4 w-4" strokeWidth={1.6} />
             </Button>
@@ -115,7 +122,12 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
           onClick={() => setActiveTab('history')}
           className="flex items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-foreground/[0.05] min-w-0"
         >
-          <img src="/icon.png" alt="ClipMaster" draggable={false} className="h-[18px] w-[18px] rounded-[4px] shrink-0" />
+          <img
+            src="/icon.png"
+            alt="ClipMaster"
+            draggable={false}
+            className="h-[18px] w-[18px] rounded-[4px] shrink-0"
+          />
           <span className="text-[12.5px] font-semibold tracking-tight text-foreground whitespace-nowrap">
             ClipMaster
           </span>
@@ -134,8 +146,18 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
         <div className="flex items-center rounded-lg border border-border bg-foreground/[0.03] p-0.5 shrink-0">
           {(
             [
-              { id: 'quick' as const, label: t('mode.quick'), tip: t('mode.switchToQuick'), Icon: Zap },
-              { id: 'library' as const, label: t('mode.library'), tip: t('mode.switchToLibrary'), Icon: LayoutGrid },
+              {
+                id: 'quick' as const,
+                label: t('mode.quick'),
+                tip: t('mode.switchToQuick'),
+                Icon: Zap,
+              },
+              {
+                id: 'library' as const,
+                label: t('mode.library'),
+                tip: t('mode.switchToLibrary'),
+                Icon: LayoutGrid,
+              },
             ] as const
           ).map(({ id, label, tip, Icon }) => {
             const active = viewMode === id
@@ -202,7 +224,9 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
                 variant="ghost"
                 size="icon-sm"
                 onClick={() => setSelectionMode(!selectionMode)}
-                className={selectionMode ? 'bg-primary/15 text-primary hover:bg-primary/20' : undefined}
+                className={
+                  selectionMode ? 'bg-primary/15 text-primary hover:bg-primary/20' : undefined
+                }
                 aria-label={t('bulk.selectAll')}
               >
                 <CheckSquare className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -228,7 +252,10 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
               variant="ghost"
               size="icon-sm"
               onClick={toggleSettings}
-              className={cn('relative', activeTab === 'settings' && 'bg-primary/15 text-primary hover:bg-primary/20')}
+              className={cn(
+                'relative',
+                activeTab === 'settings' && 'bg-primary/15 text-primary hover:bg-primary/20',
+              )}
               aria-label={t('nav.settings')}
             >
               <Settings className="h-3.5 w-3.5" strokeWidth={1.75} />

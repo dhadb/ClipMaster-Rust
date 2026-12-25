@@ -40,7 +40,12 @@ const EmptyState: React.FC = () => {
               <span>{t('empty.createBtn')}</span>
             </Button>
             {legacyInfo?.found && (
-              <Button type="button" variant="outline" size="sm" onClick={() => setLegacyWizardOpen(true)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setLegacyWizardOpen(true)}
+              >
                 <DownloadCloud className="h-3.5 w-3.5 text-primary" />
                 <span>{t('empty.importLegacyBtn')}</span>
               </Button>

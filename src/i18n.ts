@@ -121,10 +121,12 @@ const zhCN = {
   'privacy.pauseApp': '当前应用期间暂停',
 
   'legacy.bannerTitle': '发现可导入的本地剪贴板数据',
-  'legacy.bannerDesc': '包含 {items} 条历史（{favorites} 条收藏、{images} 张图片）· 只读安全导入，不影响原文件',
+  'legacy.bannerDesc':
+    '包含 {items} 条历史（{favorites} 条收藏、{images} 张图片）· 只读安全导入，不影响原文件',
   'legacy.openWizard': '一键导入',
   'legacy.wizardTitle': '导入本地剪贴板数据',
-  'legacy.safePromise': '安全说明：仅以只读方式读取本地历史数据，不会修改、移动或删除原目录中的任何文件；导入后的数据将独立加密保存在本应用目录中。',
+  'legacy.safePromise':
+    '安全说明：仅以只读方式读取本地历史数据，不会修改、移动或删除原目录中的任何文件；导入后的数据将独立加密保存在本应用目录中。',
   'legacy.optHistory': '导入历史记录（保留收藏、置顶、标签、工作区与时间线）',
   'legacy.optImages': '导入图片缓存（自动解密并重新加密保存）',
   'legacy.optSettings': '同步外观、隐私与清理偏好（保留当前快捷键与自启设置）',
@@ -231,7 +233,8 @@ const enUS: Record<Key, string> = {
 
   'inspector.title': 'Inspector',
   'inspector.emptyTitle': 'Select an item to inspect',
-  'inspector.emptyDesc': 'Interactive color swatches, JSON formatter, syntax view, Markdown preview, and zoomable images',
+  'inspector.emptyDesc':
+    'Interactive color swatches, JSON formatter, syntax view, Markdown preview, and zoomable images',
   'inspector.source': 'Source App',
   'inspector.workspace': 'Workspace',
   'inspector.updated': 'Last Copied',
@@ -278,10 +281,12 @@ const enUS: Record<Key, string> = {
   'privacy.pauseApp': 'Pause for current app',
 
   'legacy.bannerTitle': 'Importable Local Clipboard Data Found',
-  'legacy.bannerDesc': '{items} items ({favorites} favorites, {images} images) · Safe read-only import',
+  'legacy.bannerDesc':
+    '{items} items ({favorites} favorites, {images} images) · Safe read-only import',
   'legacy.openWizard': 'Import',
   'legacy.wizardTitle': 'Import Local Clipboard Data',
-  'legacy.safePromise': 'Safety Note: Source files are opened strictly read-only and never modified. Imported records are encrypted and stored independently.',
+  'legacy.safePromise':
+    'Safety Note: Source files are opened strictly read-only and never modified. Imported records are encrypted and stored independently.',
   'legacy.optHistory': 'Import clipboard history (favorites, pins, tags, workspaces, timelines)',
   'legacy.optImages': 'Import image cache (decrypted and re-encrypted locally)',
   'legacy.optSettings': 'Sync theme, privacy & retention preferences (keeps current hotkeys)',

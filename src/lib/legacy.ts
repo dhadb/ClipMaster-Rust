@@ -14,10 +14,10 @@ export function shouldPromptLegacyImport(
 ): boolean {
   return Boolean(
     info &&
-      info.found &&
-      info.totalItems > 0 &&
-      !info.alreadyMigratedAt &&
-      !settings.legacyBannerDismissed &&
-      !dismissedInMemory,
+    info.found &&
+    info.totalItems > 0 &&
+    !info.alreadyMigratedAt &&
+    !settings.legacyBannerDismissed &&
+    !dismissedInMemory,
   )
 }

@@ -7,7 +7,13 @@ import { isLightTheme, resolveTheme } from '@/lib/theme'
 import { typeMeta } from '@/lib/typeMeta'
 import { Button } from '@/components/ui/button'
 import { CodeBlock } from '@/components/ui/code-block'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import ImagePreview from './ImagePreview'
 
 const QuickLookModal: React.FC = () => {
@@ -24,8 +30,10 @@ const QuickLookModal: React.FC = () => {
   const { t, typeLabel } = useI18n()
   const tx = useTx()
 
-  const item = quickLookId ? history.find((i) => i.id === quickLookId) ?? null : null
-  const isLight = isLightTheme(resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches))
+  const item = quickLookId ? (history.find((i) => i.id === quickLookId) ?? null) : null
+  const isLight = isLightTheme(
+    resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches),
+  )
 
   useEffect(() => {
     if (!item) return
@@ -78,7 +86,11 @@ const QuickLookModal: React.FC = () => {
           {item.type === 'image' ? (
             <div className="space-y-3">
               <div className="checkerboard-bg flex justify-center rounded-lg border border-border p-4">
-                <ImagePreview imagePath={item.imagePath} size="detail" className="max-h-[48vh] w-auto" />
+                <ImagePreview
+                  imagePath={item.imagePath}
+                  size="detail"
+                  className="max-h-[48vh] w-auto"
+                />
               </div>
               {item.ocrText?.trim() && (
                 <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 space-y-1.5">
@@ -92,7 +104,9 @@ const QuickLookModal: React.FC = () => {
                       variant="secondary"
                       size="xs"
                       onClick={() => {
-                        void copyRawText(item.ocrText!).then((ok) => ok && notify(tx('已复制图中文字', 'Copied OCR text'), 'success'))
+                        void copyRawText(item.ocrText!).then(
+                          (ok) => ok && notify(tx('已复制图中文字', 'Copied OCR text'), 'success'),
+                        )
                       }}
                     >
                       <Copy className="h-3 w-3" />
@@ -174,7 +188,11 @@ const QuickLookModal: React.FC = () => {
                 })
               }}
             >
-              {viewMode === 'quick' ? <Zap className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {viewMode === 'quick' ? (
+                <Zap className="h-3.5 w-3.5" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
               <span>{viewMode === 'quick' ? t('item.paste') : t('item.copy')}</span>
             </Button>
           </div>

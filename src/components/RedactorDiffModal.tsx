@@ -7,7 +7,13 @@ import { cn } from '@/lib/cn'
 import { useTx } from '@/lib/text'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 const RULE_OPTIONS: Array<{ key: keyof RedactorRules; zh: string; en: string }> = [
   { key: 'apiKeys', zh: 'API Key / Token', en: 'API Keys' },
@@ -22,7 +28,11 @@ const RULE_OPTIONS: Array<{ key: keyof RedactorRules; zh: string; en: string }> 
   { key: 'idNumbers', zh: '身份证号', en: 'ID Numbers' },
 ]
 
-function renderSpans(text: string, spans: RedactionSpan[], side: 'original' | 'redacted'): React.ReactNode {
+function renderSpans(
+  text: string,
+  spans: RedactionSpan[],
+  side: 'original' | 'redacted',
+): React.ReactNode {
   if (spans.length === 0) return text
   const parts: React.ReactNode[] = []
   let cursor = 0
@@ -48,7 +58,8 @@ function renderSpans(text: string, spans: RedactionSpan[], side: 'original' | 'r
     )
     cursor = end
   })
-  if (cursor < text.length) parts.push(<React.Fragment key="tail">{text.slice(cursor)}</React.Fragment>)
+  if (cursor < text.length)
+    parts.push(<React.Fragment key="tail">{text.slice(cursor)}</React.Fragment>)
   return parts
 }
 
@@ -61,7 +72,10 @@ const RedactorDiffModal: React.FC = () => {
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
 
-  const item = useMemo(() => (itemId ? history.find((i) => i.id === itemId) ?? null : null), [history, itemId])
+  const item = useMemo(
+    () => (itemId ? (history.find((i) => i.id === itemId) ?? null) : null),
+    [history, itemId],
+  )
   const sourceText = item ? (item.type === 'image' ? item.ocrText || '' : item.content) : ''
 
   const [rules, setRules] = useState<RedactorRules>(defaultRules)
@@ -101,8 +115,14 @@ const RedactorDiffModal: React.FC = () => {
       setRedactorModalItemId(null)
       notify(
         pasteAfter
-          ? tx(`已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`, `Redacted ${res.totalRedactions} item(s) & pasted`)
-          : tx(`已脱敏 ${res.totalRedactions} 处敏感信息并复制`, `Redacted ${res.totalRedactions} item(s) & copied`),
+          ? tx(
+              `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`,
+              `Redacted ${res.totalRedactions} item(s) & pasted`,
+            )
+          : tx(
+              `已脱敏 ${res.totalRedactions} 处敏感信息并复制`,
+              `Redacted ${res.totalRedactions} item(s) & copied`,
+            ),
         'success',
       )
     } catch (err) {
@@ -123,12 +143,18 @@ const RedactorDiffModal: React.FC = () => {
                 <span>{tx('一键脱敏复制 · Privacy Redactor', 'Privacy Redactor')}</span>
                 <Badge variant={(result?.totalRedactions ?? 0) > 0 ? 'warning' : 'success'}>
                   {(result?.totalRedactions ?? 0) > 0
-                    ? tx(`共命中 ${result?.totalRedactions} 处敏感信息`, `${result?.totalRedactions} matches`)
+                    ? tx(
+                        `共命中 ${result?.totalRedactions} 处敏感信息`,
+                        `${result?.totalRedactions} matches`,
+                      )
                     : tx('未检测到敏感信息', 'No sensitive data')}
                 </Badge>
               </DialogTitle>
               <p className="mt-0.5 text-[11px] font-normal text-muted-foreground">
-                {tx('全本地脱敏，安全发给 AI 或同事 · 全局快捷键 ', 'Local redaction for safe sharing · Global shortcut ')}
+                {tx(
+                  '全本地脱敏，安全发给 AI 或同事 · 全局快捷键 ',
+                  'Local redaction for safe sharing · Global shortcut ',
+                )}
                 <kbd className="kbd-key">{redactHotkey.replace('CommandOrControl', 'Ctrl')}</kbd>
               </p>
             </div>
@@ -174,7 +200,9 @@ const RedactorDiffModal: React.FC = () => {
           <div className="flex flex-col min-h-0 p-4">
             <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-success">
               <span>{tx('脱敏结果（绿色高亮为安全占位符）', 'Redacted Output')}</span>
-              <span className="font-mono opacity-75">{(result?.redacted ?? sourceText).length}</span>
+              <span className="font-mono opacity-75">
+                {(result?.redacted ?? sourceText).length}
+              </span>
             </div>
             <div className="flex-1 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3 selectable-text">
               <pre className="text-[12px] font-mono leading-relaxed whitespace-pre-wrap break-all text-foreground">
