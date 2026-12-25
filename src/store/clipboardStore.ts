@@ -349,6 +349,31 @@ interface ClipboardStore {
   launchInstaller: () => Promise<void>
 }
 
+function getActiveSource(state: Pick<ClipboardStore, 'activeTab' | 'history' | 'vaultItems'>) {
+  const isVault = state.activeTab === 'vault'
+  return {
+    source: isVault ? state.vaultItems : state.history,
+    index: isVault ? undefined : searchIndex,
+  }
+}
+
+const LOCKED_MODAL_RESET = {
+  quickLookId: null,
+  quickAddOpen: false,
+  smartActionItemId: null,
+  redactorModalItemId: null,
+  imageRedactorItemId: null,
+  diffItemIds: null,
+  qrModalText: null,
+  pendingTemplatePrompt: null,
+  legacyWizardOpen: false,
+  lastDeleted: [] as ClipboardItem[],
+  selectedIds: [] as string[],
+  selectionMode: false,
+  itemDetails: {} as Record<string, ClipboardItem>,
+  vaultItems: [] as ClipboardItem[],
+}
+
 function mergeSettings(base: Settings, incoming: Partial<Settings>): Settings {
   return {
     ...defaultSettings,
@@ -414,6 +439,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setHistory: (history) => {
     const {
       activeTab,
+      vaultItems,
       searchQuery,
       filterType,
       workspaceFilter,
@@ -426,24 +452,28 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     } = get()
     const valid = new Set(history.map((i) => i.id))
     searchIndex = createClipboardSearchIndex(history)
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     const filteredHistory = filterHistory(
-      history,
+      source,
       activeTab,
       searchQuery,
       filterType,
       workspaceFilter,
       sortMode,
       timeFilter,
-      searchIndex,
+      index,
       activeTarget,
-      backendSearchIds,
+      activeTab === 'vault' ? null : backendSearchIds,
     )
     set({
       history,
-      itemDetails: {},
+      itemDetails: activeTab === 'vault' ? get().itemDetails : {},
       filteredHistory,
-      selectedIds: selectedIds.filter((id) => valid.has(id)),
-      stackIds: stackIds.filter((id) => valid.has(id)),
+      selectedIds:
+        activeTab === 'vault'
+          ? selectedIds.filter((id) => vaultItems.some((i) => i.id === id))
+          : selectedIds.filter((id) => valid.has(id)),
+      stackIds: stackIds.filter((id) => valid.has(id) || vaultItems.some((i) => i.id === id)),
     })
   },
 
@@ -454,6 +484,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     }
     const {
       history,
+      vaultItems,
       itemDetails,
       activeTab,
       searchQuery,
@@ -491,31 +522,36 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     }
 
     const valid = new Set(nextHistory.map((i) => i.id))
+    const { source, index } = getActiveSource({ activeTab, history: nextHistory, vaultItems })
     const filteredHistory = filterHistory(
-      nextHistory,
+      source,
       activeTab,
       searchQuery,
       filterType,
       workspaceFilter,
       sortMode,
       timeFilter,
-      searchIndex,
+      index,
       activeTarget,
-      backendSearchIds,
+      activeTab === 'vault' ? null : backendSearchIds,
     )
     set({
       history: nextHistory,
       itemDetails: nextDetails,
       filteredHistory,
-      selectedIds: selectedIds.filter((id) => valid.has(id)),
-      stackIds: stackIds.filter((id) => valid.has(id)),
+      selectedIds:
+        activeTab === 'vault'
+          ? selectedIds.filter((id) => vaultItems.some((i) => i.id === id))
+          : selectedIds.filter((id) => valid.has(id)),
+      stackIds: stackIds.filter((id) => valid.has(id) || vaultItems.some((i) => i.id === id)),
     })
   },
 
   ensureItemDetail: async (id) => {
     const cached = get().itemDetails[id]
     if (cached) return cached
-    const summary = get().history.find((i) => i.id === id)
+    const summary =
+      get().history.find((i) => i.id === id) ?? get().vaultItems.find((i) => i.id === id)
     if (!summary) return null
     if (
       !isTauriRuntime() ||
@@ -528,7 +564,8 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     try {
       const full = await clipmasterAPI.getItemDetail(id)
       if (!full) return null
-      const latest = get().history.find((i) => i.id === id)
+      const latest =
+        get().history.find((i) => i.id === id) ?? get().vaultItems.find((i) => i.id === id)
       if (!latest || latest.timestamp !== snapTs || latest.copyCount !== snapCopies) {
         return full
       }
@@ -542,6 +579,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setSearchQuery: (searchQuery) => {
     const {
       history,
+      vaultItems,
       activeTab,
       filterType,
       workspaceFilter,
@@ -551,19 +589,20 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       _searchReqSeq,
     } = get()
     const nextSeq = _searchReqSeq + 1
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     set({
       searchQuery,
       _searchReqSeq: nextSeq,
       backendSearchIds: null,
       filteredHistory: filterHistory(
-        history,
+        source,
         activeTab,
         searchQuery,
         filterType,
         workspaceFilter,
         sortMode,
         timeFilter,
-        searchIndex,
+        index,
         activeTarget,
         null,
       ),
@@ -571,6 +610,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
 
     const shouldBackendSearch =
       isTauriRuntime() &&
+      activeTab !== 'vault' &&
       hasFreeTextTokens(searchQuery) &&
       (history.length > 500 || history.some((i) => i.contentTruncated || i.ocrTruncated))
     if (!shouldBackendSearch) return
@@ -579,7 +619,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       .searchHistoryIds(searchQuery, 500)
       .then((ids) => {
         const cur = get()
-        if (cur._searchReqSeq !== nextSeq) return
+        if (cur._searchReqSeq !== nextSeq || cur.activeTab === 'vault') return
         const extra = new Set(ids)
         set({
           backendSearchIds: extra,
@@ -636,7 +676,23 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setImageRedactorItemId: (imageRedactorItemId) => set({ imageRedactorItemId }),
   setDiffItemIds: (diffItemIds) => set({ diffItemIds }),
   setQrModalText: (qrModalText) => set({ qrModalText }),
-  setAppLockStatus: (appLockStatus) => set({ appLockStatus }),
+  setAppLockStatus: (appLockStatus) => {
+    if (appLockStatus?.locked) {
+      set({ appLockStatus, ...LOCKED_MODAL_RESET })
+      get().setHistory([])
+      return
+    }
+    if (appLockStatus && !appLockStatus.vaultUnlocked) {
+      const isVaultTab = get().activeTab === 'vault'
+      set({
+        appLockStatus,
+        vaultItems: [],
+        ...(isVaultTab ? { filteredHistory: [], selectedIds: [], selectionMode: false } : {}),
+      })
+      return
+    }
+    set({ appLockStatus })
+  },
   setClipboardClearStatus: (clipboardClearStatus) => set({ clipboardClearStatus }),
   loadVaultItems: async () => {
     if (!isTauriRuntime()) return
@@ -660,16 +716,27 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
           : {}),
       })
     } catch {
-      set({ vaultItems: [] })
+      const { activeTab } = get()
+      set({
+        vaultItems: [],
+        ...(activeTab === 'vault' ? { filteredHistory: [] } : {}),
+      })
     }
   },
   lockAppNow: async () => {
     if (!isTauriRuntime()) return
     const status = await clipmasterAPI.lockAppNow()
-    set({ appLockStatus: status, vaultItems: [] })
     if (status.locked) {
+      set({ appLockStatus: status, ...LOCKED_MODAL_RESET })
       get().setHistory([])
+      return
     }
+    const isVaultTab = get().activeTab === 'vault'
+    set({
+      appLockStatus: status,
+      vaultItems: [],
+      ...(isVaultTab ? { filteredHistory: [], selectedIds: [], selectionMode: false } : {}),
+    })
   },
   unlockApp: async (method, pin) => {
     if (!isTauriRuntime()) return
@@ -708,6 +775,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setActiveTarget: (activeTarget) => {
     const {
       history,
+      vaultItems,
       activeTab,
       searchQuery,
       filterType,
@@ -721,19 +789,20 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       viewMode === 'quick' && settings.contextPaste.smartRanking && activeTarget
         ? 'smart'
         : sortMode
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     set({
       activeTarget,
       contextBypassOnce: false,
       sortMode: nextSort,
       filteredHistory: filterHistory(
-        history,
+        source,
         activeTab,
         searchQuery,
         filterType,
         workspaceFilter,
         nextSort,
         timeFilter,
-        searchIndex,
+        index,
         activeTarget,
       ),
     })
@@ -743,7 +812,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setActiveTab: (activeTab) => {
     const { history, vaultItems, searchQuery, filterType, workspaceFilter, sortMode, timeFilter } =
       get()
-    const source = activeTab === 'vault' ? vaultItems : history
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     set({
       activeTab,
       selectionMode: false,
@@ -756,7 +825,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
         workspaceFilter,
         sortMode,
         timeFilter,
-        activeTab === 'vault' ? undefined : searchIndex,
+        index,
       ),
     })
     if (activeTab === 'vault' && (get().appLockStatus?.vaultUnlocked ?? true)) {
@@ -767,6 +836,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setViewMode: (viewMode) => {
     const {
       history,
+      vaultItems,
       activeTab,
       searchQuery,
       filterType,
@@ -782,57 +852,62 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
         : viewMode === 'library' && sortMode === 'smart'
           ? 'newest'
           : sortMode
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     set({
       viewMode,
       sortMode: nextSort,
       filteredHistory: filterHistory(
-        history,
+        source,
         activeTab,
         searchQuery,
         filterType,
         workspaceFilter,
         nextSort,
         timeFilter,
-        searchIndex,
+        index,
         activeTarget,
       ),
     })
   },
 
   setFilterType: (filterType) => {
-    const { history, activeTab, searchQuery, workspaceFilter, sortMode, timeFilter } = get()
+    const { history, vaultItems, activeTab, searchQuery, workspaceFilter, sortMode, timeFilter } =
+      get()
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     set({
       filterType,
       filteredHistory: filterHistory(
-        history,
+        source,
         activeTab,
         searchQuery,
         filterType,
         workspaceFilter,
         sortMode,
         timeFilter,
-        searchIndex,
+        index,
       ),
     })
   },
 
   setWorkspaceFilter: (workspaceFilter) => {
-    const { history, activeTab, searchQuery, filterType, sortMode, timeFilter } = get()
+    const { history, vaultItems, activeTab, searchQuery, filterType, sortMode, timeFilter } = get()
+    const nextTab: ActiveTab =
+      activeTab === 'settings' || activeTab === 'stats' || activeTab === 'collections'
+        ? 'history'
+        : activeTab
+    const { source, index } = getActiveSource({ activeTab: nextTab, history, vaultItems })
     set({
       workspaceFilter,
-      activeTab:
-        activeTab === 'settings' || activeTab === 'stats' || activeTab === 'collections'
-          ? 'history'
-          : activeTab,
+      activeTab: nextTab,
       filteredHistory: filterHistory(
-        history,
-        activeTab === 'favorites' ? 'favorites' : 'history',
+        source,
+        nextTab,
         searchQuery,
         filterType,
         workspaceFilter,
         sortMode,
         timeFilter,
-        searchIndex,
+        index,
       ),
     })
   },
@@ -840,6 +915,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setSortMode: (sortMode) => {
     const {
       history,
+      vaultItems,
       activeTab,
       searchQuery,
       filterType,
@@ -847,57 +923,52 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       timeFilter,
       activeTarget,
     } = get()
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     set({
       sortMode,
       filteredHistory: filterHistory(
-        history,
+        source,
         activeTab,
         searchQuery,
         filterType,
         workspaceFilter,
         sortMode,
         timeFilter,
-        searchIndex,
+        index,
         activeTarget,
       ),
     })
   },
 
   setTimeFilter: (timeFilter) => {
-    const { history, activeTab, searchQuery, filterType, workspaceFilter, sortMode } = get()
+    const { history, vaultItems, activeTab, searchQuery, filterType, workspaceFilter, sortMode } =
+      get()
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     set({
       timeFilter,
       filteredHistory: filterHistory(
-        history,
+        source,
         activeTab,
         searchQuery,
         filterType,
         workspaceFilter,
         sortMode,
         timeFilter,
-        searchIndex,
+        index,
       ),
     })
   },
 
   resetFilters: () => {
-    const { history, activeTab } = get()
+    const { history, vaultItems, activeTab } = get()
+    const { source, index } = getActiveSource({ activeTab, history, vaultItems })
     set({
       searchQuery: '',
       filterType: null,
       workspaceFilter: null,
       timeFilter: 'all',
       sortMode: 'newest',
-      filteredHistory: filterHistory(
-        history,
-        activeTab,
-        '',
-        null,
-        null,
-        'newest',
-        'all',
-        searchIndex,
-      ),
+      filteredHistory: filterHistory(source, activeTab, '', null, null, 'newest', 'all', index),
     })
   },
 
@@ -911,8 +982,12 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   clearSelection: () => set({ selectedIds: [], selectionMode: false }),
 
   addToStack: (id) => {
-    const { history, stackIds } = get()
-    if (!history.some((i) => i.id === id) || stackIds.includes(id)) return
+    const { history, vaultItems, stackIds } = get()
+    if (
+      (!history.some((i) => i.id === id) && !vaultItems.some((i) => i.id === id)) ||
+      stackIds.includes(id)
+    )
+      return
     set({ stackIds: [...stackIds, id] })
   },
   removeFromStack: (id) => set({ stackIds: get().stackIds.filter((x) => x !== id) }),
@@ -962,10 +1037,10 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   },
 
   copyItem: async (id, options) => {
-    const { _copiedTimer, settings, contextBypassOnce, history } = get()
+    const { _copiedTimer, settings, contextBypassOnce, history, vaultItems } = get()
     if (!isTauriRuntime()) return false
     if (!options?.rawTemplate && !options?.templateInputs) {
-      const targetItem = history.find((i) => i.id === id)
+      const targetItem = history.find((i) => i.id === id) ?? vaultItems.find((i) => i.id === id)
       if (targetItem && targetItem.type !== 'image') {
         const needsPrompt = targetItem.hasInteractiveTemplate
           ? true
@@ -1024,8 +1099,16 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   addItem: async (draft) => {
     if (!isTauriRuntime()) return { itemId: null, created: false }
     const res = await clipmasterAPI.createItem({ ...draft, tags: normalizeTags(draft.tags) })
-    set({ activeTab: 'history', searchQuery: '', filterType: null, workspaceFilter: null })
+    set({
+      activeTab: draft.vault ? 'vault' : 'history',
+      searchQuery: '',
+      filterType: null,
+      workspaceFilter: null,
+    })
     get().applyHistoryDelta(res.delta)
+    if (draft.vault) {
+      await get().loadVaultItems()
+    }
     set({ quickAddOpen: false, selectedId: res.itemId })
     return { itemId: res.itemId, created: res.created }
   },
@@ -1034,26 +1117,29 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return
     const delta = await clipmasterAPI.updateItem(id, { content, tags: normalizeTags(tags) })
     get().applyHistoryDelta(delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
   },
 
   updateItemTitle: async (id, title) => {
     if (!isTauriRuntime()) return
     const delta = await clipmasterAPI.updateItem(id, { title })
     get().applyHistoryDelta(delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
   },
 
   updateItemTrigger: async (id, triggerKeyword) => {
     if (!isTauriRuntime()) return
     const delta = await clipmasterAPI.updateItem(id, { triggerKeyword })
     get().applyHistoryDelta(delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
   },
 
   mergeCopyItems: async (ids, mode) => {
     if (ids.length === 0) return false
-    const { history, ensureItemDetail, copyRawText } = get()
+    const { history, vaultItems, ensureItemDetail, copyRawText } = get()
     const parts: string[] = []
     for (const id of ids) {
-      const summary = history.find((i) => i.id === id)
+      const summary = history.find((i) => i.id === id) ?? vaultItems.find((i) => i.id === id)
       if (!summary) continue
       const full = summary.contentTruncated ? (await ensureItemDetail(id)) || summary : summary
       const text = full.type === 'image' ? full.ocrText?.trim() || '' : full.content
@@ -1072,24 +1158,28 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return
     const delta = await clipmasterAPI.updateItemTags(id, normalizeTags(tags))
     get().applyHistoryDelta(delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
   },
 
   updateItemWorkspace: async (id, workspace) => {
     if (!isTauriRuntime()) return
     const delta = await clipmasterAPI.updateItem(id, { workspace })
     get().applyHistoryDelta(delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
   },
 
   togglePin: async (id) => {
     if (!isTauriRuntime()) return
     const delta = await clipmasterAPI.togglePin(id)
     get().applyHistoryDelta(delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
   },
 
   toggleFavorite: async (id) => {
     if (!isTauriRuntime()) return
     const delta = await clipmasterAPI.toggleFavorite(id)
     get().applyHistoryDelta(delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
   },
 
   batchUpdateItems: async (ids, patch) => {
@@ -1099,6 +1189,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       addTags: patch.addTags ? normalizeTags(patch.addTags) : undefined,
     })
     get().applyHistoryDelta(delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
   },
 
   deleteItems: async (ids) => {
@@ -1106,6 +1197,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     const res = await clipmasterAPI.deleteItems(ids)
     set({ lastDeleted: res.deleted, selectedIds: [], selectionMode: false })
     get().applyHistoryDelta(res.delta)
+    if (get().activeTab === 'vault') await get().loadVaultItems()
     return res.deleted.length
   },
 
@@ -1115,6 +1207,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     const delta = await clipmasterAPI.restoreItems(deleted)
     get().applyHistoryDelta(delta)
     set({ lastDeleted: [] })
+    if (get().activeTab === 'vault') await get().loadVaultItems()
     return deleted.length
   },
 
@@ -1307,7 +1400,10 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!result) return
     try {
       await clipmasterAPI.launchInstaller(result.path)
-      get().notify('已启动安装程序', 'success')
+      get().notify(
+        get().updateInfo?.isPortableAsset ? '正在替换便携版并重启…' : '已启动安装程序',
+        'success',
+      )
     } catch (err) {
       get().notify(`启动安装程序失败：${String(err)}`, 'danger')
     }

@@ -183,20 +183,20 @@ pub fn set_text_expander_enabled(enabled: bool, state: Arc<AppState>, app: AppHa
                         continue;
                     }
                     let target = state.foreground.current_external();
-                    if let Some(ref fg) = target {
-                        if matches_blocked_application(
-                            &settings.blocked_applications,
-                            Some(&fg.process_name),
-                        ) {
-                            reset_expander_buffer();
-                            continue;
-                        }
-                        if fg.is_elevated
-                            && !crate::win32::foreground::is_current_process_elevated()
-                        {
-                            reset_expander_buffer();
-                            continue;
-                        }
+                    let Some(ref fg) = target else {
+                        reset_expander_buffer();
+                        continue;
+                    };
+                    if matches_blocked_application(
+                        &settings.blocked_applications,
+                        Some(&fg.process_name),
+                    ) {
+                        reset_expander_buffer();
+                        continue;
+                    }
+                    if fg.is_elevated && !crate::win32::foreground::is_current_process_elevated() {
+                        reset_expander_buffer();
+                        continue;
                     }
 
                     let Some(item) = state.get_item_detail(&item_id) else {
@@ -219,41 +219,36 @@ pub fn set_text_expander_enabled(enabled: bool, state: Arc<AppState>, app: AppHa
                         &item.content,
                         &live,
                         &settings.redactor_rules,
-                        target.as_ref().map(|t| t.workspace.as_str()),
+                        Some(fg.workspace.as_str()),
                     )
                     .rendered;
 
-                    let _ = send_backspaces(matched_trig.chars().count());
+                    // Write clipboard BEFORE erasing the trigger so a clipboard failure never destroys user text.
                     if state.write_raw_text_silent(&rendered).is_err() {
                         continue;
                     }
-                    if let Some(ref fg) = target {
-                        let method = resolve_paste_method(Some(fg), &settings.context_paste);
-                        let outcome =
-                            send_targeted_paste_with_method(fg, &method, Some(&rendered));
-                        if outcome == PasteOutcome::BlockedByUipi {
-                            let _ = app.emit(
-                                "paste-feedback",
-                                PasteFeedbackNotice {
-                                    status: "blocked-uipi".to_string(),
-                                    target_app: fg.workspace.clone(),
-                                    message: if is_en {
-                                        "Target runs as Administrator; expanded text copied to clipboard — press Ctrl+V manually.".to_string()
-                                    } else {
-                                        "目标为管理员窗口，展开内容已写入剪贴板，请手动 Ctrl+V".to_string()
-                                    },
+                    let _ = send_backspaces(matched_trig.chars().count());
+                    let method = resolve_paste_method(Some(fg), &settings.context_paste);
+                    let outcome = send_targeted_paste_with_method(fg, &method, Some(&rendered));
+                    if outcome == PasteOutcome::BlockedByUipi {
+                        let _ = app.emit(
+                            "paste-feedback",
+                            PasteFeedbackNotice {
+                                status: "blocked-uipi".to_string(),
+                                target_app: fg.workspace.clone(),
+                                message: if is_en {
+                                    "Target runs as Administrator; expanded text copied to clipboard — press Ctrl+V manually.".to_string()
+                                } else {
+                                    "目标为管理员窗口，展开内容已写入剪贴板，请手动 Ctrl+V".to_string()
                                 },
-                            );
-                        }
+                            },
+                        );
                     }
                     let _ = app.emit(
                         "text-expanded",
                         PasteFeedbackNotice {
                             status: "expanded".to_string(),
-                            target_app: target
-                                .as_ref()
-                                .map(|t| t.workspace.clone())
-                                .unwrap_or_default(),
+                            target_app: fg.workspace.clone(),
                             message: if is_en {
                                 format!("Expanded {matched_trig}")
                             } else {

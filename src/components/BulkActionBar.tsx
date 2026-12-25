@@ -42,19 +42,23 @@ const BulkActionBar: React.FC = () => {
 
   if (!selectionMode) return null
 
-  const applyTag = () => {
+  const applyTag = async () => {
     const clean = tagDraft.trim()
     if (!clean || selectedIds.length === 0) return
-    void batchUpdateItems(selectedIds, { addTags: [clean] })
-    setTagDraft('')
-    setShowTagInput(false)
-    notify(
-      tx(
-        `已为 ${selectedIds.length} 条记录添加标签 #${clean}`,
-        `Added #${clean} to ${selectedIds.length} item(s)`,
-      ),
-      'success',
-    )
+    try {
+      await batchUpdateItems(selectedIds, { addTags: [clean] })
+      setTagDraft('')
+      setShowTagInput(false)
+      notify(
+        tx(
+          `已为 ${selectedIds.length} 条记录添加标签 #${clean}`,
+          `Added #${clean} to ${selectedIds.length} item(s)`,
+        ),
+        'success',
+      )
+    } catch (err) {
+      notify(String(err), 'danger')
+    }
   }
 
   return (
@@ -75,12 +79,12 @@ const BulkActionBar: React.FC = () => {
             <Input
               value={tagDraft}
               onChange={(e) => setTagDraft(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && applyTag()}
+              onKeyDown={(e) => e.key === 'Enter' && void applyTag()}
               placeholder={tx('标签名...', 'Tag...')}
               className="h-6 w-28 text-[11.5px]"
               autoFocus
             />
-            <Button type="button" variant="primary" size="xs" onClick={applyTag}>
+            <Button type="button" variant="primary" size="xs" onClick={() => void applyTag()}>
               {tx('确定', 'Apply')}
             </Button>
           </div>
@@ -92,16 +96,18 @@ const BulkActionBar: React.FC = () => {
           size="xs"
           disabled={selectedIds.length === 0}
           onClick={() => {
-            void startPasteQueue(selectedIds, true, false).then(() => {
-              clearSelection()
-              notify(
-                tx(
-                  '已启动自动连填队列，切回表单连续按 Ctrl+V 即可逐条粘贴',
-                  'Auto-advance paste queue started — press Ctrl+V repeatedly',
-                ),
-                'success',
-              )
-            })
+            void startPasteQueue(selectedIds, true, false)
+              .then(() => {
+                clearSelection()
+                notify(
+                  tx(
+                    '已启动自动连填队列，切回表单连续按 Ctrl+V 即可逐条粘贴',
+                    'Auto-advance paste queue started — press Ctrl+V repeatedly',
+                  ),
+                  'success',
+                )
+              })
+              .catch((err) => notify(String(err), 'danger'))
           }}
         >
           <Zap className="h-3 w-3" />
@@ -128,17 +134,19 @@ const BulkActionBar: React.FC = () => {
               <DropdownMenuItem
                 key={opt.id}
                 onSelect={() => {
-                  void mergeCopyItems(selectedIds, opt.id).then((ok) => {
-                    if (ok) {
-                      notify(
-                        tx(
-                          `已合并复制 ${selectedIds.length} 条记录`,
-                          `Merged & copied ${selectedIds.length} item(s)`,
-                        ),
-                        'success',
-                      )
-                    }
-                  })
+                  void mergeCopyItems(selectedIds, opt.id)
+                    .then((ok) => {
+                      if (ok) {
+                        notify(
+                          tx(
+                            `已合并复制 ${selectedIds.length} 条记录`,
+                            `Merged & copied ${selectedIds.length} item(s)`,
+                          ),
+                          'success',
+                        )
+                      }
+                    })
+                    .catch((err) => notify(String(err), 'danger'))
                 }}
               >
                 {tx(opt.zh, opt.en)}
@@ -164,7 +172,11 @@ const BulkActionBar: React.FC = () => {
           variant="secondary"
           size="xs"
           disabled={selectedIds.length === 0}
-          onClick={() => void batchUpdateItems(selectedIds, { pinned: true })}
+          onClick={() =>
+            void batchUpdateItems(selectedIds, { pinned: true }).catch((err) =>
+              notify(String(err), 'danger'),
+            )
+          }
         >
           <Pin className="h-3 w-3" />
           <span>{t('bulk.pin')}</span>
@@ -175,7 +187,11 @@ const BulkActionBar: React.FC = () => {
           variant="secondary"
           size="xs"
           disabled={selectedIds.length === 0}
-          onClick={() => void batchUpdateItems(selectedIds, { favorited: true })}
+          onClick={() =>
+            void batchUpdateItems(selectedIds, { favorited: true }).catch((err) =>
+              notify(String(err), 'danger'),
+            )
+          }
         >
           <Heart className="h-3 w-3" />
           <span>{t('bulk.favorite')}</span>
@@ -198,9 +214,11 @@ const BulkActionBar: React.FC = () => {
           size="xs"
           disabled={selectedIds.length === 0}
           onClick={() => {
-            void deleteItems(selectedIds).then((count) => {
-              if (count > 0) notify(t('toast.deleted', { count }), 'success', 'undo-delete')
-            })
+            void deleteItems(selectedIds)
+              .then((count) => {
+                if (count > 0) notify(t('toast.deleted', { count }), 'success', 'undo-delete')
+              })
+              .catch((err) => notify(String(err), 'danger'))
           }}
         >
           <Trash2 className="h-3 w-3" />

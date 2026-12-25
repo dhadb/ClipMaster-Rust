@@ -58,6 +58,24 @@ pub fn run_custom_chain(
     Ok(cur)
 }
 
+fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Execute a user-configured local script directly (`Command::new` without any
 /// shell wrapper), piping `input` on stdin and capturing up to 2 MiB of stdout
 /// within `script.timeout_ms`.
@@ -89,11 +107,12 @@ pub fn run_local_script(script: &LocalScriptAction, input: &str) -> Result<Strin
         .stdout
         .take()
         .ok_or_else(|| "Failed to capture script stdout".to_string())?;
-    let reader_handle = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let mut limited = stdout.take((MAX_SCRIPT_OUTPUT_BYTES + 1) as u64);
         let _ = limited.read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
 
     let deadline =
@@ -103,22 +122,21 @@ pub fn run_local_script(script: &LocalScriptAction, input: &str) -> Result<Strin
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_process_tree(&mut child);
                     return Err(format!("Script '{}' timed out", script.name));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
-                let _ = child.kill();
+                kill_process_tree(&mut child);
                 return Err(format!("Failed waiting for '{}': {e}", script.name));
             }
         }
     };
 
-    let bytes = reader_handle
-        .join()
-        .map_err(|_| "Script stdout reader panicked".to_string())?;
+    let bytes = rx
+        .recv_timeout(Duration::from_millis(500))
+        .map_err(|_| format!("Script '{}' stdout did not close in time", script.name))?;
     if bytes.len() > MAX_SCRIPT_OUTPUT_BYTES {
         return Err(format!(
             "Script '{}' exceeded 2 MiB output limit",

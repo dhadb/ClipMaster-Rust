@@ -13,6 +13,7 @@ import {
 import { useClipboardStore } from '@/store/clipboardStore'
 import { shouldPromptLegacyImport } from '@/lib/legacy'
 import { useI18n } from '@/i18n'
+import { useTx } from '@/lib/text'
 import type { ActiveTab } from '@/types/clipboard'
 import { cn } from '@/lib/cn'
 import { Separator } from '@/components/ui/separator'
@@ -40,6 +41,7 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
   const vaultItems = useClipboardStore((s) => s.vaultItems)
   const appLockStatus = useClipboardStore((s) => s.appLockStatus)
   const lockAppNow = useClipboardStore((s) => s.lockAppNow)
+  const notify = useClipboardStore((s) => s.notify)
   const savedFilters = useClipboardStore((s) => s.settings.savedFilters)
   const workspaceFilter = useClipboardStore((s) => s.workspaceFilter)
   const setWorkspaceFilter = useClipboardStore((s) => s.setWorkspaceFilter)
@@ -53,6 +55,7 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
     legacyDismissed,
   )
   const { t } = useI18n()
+  const tx = useTx()
 
   const favCount = useMemo(() => history.filter((i) => i.favorited).length, [history])
 
@@ -71,7 +74,10 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
     { id: 'favorites', label: t('nav.favorites'), icon: Star, badge: favCount },
     {
       id: 'vault',
-      label: appLockStatus?.enabled && !appLockStatus.vaultUnlocked ? 'Vault 🔒' : '保险箱',
+      label:
+        appLockStatus?.enabled && !appLockStatus.vaultUnlocked
+          ? tx('保险箱（已锁）', 'Vault (Locked)')
+          : tx('保险箱', 'Vault'),
       icon: Lock,
       badge: vaultItems.length || undefined,
     },
@@ -220,14 +226,16 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
         {appLockStatus?.enabled && (
           <button
             type="button"
-            onClick={() => void lockAppNow()}
+            onClick={() => void lockAppNow().catch((err) => notify(String(err), 'danger'))}
             className={cn(
               'flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[12.5px] font-medium text-warning transition-colors hover:bg-warning/10',
               collapsed && 'justify-center px-0',
             )}
           >
             <Lock className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-            {!collapsed && <span className="flex-1 truncate text-left">立即锁定</span>}
+            {!collapsed && (
+              <span className="flex-1 truncate text-left">{tx('立即锁定', 'Lock now')}</span>
+            )}
           </button>
         )}
 

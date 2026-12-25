@@ -13,6 +13,8 @@
   ·
   <a href="README.md">简体中文</a>
   ·
+  <a href="docs/DISTRIBUTION_AND_SIGNING.md">Distribution & Signing</a>
+  ·
   <a href="https://github.com/dhadb/ClipMaster-Rust/releases">Releases</a>
   ·
   <a href="LICENSE">MIT License</a>
@@ -30,25 +32,41 @@
 
 ## Overview
 
-**ClipMaster Rust** is an ultra-lightweight, 100% local-first clipboard manager for Windows built with **Rust, Tauri v2, native Win32/WinRT APIs, and an encrypted SQLite WAL engine**. Version **2.0.0** introduces a complete **UI v2 redesign (Raycast × Linear aesthetic)** together with five native offline productivity engines.
+**ClipMaster Rust** is a lightweight, 100% local-first privacy clipboard manager for Windows built with **Rust, Tauri v2, native Win32/WinRT APIs, and an encrypted SQLite WAL engine**. It runs fully offline with zero cloud servers and spans daily productivity, zero-cloud encrypted privacy/sync, and developer/AI workflow automation.
 
 ## Key Features
 
-### Redesigned UI v2 (Raycast × Linear)
-- Rebuilt with **Radix UI + Framer Motion + Sonner + Recharts + Prism** featuring borderless high-signal rows, sticky date headers, and fluid micro-interactions.
-- **Studio Inspector**: Syntax-highlighted code blocks with line numbers, Color Studio with WCAG contrast & 5-shade tonal strip, OTP cards, Markdown preview, checkerboard image canvas, and Recharts 24-hour activity area charts.
-- **8 Calibrated Themes + 5 Accent Palettes** with Windows 11 Mica/Acrylic vibrancy and full Chinese / English support.
+### 1. High-Signal UI v2 & Performance Architecture
+- **Raycast × Linear Desktop Craft**: Built with Radix UI, Framer Motion, Sonner, Recharts, and Prism featuring virtualized lists, sticky date headers, 8 themes + 5 accent palettes, Windows 11 Mica/Acrylic vibrancy, and bilingual Chinese/English UI.
+- **Studio Inspector**: Syntax-highlighted code with line numbers, Color Studio with WCAG contrast & 5-shade tonal strip, OTP cards, Markdown preview, checkerboard image canvas, and 24-hour activity charts.
+- **Incremental Delta IPC & Summary Truncation**: Single-item `history-delta` events replace full-list broadcasts; oversized text/OCR bodies are truncated in list summaries (full details loaded on demand) with backend search support.
 
-### Five Native Offline Power Engines
-1. **Zero-Bloat Offline Image OCR**: Uses Windows native WinRT `Media.Ocr` with zero extra runtime weight. Automatically extracts & encrypts text from screenshots so you can search images by keyword or Pinyin (`has:ocr`) and copy image text in one click.
-2. **One-Click Privacy Redactor (`Ctrl + Shift + R`)**: Locally masks 10 sensitive categories (private keys, JWTs, API keys, passwords, Luhn payment cards, ID numbers, emails, phones, IPv4, user paths) with a red/green side-by-side diff modal—safe for sharing logs/code with AI tools or teammates.
-3. **Context-Aware Smart Paste**: Adapts formatting to the active target app—strips rich HTML in chat apps (WeChat/Feishu/QQ), cleans PDF line-breaks and normalizes Windows paths in IDEs/terminals, and auto-saves pasted screenshots as `![img](assets/clip-xxxx.png)` in Obsidian/Typora/Notion, plus smart context ranking.
-4. **Smart Actions Pipeline (`Tab`)**: Instant local Rust transforms—Unix timestamp ↔ date, JSON → TypeScript / Rust Struct / YAML, URL tracker stripping (with optional on-copy auto-clean), JWT decoding with expiration status, Base64/URL encode-decode, and PDF reflow + CJK spacing.
-5. **Auto-Advance Paste Queue & Dynamic Prompt Templates**: Select multiple items to start an on-demand `WH_KEYBOARD_LL` paste queue where every `Ctrl + V` advances to the next entry; build reusable prompt templates with `{{clipboard}}`, `{{clipboard_redacted}}`, `{{date}}`, `{{datetime}}`, `{{uuid}}`, and `{{app}}`.
+### 2. Daily Productivity Engines
+- **Global Text Expander**: Attach optional triggers (e.g. `;email`, `;review`, `;sig`) to snippets or dynamic templates and expand them anywhere via backspace + render (`{{date}}`, `{{clipboard_redacted}}`, `{{input:...}}`, `{{choice:...}}`). Automatically silent in blocked apps, paused mode, and elevated targets.
+- **Bulk Merge Copy / 2-Item Diff / Native Drag-Out**: Merge selected items by newline, blank line, comma, or Markdown list; diff exactly 2 items line-by-line via LCS; drag text, images, or file lists directly out of ClipMaster (`DoDragDrop`) into chat apps, browsers, or Explorer.
+- **UIPI Elevation Detection & Per-App Paste Rules**: Detects elevated targets before pasting and emits a clear manual-paste toast when blocked; configure per-process paste strategies (`Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert`, `Type-as-Keys`) and custom Context Paste rules for Mintty, PuTTY, RDP, or restricted inputs.
+- **OCR Language Picker, Region Screen Capture & QR Tools**: Select any installed Windows WinRT `Media.Ocr` language pack (zh-Hans/zh-Hant/ja/ko/en); capture any desktop region via hotkey for OCR, QR decoding, or screenshot redaction; generate offline QR SVGs and scan QR codes inside screenshots.
+- **Smart Actions (`Tab`) & Paste Queue**: Instant local transforms (timestamps, JSON → TS/Rust/YAML, URL tracker stripping, JWT decode, Base64/URL, PDF reflow + Pangu spacing) plus an on-demand shared `WH_KEYBOARD_LL` auto-advance paste queue.
 
-### Native Core & Local Security
-- **Zero-Polling Win32 Core**: Event-driven `AddClipboardFormatListener` capture, `SetWinEventHook` foreground tracking, and sub-5ms `SendInput` quick paste.
-- **Encrypted SQLite WAL + Legacy Importer**: Stored independently in `%AppData%\ClipMaster-Rust\` (Windows DPAPI + AES-256-GCM) with a strictly read-only importer for existing [ClipMaster (Electron)](https://github.com/dhadb/ClipMaster) databases and encrypted image caches.
+### 3. Local-First Privacy Moat & Zero-Cloud Sync
+- **Text Redaction & Screenshot OCR Auto-Masking**: 10 built-in redaction categories plus custom Rust regex rules; `Ctrl + Shift + R` redacts & pastes globally; detect sensitive regions on screenshots and mask them (mosaic / blur / solid).
+- **Sensitive Clipboard Auto-Clear & Burn-After-Read**: Clears the OS clipboard via `EmptyClipboard()` N seconds after copying OTPs or redacted output (only if untouched); one-click 30s burn-after-read copy and live countdown pill in the status bar.
+- **Windows Hello / PIN App Lock & Privacy Vault**: Uses WinRT `UserConsentVerifier` plus PBKDF2-HMAC-SHA256 PIN fallback with exponential cooldown and `WTS_SESSION_LOCK` (`Win+L`) / idle auto-lock; supports full-app lock or vault-only mode. Vault items are strictly isolated from main history, search, text expander, CLI, and folder sync.
+- **Encrypted Backups (`.cmbackup`) & Zero-Cloud Folder Sync (`.cmsync`)**: Passphrase-encrypted `.cmbackup` archives (including images/metadata); `.cmsync` syncs per-device AES-256-GCM snapshots through any user-chosen folder (OneDrive, Syncthing, Dropbox, NAS) with **synced device listing/cleanup**, **opt-in content-addressed small-image blobs (`blobs/*.cmblob`)**, and **`ReadDirectoryChangesW` folder watching (500ms debounce)**.
+- **True Portable Mode & Atomic Self-Update**: Place `portable.flag`, keep a `portable-data/` folder beside the executable, or launch with `--portable`; SHA-256-verified in-place atomic replace-and-restart for portable builds.
+
+### 4. Developer & AI Workflow Extensions
+- **Copy-Time Auto Rules**: Match newly captured text by source app, content type, and validated Rust regex to auto-tag, assign workspace, pin/favorite, move to Vault, schedule auto-clear, or apply safe built-in transforms.
+- **Custom Transform Chains & Opt-In Local Scripts**: Compose multi-step regex/built-in chains in the `Tab` menu; optionally enable user-initiated local script executables (off by default, no shell wrapper, `CREATE_NO_WINDOW`, stdin → stdout, timeout kill, 2 MiB output cap).
+- **Local Developer CLI (`clipmaster-cli`)**: Reuses the offline redactor and template engine directly from your terminal or AI scripts; respects full-app lock and always excludes Vault items:
+
+```powershell
+cat log.txt | clipmaster-cli redact
+clipmaster-cli template render "Hi {{input:name}} on {{date}}" --var name=Dev
+clipmaster-cli list --limit 10 --json
+clipmaster-cli search "token" --limit 10 --json
+echo "secret" | clipmaster-cli copy --redact --stdin
+```
 
 ## Keyboard Shortcuts
 
@@ -56,15 +74,20 @@
 | --- | --- | --- |
 | `Alt + Shift + V` | Toggle Quick Paste | Switchable to `Ctrl + Shift + V` in Settings → Shortcuts |
 | `Alt + Shift + F` | Open & focus search | Switchable to `Ctrl + Shift + F` |
-| `Ctrl + Shift + R` | Global Redact & Paste | Redacts current clipboard and pastes immediately |
-| `Alt + Shift + Delete` | Clear unprotected history | Switchable to `Ctrl + Shift + Delete` |
+| `Ctrl + Shift + R` | Global Redact & Paste | Redacts clipboard, pastes, and schedules auto-clear |
+| `Alt + Shift + Delete` | Clear unprotected history | Preserves pinned, favorited, and Vault items |
 | `↑` / `↓` | Select previous / next item | Works directly inside the search input |
-| `Enter` / `Shift + Enter` | Quick Paste / Paste Plain Text | Auto-pastes into the previous window in Quick mode |
-| `Tab` | Open Smart Actions Pipeline | Live transform preview & instant paste |
+| `Enter` / `Shift + Enter` | Quick Paste / Plain Text | Honors per-app paste method rules |
+| `Tab` | Smart Actions Menu | Built-ins, custom chains, and opt-in scripts |
 | `Space` | Quick Look modal | Press `Space` or `Esc` to close |
 | `Alt + 1` – `Alt + 9` | Instant paste Nth item | Top 9 items in Quick Paste mode |
-| `Ctrl + F` / `Ctrl + K` | Focus search | Supports fuzzy, Pinyin, `#tag`, `type:`, `is:`, `has:ocr`, `has:template` |
-| `Ctrl + N` | New snippet / dynamic template | Includes variable chips & starter AI prompts |
+| `Ctrl + F` / `Ctrl + K` | Focus search | Fuzzy, Pinyin, `#tag`, `type:`, `is:`, `has:ocr`, `has:template`, `has:trigger` |
+| `Ctrl + N` | New snippet / dynamic template | Variable chips, trigger keyword, and AI presets |
+
+## Distribution & Installation
+
+- **GitHub Releases**: Download `ClipMaster_x.y.z_x64-setup.exe` (installer) or `ClipMaster_x.y.z_x64-portable.exe` (standalone portable) and verify with `checksums.sha256`.
+- **Scoop / Winget & Code Signing**: Release workflows auto-generate Scoop portable and Winget 1.6.0 manifests; setup steps for SignPath Foundation, Azure Trusted Signing, Scoop bucket hosting, and `WINGET_TOKEN` are in [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md).
 
 ## Development & Build
 
@@ -72,18 +95,27 @@
 # Install dependencies
 pnpm install
 
-# Start UI v2 dev server with Tauri
+# Start dev mode
 pnpm run tauri:dev
 
-# Typecheck & run tests
+# Verify frontend & Rust
+node scripts/check-version.mjs
+pnpm run format:check
+pnpm run lint
 pnpm run typecheck
-pnpm test
-cargo test --manifest-path .\src-tauri\Cargo.toml
+pnpm run test:coverage
+pnpm run test:e2e
+pnpm run build
+pnpm run check:bundle
+cargo fmt --manifest-path .\src-tauri\Cargo.toml --all -- --check
+cargo clippy --manifest-path .\src-tauri\Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path .\src-tauri\Cargo.toml --lib
 
-# Build standalone portable executable
+# Build local CLI
+cargo build --manifest-path .\src-tauri\Cargo.toml --bin clipmaster-cli
+
+# Build portable executable / Windows NSIS installer
 pnpm exec tauri build --no-bundle
-
-# Build Windows NSIS installer
 pnpm run tauri:build
 ```
 

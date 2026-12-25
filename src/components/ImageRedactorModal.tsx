@@ -25,14 +25,20 @@ const ImageRedactorModal: React.FC = () => {
   const itemId = useClipboardStore((s) => s.imageRedactorItemId)
   const setItemId = useClipboardStore((s) => s.setImageRedactorItemId)
   const history = useClipboardStore((s) => s.history)
+  const vaultItems = useClipboardStore((s) => s.vaultItems)
   const applyHistoryDelta = useClipboardStore((s) => s.applyHistoryDelta)
   const viewMode = useClipboardStore((s) => s.viewMode)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
 
   const item = useMemo(
-    () => (itemId ? (history.find((i) => i.id === itemId && i.type === 'image') ?? null) : null),
-    [history, itemId],
+    () =>
+      itemId
+        ? (history.find((i) => i.id === itemId && i.type === 'image') ??
+          vaultItems.find((i) => i.id === itemId && i.type === 'image') ??
+          null)
+        : null,
+    [history, vaultItems, itemId],
   )
 
   const canvasRef = useRef<HTMLCanvasElement>(null)

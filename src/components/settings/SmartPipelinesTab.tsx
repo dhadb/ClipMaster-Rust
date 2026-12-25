@@ -384,8 +384,8 @@ const SmartPipelinesTab: React.FC<Props> = ({ patch }) => {
         <SettingRow
           title={tx('启用触发词自动退格展开', 'Expand trigger keywords anywhere')}
           description={tx(
-            '在任意应用中键入触发词（如 ;email、;sig）自动退格并展开动态模板；密码框、黑名单与管理员窗口自动静默禁用',
-            'Type a trigger like ;email in any app to replace it with a rendered template. Disabled in blocked/elevated apps.',
+            '在任意应用中键入触发词（如 ;email、;sig）自动退格并展开动态模板；暂停监控、黑名单应用、应用锁定及管理员窗口自动静默禁用',
+            'Type a trigger like ;email in any app to replace it with a rendered template. Disabled while paused, locked, or in blocked/elevated apps.',
           )}
         >
           <Switch

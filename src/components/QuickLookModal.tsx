@@ -20,6 +20,7 @@ const QuickLookModal: React.FC = () => {
   const quickLookId = useClipboardStore((s) => s.quickLookId)
   const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
   const history = useClipboardStore((s) => s.history)
+  const vaultItems = useClipboardStore((s) => s.vaultItems)
   const itemDetails = useClipboardStore((s) => s.itemDetails)
   const ensureItemDetail = useClipboardStore((s) => s.ensureItemDetail)
   const copyItem = useClipboardStore((s) => s.copyItem)
@@ -33,7 +34,11 @@ const QuickLookModal: React.FC = () => {
   const { t, typeLabel } = useI18n()
   const tx = useTx()
 
-  const summaryItem = quickLookId ? (history.find((i) => i.id === quickLookId) ?? null) : null
+  const summaryItem = quickLookId
+    ? (history.find((i) => i.id === quickLookId) ??
+      vaultItems.find((i) => i.id === quickLookId) ??
+      null)
+    : null
   const item = summaryItem ? (itemDetails[summaryItem.id] ?? summaryItem) : null
 
   useEffect(() => {

@@ -212,10 +212,18 @@ pub fn parse_import_payload(
                             | "redactHotkey"
                             | "plainPasteHotkey"
                             | "pauseToggleHotkey"
+                            | "captureOcrHotkey"
                             | "autoStart"
                             | "folderSync"
                             | "lastQuickX"
                             | "lastQuickY"
+                            | "appLockEnabled"
+                            | "appLockUseWindowsHello"
+                            | "appLockIdleMinutes"
+                            | "appLockOnSessionLock"
+                            | "appLockVaultOnly"
+                            | "customScriptsEnabled"
+                            | "localScriptActions"
                     ) {
                         continue;
                     }

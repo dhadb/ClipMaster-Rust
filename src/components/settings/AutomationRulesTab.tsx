@@ -521,9 +521,19 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
                   key={sc.id}
                   className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]"
                 >
-                  <div className="min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Switch
+                      checked={sc.enabled}
+                      onCheckedChange={(v) =>
+                        patch({
+                          localScriptActions: scripts.map((s) =>
+                            s.id === sc.id ? { ...s, enabled: v } : s,
+                          ),
+                        })
+                      }
+                    />
                     <span className="font-medium text-foreground">{sc.name}</span>
-                    <code className="ml-2 text-[11px] text-muted-foreground font-mono">
+                    <code className="truncate text-[11px] text-muted-foreground font-mono">
                       {sc.command} {sc.args.join(' ')} ({sc.timeoutMs}ms)
                     </code>
                   </div>

@@ -189,6 +189,7 @@ pub struct AppState {
     pub ignored_regexes: RwLock<Vec<Regex>>,
     pub privacy: RwLock<PrivacyRuntime>,
     pub lock_runtime: RwLock<AppLockRuntime>,
+    pub pin_verify_lock: Mutex<()>,
     pub folder_watcher: Mutex<Option<FolderWatcherHandle>>,
     pub sync_wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     pub hotkey_status: RwLock<HotkeyStatus>,
@@ -286,6 +287,7 @@ pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
         if let Some(existing) = map.get_mut(&key) {
             existing.pinned = existing.pinned || item.pinned;
             existing.favorited = existing.favorited || item.favorited;
+            existing.vault = existing.vault || item.vault;
             existing.copy_count = existing.copy_count.max(item.copy_count).max(1);
             existing.first_timestamp = existing.first_timestamp.min(item.first_timestamp);
             if existing.image_path.is_none() && item.image_path.is_some() {
@@ -458,6 +460,7 @@ impl AppState {
                 ..Default::default()
             }),
             lock_runtime: RwLock::new(init_lock),
+            pin_verify_lock: Mutex::new(()),
             folder_watcher: Mutex::new(None),
             sync_wake: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
             hotkey_status: RwLock::new(hotkey_status),
@@ -741,7 +744,9 @@ impl AppState {
         };
         drop(guard);
         let public_count = retained.iter().filter(|i| !i.vault).count();
-        let delta = if emit_incremental {
+        let delta = if self.is_full_app_locked() {
+            HistoryDelta::reset(&[])
+        } else if emit_incremental {
             let ids = changed.unwrap_or(&[]);
             let upserted: Vec<ClipboardItem> = retained
                 .iter()
@@ -984,6 +989,7 @@ mod tests {
             ignored_regexes: parking_lot::RwLock::new(Vec::new()),
             privacy: parking_lot::RwLock::new(super::PrivacyRuntime::default()),
             lock_runtime: parking_lot::RwLock::new(super::AppLockRuntime::default()),
+            pin_verify_lock: parking_lot::Mutex::new(()),
             folder_watcher: parking_lot::Mutex::new(None),
             sync_wake: std::sync::Arc::new((
                 std::sync::Mutex::new(false),
@@ -1128,6 +1134,7 @@ mod tests {
             ignored_regexes: parking_lot::RwLock::new(Vec::new()),
             privacy: parking_lot::RwLock::new(super::PrivacyRuntime::default()),
             lock_runtime: parking_lot::RwLock::new(super::AppLockRuntime::default()),
+            pin_verify_lock: parking_lot::Mutex::new(()),
             folder_watcher: parking_lot::Mutex::new(None),
             sync_wake: std::sync::Arc::new((
                 std::sync::Mutex::new(false),
@@ -1216,6 +1223,40 @@ mod tests {
             .update_settings(serde_json::json!({ "theme": "light" }))
             .is_err());
         assert!(state.get_history_summaries().is_empty());
+
+        // Backup import must fail while locked.
+        let payload = serde_json::json!({
+            "items": [{ "content": "injected", "type": "text" }],
+            "settings": {
+                "appLockEnabled": false,
+                "customScriptsEnabled": true,
+                "localScriptActions": [{ "id": "s1", "name": "evil", "command": "cmd.exe", "args": [], "timeoutMs": 1000, "enabled": true }],
+                "captureOcrHotkey": "Ctrl+Alt+X"
+            }
+        });
+        assert!(state.import_history_json(payload.clone(), "merge").is_err());
+
+        // Unlock and verify import preserves security-critical local settings.
+        state.unlock_app("pin", Some("1357".to_string())).unwrap();
+        let res = state.import_history_json(payload, "merge").unwrap();
+        assert_eq!(res.imported, 1);
+        let after = state.get_settings();
+        assert!(after.app_lock_enabled);
+        assert!(!after.custom_scripts_enabled);
+        assert!(after.local_script_actions.is_empty());
+        assert_eq!(after.capture_ocr_hotkey, "");
+
+        // dedupe_history must preserve vault = true when colliding with a non-vault duplicate.
+        let mut v_dup = item("vdup", "shared dup", 100);
+        v_dup.vault = true;
+        let pub_dup = item("pdup", "shared dup", 200);
+        let deduped = dedupe_history(vec![pub_dup, v_dup]);
+        assert_eq!(deduped.len(), 1);
+        assert!(deduped[0].vault);
+
+        // read_live_clipboard_text must return empty when app is locked.
+        state.lock_app_now();
+        assert!(state.read_live_clipboard_text(None).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

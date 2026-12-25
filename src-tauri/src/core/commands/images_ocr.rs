@@ -16,12 +16,46 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
+fn is_image_path_accessible(state: &AppState, image_path: &str) -> bool {
+    if state.is_full_app_locked() {
+        return false;
+    }
+    if state.is_vault_accessible() {
+        return true;
+    }
+    let guard = state.history.read();
+    let in_vault = guard
+        .iter()
+        .any(|i| i.vault && i.image_path.as_deref() == Some(image_path));
+    if !in_vault {
+        return true;
+    }
+    guard
+        .iter()
+        .any(|i| !i.vault && i.image_path.as_deref() == Some(image_path))
+}
+
+fn restore_main_if_needed(app: &AppHandle, state: &AppState) {
+    let restore = state
+        .capture_restore_main
+        .swap(false, std::sync::atomic::Ordering::SeqCst);
+    if restore {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+    }
+}
+
 #[tauri::command]
 pub fn get_image_data_url(
     state: State<'_, Arc<AppState>>,
     image_path: String,
     size: Option<String>,
 ) -> Option<String> {
+    if !is_image_path_accessible(&state, &image_path) {
+        return None;
+    }
     state
         .images
         .get_data_url(&image_path, size.as_deref().unwrap_or("thumb"))
@@ -32,6 +66,9 @@ pub fn get_image_info(
     state: State<'_, Arc<AppState>>,
     image_path: String,
 ) -> Option<ImageInfoPayload> {
+    if !is_image_path_accessible(&state, &image_path) {
+        return None;
+    }
     state.images.get_image_info(&image_path)
 }
 
@@ -41,6 +78,12 @@ pub fn save_image_as(
     image_path: String,
     dest_path: String,
 ) -> Result<bool, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
+    if !is_image_path_accessible(&state, &image_path) {
+        return Err("Vault is locked".to_string());
+    }
     let bytes = state
         .images
         .read_image_bytes(&image_path)
@@ -67,10 +110,15 @@ pub fn run_ocr_for_item(
     item_id: String,
 ) -> Result<String, String> {
     let text = state.run_ocr_for_item(&item_id)?;
-    if let Some(item) = state.get_item_detail(&item_id) {
-        let total = state.history.read().len();
-        let delta = crate::models::HistoryDelta::upsert(vec![item.to_summary()], Vec::new(), total);
-        let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        if let Some(item) = state.get_item_detail(&item_id) {
+            if !item.vault {
+                let total = state.history.read().iter().filter(|i| !i.vault).count();
+                let delta =
+                    crate::models::HistoryDelta::upsert(vec![item.to_summary()], Vec::new(), total);
+                let _ = app.emit("history-delta", &delta);
+            }
+        }
     }
     Ok(text)
 }
@@ -90,22 +138,22 @@ pub async fn detect_image_sensitive_regions(
     item_id: String,
     rules: Option<RedactorRules>,
 ) -> Result<Vec<OcrSensitiveRegion>, String> {
-    let (image_path, active_rules, is_en, ocr_lang) = {
-        let settings = state.get_settings();
-        let path = state
-            .history
-            .read()
-            .iter()
-            .find(|i| i.id == item_id && i.item_type == "image")
-            .and_then(|i| i.image_path.clone())
-            .ok_or_else(|| "Image item not found".to_string())?;
-        (
-            path,
-            rules.unwrap_or(settings.redactor_rules),
-            is_english_language(&settings.language),
-            settings.ocr_language,
-        )
-    };
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
+    let item = state
+        .get_item_detail(&item_id)
+        .filter(|i| i.item_type == "image")
+        .ok_or_else(|| "Image item not found or locked".to_string())?;
+    let image_path = item
+        .image_path
+        .ok_or_else(|| "Image item not found".to_string())?;
+    let settings = state.get_settings();
+    let (active_rules, is_en, ocr_lang) = (
+        rules.unwrap_or(settings.redactor_rules),
+        is_english_language(&settings.language),
+        settings.ocr_language,
+    );
     let png_bytes = state
         .images
         .read_image_bytes(&image_path)
@@ -173,13 +221,14 @@ pub async fn decode_qr_from_item(
     state: State<'_, Arc<AppState>>,
     item_id: String,
 ) -> Result<Vec<String>, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let image_path = state
-        .history
-        .read()
-        .iter()
-        .find(|i| i.id == item_id && i.item_type == "image")
-        .and_then(|i| i.image_path.clone())
-        .ok_or_else(|| "Image item not found".to_string())?;
+        .get_item_detail(&item_id)
+        .filter(|i| i.item_type == "image")
+        .and_then(|i| i.image_path)
+        .ok_or_else(|| "Image item not found or locked".to_string())?;
     let bytes = state
         .images
         .read_image_bytes(&image_path)
@@ -194,6 +243,9 @@ pub fn start_screen_capture_inner(
     state: &Arc<AppState>,
     mode: &str,
 ) -> Result<(), String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let normalized = match mode {
         "qr" => "qr",
         "redact" => "redact",
@@ -218,12 +270,23 @@ pub fn start_screen_capture_inner(
         std::thread::sleep(std::time::Duration::from_millis(120));
     }
 
-    let snapshot = capture_virtual_screen()?;
+    let snapshot = match capture_virtual_screen() {
+        Ok(s) => s,
+        Err(e) => {
+            restore_main_if_needed(app, state);
+            return Err(e);
+        }
+    };
     let (vx, vy, vw, vh) = (snapshot.vx, snapshot.vy, snapshot.vw, snapshot.vh);
     *state.capture_snapshot.lock() = Some(snapshot);
 
-    let url = format!("index.html?window=capture&mode={normalized}");
-    let win = WebviewWindowBuilder::new(app, "capture", WebviewUrl::App(url.into()))
+    let lang = if is_english_language(&state.get_settings().language) {
+        "en"
+    } else {
+        "zh"
+    };
+    let url = format!("index.html?window=capture&mode={normalized}&lang={lang}");
+    let win = match WebviewWindowBuilder::new(app, "capture", WebviewUrl::App(url.into()))
         .title("ClipMaster Capture")
         .decorations(false)
         .transparent(true)
@@ -233,7 +296,23 @@ pub fn start_screen_capture_inner(
         .shadow(false)
         .visible(false)
         .build()
-        .map_err(|e| format!("Failed to open capture overlay: {e}"))?;
+    {
+        Ok(w) => w,
+        Err(e) => {
+            *state.capture_snapshot.lock() = None;
+            restore_main_if_needed(app, state);
+            return Err(format!("Failed to open capture overlay: {e}"));
+        }
+    };
+
+    let destroy_app = app.clone();
+    let destroy_state = state.clone();
+    win.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            *destroy_state.capture_snapshot.lock() = None;
+            restore_main_if_needed(&destroy_app, &destroy_state);
+        }
+    });
 
     let _ = win.set_position(PhysicalPosition::new(vx, vy));
     let _ = win.set_size(PhysicalSize::new(vw.max(1) as u32, vh.max(1) as u32));
@@ -257,6 +336,9 @@ pub async fn start_screen_capture(
 
 #[tauri::command]
 pub fn get_capture_preview(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let guard = state.capture_snapshot.lock();
     let snap = guard
         .as_ref()
@@ -277,6 +359,19 @@ pub async fn complete_screen_capture(
     nw: f64,
     nh: f64,
 ) -> Result<ScreenCaptureResult, String> {
+    if state.is_full_app_locked() {
+        *state.capture_snapshot.lock() = None;
+        let _ = state
+            .capture_restore_main
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(win) = app.get_webview_window("capture") {
+            let _ = win.close();
+        }
+        return Err("App is locked".to_string());
+    }
+    let restore = state
+        .capture_restore_main
+        .swap(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("capture") {
         let _ = win.close();
     }
@@ -285,9 +380,6 @@ pub async fn complete_screen_capture(
         .lock()
         .take()
         .ok_or_else(|| "No active capture snapshot".to_string())?;
-    let restore = state
-        .capture_restore_main
-        .swap(false, std::sync::atomic::Ordering::SeqCst);
     let st = state.inner().clone();
     let mode_norm = match mode.as_str() {
         "qr" => "qr".to_string(),
@@ -358,12 +450,12 @@ pub async fn complete_screen_capture(
 #[tauri::command]
 pub fn cancel_screen_capture(app: AppHandle, state: State<'_, Arc<AppState>>) {
     *state.capture_snapshot.lock() = None;
-    if let Some(win) = app.get_webview_window("capture") {
-        let _ = win.close();
-    }
     let restore = state
         .capture_restore_main
         .swap(false, std::sync::atomic::Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("capture") {
+        let _ = win.close();
+    }
     if restore {
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.show();

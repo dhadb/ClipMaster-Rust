@@ -69,6 +69,9 @@ pub fn advance_paste_queue(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<PasteQueueState, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let (next_state, next_entry, finished) = state.paste_queue.advance();
     if let Some(entry) = next_entry {
         state.write_paste_queue_entry(&entry)?;
@@ -85,6 +88,9 @@ pub fn step_back_paste_queue(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<PasteQueueState, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let (next_state, entry) = state.paste_queue.step_back();
     if let Some(entry) = entry {
         state.write_paste_queue_entry(&entry)?;

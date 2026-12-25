@@ -352,6 +352,7 @@ impl AppState {
                 });
             }
         } else {
+            let _pin_guard = self.pin_verify_lock.lock();
             {
                 let rt = self.lock_runtime.read();
                 if rt.pin_cooldown_until_ms > now {
@@ -383,6 +384,14 @@ impl AppState {
                     "PIN 码错误".to_string()
                 });
             }
+            let mut rt = self.lock_runtime.write();
+            rt.app_locked = false;
+            rt.vault_unlocked = true;
+            rt.failed_pin_attempts = 0;
+            rt.pin_cooldown_until_ms = 0;
+            rt.last_activity_ms = now;
+            drop(rt);
+            return Ok(self.get_app_lock_status());
         }
 
         let mut rt = self.lock_runtime.write();
