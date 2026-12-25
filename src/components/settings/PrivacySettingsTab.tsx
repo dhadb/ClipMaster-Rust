@@ -1,0 +1,365 @@
+import React, { useState } from 'react'
+import { Plus, X } from 'lucide-react'
+import { useClipboardStore } from '@/store/clipboardStore'
+import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
+import type { Settings } from '@/types/clipboard'
+import { useTx } from '@/lib/text'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { SectionBlock, SettingRow } from './SettingsPrimitives'
+
+interface Props {
+  patch: (p: Partial<Settings>) => void
+}
+
+const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
+  const settings = useClipboardStore((s) => s.settings)
+  const notify = useClipboardStore((s) => s.notify)
+  const tx = useTx()
+  const [newBlockedApp, setNewBlockedApp] = useState('')
+  const [newIgnoredRegex, setNewIgnoredRegex] = useState('')
+  const [newRuleName, setNewRuleName] = useState('')
+  const [newRulePattern, setNewRulePattern] = useState('')
+  const [newRuleReplacement, setNewRuleReplacement] = useState('[REDACTED]')
+
+  const addBlockedApp = () => {
+    const clean = newBlockedApp.trim()
+    if (!clean) return
+    if (!settings.blockedApplications.includes(clean)) {
+      patch({ blockedApplications: [...settings.blockedApplications, clean] })
+    }
+    setNewBlockedApp('')
+  }
+
+  const validatePattern = async (pattern: string): Promise<string | null> => {
+    if ([...pattern].length > 240) {
+      return tx('正则表达式最长 240 个字符', 'Pattern exceeds 240 character limit')
+    }
+    if (isTauriRuntime()) {
+      try {
+        await clipmasterAPI.validateRegex(pattern)
+        return null
+      } catch (err) {
+        return String(err)
+      }
+    }
+    try {
+      new RegExp(pattern)
+    } catch (err) {
+      return String(err)
+    }
+    if (/\(\?[=!<]|\\[1-9]/.test(pattern)) {
+      return tx(
+        'Rust regex 不支持环视断言或反向引用',
+        'Lookaround and backreferences are not supported by Rust regex',
+      )
+    }
+    return null
+  }
+
+  const addIgnoredRegex = async () => {
+    const clean = newIgnoredRegex.trim()
+    if (!clean) return
+    const err = await validatePattern(clean)
+    if (err) {
+      notify(`${tx('正则表达式语法无效', 'Invalid regular expression')}: ${err}`, 'warning')
+      return
+    }
+    if (!settings.ignoredPatterns.includes(clean)) {
+      patch({ ignoredPatterns: [...settings.ignoredPatterns, clean] })
+    }
+    setNewIgnoredRegex('')
+  }
+
+  const addCustomRedactorRule = async () => {
+    const name = newRuleName.trim()
+    const pattern = newRulePattern.trim()
+    const replacement = newRuleReplacement.trim() || '[REDACTED]'
+    if (!name || !pattern) return
+    const existing = settings.redactorRules.customRules ?? []
+    if (existing.length >= 32) {
+      notify(tx('自定义脱敏规则最多 32 条', 'Maximum 32 custom redactor rules'), 'warning')
+      return
+    }
+    const err = await validatePattern(pattern)
+    if (err) {
+      notify(
+        `${tx('自定义脱敏规则正则无效', 'Invalid redactor regular expression')}: ${err}`,
+        'warning',
+      )
+      return
+    }
+    patch({
+      redactorRules: {
+        ...settings.redactorRules,
+        customRules: [
+          ...existing,
+          { id: `${Date.now()}`, name, pattern, replacement, enabled: true },
+        ],
+      },
+    })
+    setNewRuleName('')
+    setNewRulePattern('')
+    setNewRuleReplacement('[REDACTED]')
+  }
+
+  return (
+    <div className="space-y-5 animate-in fade-in-0 duration-150">
+      <SectionBlock title={tx('敏感内容拦截', 'Sensitive Content Guard')}>
+        <SettingRow
+          title={tx('自动跳过敏感内容', 'Automatically skip sensitive content')}
+          description={tx(
+            '在落盘前自动拦截密码、Token、私钥、银行卡号与身份证号',
+            'Block passwords, API tokens, private keys, payment cards, and ID numbers before saving',
+          )}
+        >
+          <Switch
+            checked={settings.ignoreSensitive}
+            onCheckedChange={(v) => patch({ ignoreSensitive: v })}
+          />
+        </SettingRow>
+
+        {settings.ignoreSensitive && (
+          <div className="bg-foreground/[0.015] px-4 py-3 flex flex-wrap items-center gap-6">
+            {[
+              {
+                key: 'credentials' as const,
+                label: tx('凭据 / API Key / JWT', 'Credentials / API Keys / JWT'),
+              },
+              {
+                key: 'paymentCards' as const,
+                label: tx('银行卡号（Luhn 校验）', 'Payment cards (Luhn)'),
+              },
+              {
+                key: 'identityNumbers' as const,
+                label: tx('18 位身份证号校验', '18-digit ID numbers'),
+              },
+            ].map((rule) => (
+              <label
+                key={rule.key}
+                className="flex cursor-pointer items-center gap-2 text-[12px] text-foreground"
+              >
+                <Checkbox
+                  checked={settings.sensitiveRules[rule.key]}
+                  onCheckedChange={(v) =>
+                    patch({
+                      sensitiveRules: { ...settings.sensitiveRules, [rule.key]: Boolean(v) },
+                    })
+                  }
+                />
+                <span>{rule.label}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </SectionBlock>
+
+      <SectionBlock title={tx('黑名单与忽略规则', 'Blocklist & Ignore Rules')}>
+        <div className="p-4 space-y-3">
+          <div>
+            <div className="text-[13px] font-medium text-foreground">
+              {tx('应用黑名单', 'Blocked applications')}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground">
+              {tx(
+                '阻止来自以下应用的剪贴板内容进入历史',
+                'Ignore clipboard updates from these apps',
+              )}
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <Input
+              value={newBlockedApp}
+              onChange={(e) => setNewBlockedApp(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && addBlockedApp()}
+              placeholder={tx(
+                '如：KeePass、1Password、Bitwarden',
+                'e.g. KeePass, 1Password, Bitwarden',
+              )}
+              className="flex-1"
+            />
+            <Button type="button" variant="secondary" size="sm" onClick={addBlockedApp}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>{tx('添加', 'Add')}</span>
+            </Button>
+          </div>
+          {settings.blockedApplications.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {settings.blockedApplications.map((app) => (
+                <Badge key={app} variant="secondary" className="py-1 pl-2 pr-1">
+                  <span>{app}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patch({
+                        blockedApplications: settings.blockedApplications.filter((a) => a !== app),
+                      })
+                    }
+                    className="rounded p-0.5 hover:bg-foreground/10"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="p-4 space-y-3">
+          <div>
+            <div className="text-[13px] font-medium text-foreground">
+              {tx('自定义忽略规则（正则表达式）', 'Custom ignore regex rules')}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground">
+              {tx(
+                '匹配到的剪贴板文本将被静默跳过',
+                'Clipboard text matching any pattern is skipped',
+              )}
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <Input
+              value={newIgnoredRegex}
+              onChange={(e) => setNewIgnoredRegex(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void addIgnoredRegex()
+              }}
+              placeholder={tx(
+                '输入正则表达式，例如 ^INTERNAL_SECRET_',
+                'Regex pattern, e.g. ^INTERNAL_SECRET_',
+              )}
+              className="flex-1 font-mono"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void addIgnoredRegex()}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{tx('添加', 'Add')}</span>
+            </Button>
+          </div>
+          {settings.ignoredPatterns.length > 0 && (
+            <div className="space-y-1.5">
+              {settings.ignoredPatterns.map((pat) => (
+                <div
+                  key={pat}
+                  className="flex items-center justify-between rounded-md border border-border bg-foreground/[0.02] px-3 py-1.5 font-mono text-[11.5px] text-muted-foreground"
+                >
+                  <span className="truncate">{pat}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() =>
+                      patch({
+                        ignoredPatterns: settings.ignoredPatterns.filter((p) => p !== pat),
+                      })
+                    }
+                  >
+                    <X className="h-3 w-3" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="p-4 space-y-3">
+          <div>
+            <div className="text-[13px] font-medium text-foreground">
+              {tx('自定义脱敏规则（正则替换）', 'Custom redaction rules')}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground">
+              {tx(
+                '如公司内网域名、工号或订单号；会在一键脱敏和截图 OCR 检测中生效',
+                'Redact custom IDs, internal domains, or order numbers in text and screenshots',
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <Input
+              value={newRuleName}
+              onChange={(e) => setNewRuleName(e.target.value)}
+              placeholder={tx('规则名（如：工号）', 'Name (e.g. Employee ID)')}
+            />
+            <Input
+              value={newRulePattern}
+              onChange={(e) => setNewRulePattern(e.target.value)}
+              placeholder={tx('正则（如：EMP-\\d{5}）', 'Regex (e.g. EMP-\\d{5})')}
+              className="font-mono"
+            />
+            <div className="flex gap-1.5">
+              <Input
+                value={newRuleReplacement}
+                onChange={(e) => setNewRuleReplacement(e.target.value)}
+                placeholder="[REDACTED]"
+                className="font-mono flex-1"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void addCustomRedactorRule()}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+          {(settings.redactorRules.customRules?.length ?? 0) > 0 && (
+            <div className="space-y-1.5">
+              {(settings.redactorRules.customRules ?? []).map((rule) => (
+                <div
+                  key={rule.id}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border bg-foreground/[0.02] px-3 py-1.5 text-[11.5px]"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Switch
+                      checked={rule.enabled}
+                      onCheckedChange={(v) =>
+                        patch({
+                          redactorRules: {
+                            ...settings.redactorRules,
+                            customRules: (settings.redactorRules.customRules ?? []).map((r) =>
+                              r.id === rule.id ? { ...r, enabled: v } : r,
+                            ),
+                          },
+                        })
+                      }
+                    />
+                    <span className="font-medium text-foreground shrink-0">{rule.name}</span>
+                    <span className="truncate font-mono text-muted-foreground">
+                      {rule.pattern} → {rule.replacement}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() =>
+                      patch({
+                        redactorRules: {
+                          ...settings.redactorRules,
+                          customRules: (settings.redactorRules.customRules ?? []).filter(
+                            (r) => r.id !== rule.id,
+                          ),
+                        },
+                      })
+                    }
+                  >
+                    <X className="h-3 w-3" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </SectionBlock>
+    </div>
+  )
+}
+
+export default PrivacySettingsTab

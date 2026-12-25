@@ -5,10 +5,14 @@ import {
   createClipboardSearchIndex,
   extractInteractiveTemplateFields,
   getHighlightIndexes,
+  hasFreeTextTokens,
   hasTemplateVariables,
   isVerificationCodeText,
+  matchesStructuredFilters,
   parseColorFormats,
+  removeSearchDocument,
   searchClipboardIndex,
+  upsertSearchDocument,
 } from './search'
 import type { ClipboardItem, ForegroundTarget } from '../types/clipboard'
 
@@ -217,5 +221,26 @@ describe('search & helpers', () => {
     expect(searchClipboardIndex(idx, 'has:html').has('rich-rtf')).toBe(false)
     expect(searchClipboardIndex(idx, 'has:rtf').has('rich-rtf')).toBe(true)
     expect(searchClipboardIndex(idx, 'has:rich').size).toBe(2)
+  })
+
+  it('supports incremental upsert/remove and structured filter checks', () => {
+    const idx = createClipboardSearchIndex([sampleItems[0]])
+    expect(searchClipboardIndex(idx, 'git').has('1')).toBe(true)
+
+    const added: ClipboardItem = {
+      ...sampleItems[3],
+      id: 'tpl-summary',
+      content: 'truncated preview',
+      hasTemplate: true,
+    }
+    upsertSearchDocument(idx, added)
+    expect(searchClipboardIndex(idx, 'has:template').has('tpl-summary')).toBe(true)
+    expect(hasFreeTextTokens('has:template is:pinned')).toBe(false)
+    expect(hasFreeTextTokens('has:template needle')).toBe(true)
+    expect(matchesStructuredFilters(added, 'has:template #AI needle')).toBe(true)
+    expect(matchesStructuredFilters(added, 'has:image needle')).toBe(false)
+
+    removeSearchDocument(idx, '1')
+    expect(searchClipboardIndex(idx, 'git').has('1')).toBe(false)
   })
 })

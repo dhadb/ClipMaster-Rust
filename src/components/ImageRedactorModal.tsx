@@ -25,7 +25,7 @@ const ImageRedactorModal: React.FC = () => {
   const itemId = useClipboardStore((s) => s.imageRedactorItemId)
   const setItemId = useClipboardStore((s) => s.setImageRedactorItemId)
   const history = useClipboardStore((s) => s.history)
-  const setHistory = useClipboardStore((s) => s.setHistory)
+  const applyHistoryDelta = useClipboardStore((s) => s.applyHistoryDelta)
   const viewMode = useClipboardStore((s) => s.viewMode)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
@@ -236,7 +236,9 @@ const ImageRedactorModal: React.FC = () => {
         saveAsNew,
         pasteAfter,
       })
-      setHistory(res.history)
+      if (res.newItemId) {
+        applyHistoryDelta(res.delta)
+      }
       setItemId(null)
       notify(
         res.pasted

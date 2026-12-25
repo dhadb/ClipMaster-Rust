@@ -17,20 +17,22 @@ import BulkActionBar from '@/components/BulkActionBar'
 import ClipboardStackBar from '@/components/ClipboardStackBar'
 import PrivacyStatusBar from '@/components/PrivacyStatusBar'
 import ToastCenter from '@/components/ToastCenter'
-import QuickAddDialog from '@/components/QuickAddDialog'
-import QuickLookModal from '@/components/QuickLookModal'
-import SmartActionMenu from '@/components/SmartActionMenu'
-import RedactorDiffModal from '@/components/RedactorDiffModal'
-import { LegacyMigrationBanner, LegacyMigrationModal } from '@/components/LegacyMigrationModal'
+import { LegacyMigrationBanner } from '@/components/LegacyMigrationBanner'
 
-// Non-first-screen panels are split into their own chunks and only fetched when
-// the matching tab is opened. This keeps the quick-paste list path lean — it
-// never pulls in recharts, the stats UI, or the settings surface.
+// Non-first-screen panels and dialogs are split into their own chunks and only
+// fetched when opened, keeping the quick-paste list entry bundle lean.
 const StatsPanel = lazy(() => import('@/components/StatsPanel'))
 const SettingsPanel = lazy(() => import('@/components/SettingsPanel'))
 const CollectionsPanel = lazy(() => import('@/components/CollectionsPanel'))
+const QuickAddDialog = lazy(() => import('@/components/QuickAddDialog'))
+const QuickLookModal = lazy(() => import('@/components/QuickLookModal'))
+const SmartActionMenu = lazy(() => import('@/components/SmartActionMenu'))
+const RedactorDiffModal = lazy(() => import('@/components/RedactorDiffModal'))
 const TemplatePromptModal = lazy(() => import('@/components/TemplatePromptModal'))
 const ImageRedactorModal = lazy(() => import('@/components/ImageRedactorModal'))
+const LegacyMigrationModal = lazy(() =>
+  import('@/components/LegacyMigrationModal').then((m) => ({ default: m.LegacyMigrationModal })),
+)
 
 function PanelFallback() {
   return (
@@ -54,6 +56,7 @@ function App() {
   const filteredLen = useClipboardStore((s) => s.filteredHistory.length)
   const selectionMode = useClipboardStore((s) => s.selectionMode)
   const setHistory = useClipboardStore((s) => s.setHistory)
+  const applyHistoryDelta = useClipboardStore((s) => s.applyHistoryDelta)
   const setSettings = useClipboardStore((s) => s.setSettings)
   const setPrivacy = useClipboardStore((s) => s.setPrivacy)
   const setStorageHealth = useClipboardStore((s) => s.setStorageHealth)
@@ -103,7 +106,7 @@ function App() {
       try {
         const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15, u16] =
           await Promise.all([
-            clipmasterAPI.onHistoryUpdated((h) => mounted && setHistory(h)),
+            clipmasterAPI.onHistoryDelta((delta) => mounted && applyHistoryDelta(delta)),
             clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
             clipmasterAPI.onPrivacyUpdated((p) => mounted && setPrivacy(p)),
             clipmasterAPI.onStorageHealthChanged((sh) => mounted && setStorageHealth(sh)),
@@ -203,6 +206,7 @@ function App() {
       unlisteners.forEach((fn) => fn())
     }
   }, [
+    applyHistoryDelta,
     notify,
     refreshLegacyInfo,
     setActiveTab,
@@ -316,15 +320,15 @@ function App() {
           </div>
 
           <PrivacyStatusBar />
-          <QuickAddDialog />
-          <QuickLookModal />
-          <SmartActionMenu />
-          <RedactorDiffModal />
           <Suspense fallback={null}>
+            <QuickAddDialog />
+            <QuickLookModal />
+            <SmartActionMenu />
+            <RedactorDiffModal />
             <TemplatePromptModal />
             <ImageRedactorModal />
+            <LegacyMigrationModal />
           </Suspense>
-          <LegacyMigrationModal />
           <ToastCenter />
         </div>
       </TooltipProvider>

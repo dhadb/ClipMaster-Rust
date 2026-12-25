@@ -149,10 +149,20 @@ beforeEach(() => {
         }
       case 'copy_to_clipboard': {
         const id = args.itemId as string
-        history = history.map((i) =>
-          i.id === id ? { ...i, copyCount: i.copyCount + 1, timestamp: Date.now() } : i,
-        )
-        return history
+        let updatedItem: ClipboardItem | null = null
+        history = history.map((i) => {
+          if (i.id === id) {
+            updatedItem = { ...i, copyCount: i.copyCount + 1, timestamp: Date.now() }
+            return updatedItem
+          }
+          return i
+        })
+        return {
+          kind: 'upsert',
+          upserted: updatedItem ? [updatedItem] : [],
+          deletedIds: [],
+          totalCount: history.length,
+        }
       }
       default:
         return null

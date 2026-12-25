@@ -71,17 +71,60 @@ pub struct ClipboardItem {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_text: Option<String>,
+    #[serde(default)]
+    pub content_truncated: bool,
+    #[serde(default)]
+    pub content_length: usize,
+    #[serde(default)]
+    pub ocr_truncated: bool,
+    #[serde(default)]
+    pub has_template: bool,
+    #[serde(default)]
+    pub has_interactive_template: bool,
 }
 
 pub const MAX_SUMMARY_RICH_BYTES: usize = 4096;
+pub const MAX_SUMMARY_CONTENT_BYTES: usize = 2048;
+pub const MAX_SUMMARY_OCR_BYTES: usize = 1024;
+
+pub fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
 
 impl ClipboardItem {
-    /// Return a slim copy suitable for list IPC broadcasts: preserves
-    /// `has_html`/`has_rtf` flags while dropping oversized raw HTML/RTF bodies.
+    /// Return a slim copy suitable for list IPC broadcasts: preserves metadata
+    /// flags while truncating oversized content, OCR text, and HTML/RTF bodies.
     pub fn to_summary(&self) -> Self {
         let mut s = self.clone();
         s.has_html = self.has_html || self.html.as_ref().is_some_and(|h| !h.is_empty());
         s.has_rtf = self.has_rtf || self.rtf.as_ref().is_some_and(|r| !r.is_empty());
+        s.content_length = self.content.chars().count();
+        s.has_template = crate::core::template::has_template_variables(&self.content);
+        s.has_interactive_template =
+            !crate::core::template::extract_template_fields(&self.content).is_empty();
+        if self.content.len() > MAX_SUMMARY_CONTENT_BYTES {
+            s.content = truncate_utf8_prefix(&self.content, MAX_SUMMARY_CONTENT_BYTES);
+            s.content_truncated = true;
+        } else {
+            s.content_truncated = false;
+        }
+        if let Some(ref ocr) = self.ocr_text {
+            if ocr.len() > MAX_SUMMARY_OCR_BYTES {
+                s.ocr_text = Some(truncate_utf8_prefix(ocr, MAX_SUMMARY_OCR_BYTES));
+                s.ocr_truncated = true;
+            } else {
+                s.ocr_truncated = false;
+            }
+        } else {
+            s.ocr_truncated = false;
+        }
         if s.html
             .as_ref()
             .is_some_and(|h| h.len() > MAX_SUMMARY_RICH_BYTES)
@@ -95,6 +138,51 @@ impl ClipboardItem {
             s.rtf = None;
         }
         s
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryDelta {
+    /// "upsert" | "remove" | "reset"
+    pub kind: String,
+    #[serde(default)]
+    pub upserted: Vec<ClipboardItem>,
+    #[serde(default)]
+    pub deleted_ids: Vec<String>,
+    pub total_count: usize,
+}
+
+impl HistoryDelta {
+    pub fn reset(items: &[ClipboardItem]) -> Self {
+        Self {
+            kind: "reset".to_string(),
+            upserted: items.iter().map(ClipboardItem::to_summary).collect(),
+            deleted_ids: Vec::new(),
+            total_count: items.len(),
+        }
+    }
+
+    pub fn upsert(
+        upserted: Vec<ClipboardItem>,
+        deleted_ids: Vec<String>,
+        total_count: usize,
+    ) -> Self {
+        Self {
+            kind: "upsert".to_string(),
+            upserted,
+            deleted_ids,
+            total_count,
+        }
+    }
+
+    pub fn remove(deleted_ids: Vec<String>, total_count: usize) -> Self {
+        Self {
+            kind: "remove".to_string(),
+            upserted: Vec::new(),
+            deleted_ids,
+            total_count,
+        }
     }
 }
 
@@ -754,7 +842,7 @@ pub struct ImageCacheCleanupResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateItemResult {
-    pub history: Vec<ClipboardItem>,
+    pub delta: HistoryDelta,
     pub item_id: Option<String>,
     pub created: bool,
 }
@@ -762,14 +850,14 @@ pub struct CreateItemResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteItemsResult {
-    pub history: Vec<ClipboardItem>,
+    pub delta: HistoryDelta,
     pub deleted: Vec<ClipboardItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportHistoryResult {
-    pub history: Vec<ClipboardItem>,
+    pub delta: HistoryDelta,
     pub imported: usize,
 }
 
@@ -813,7 +901,7 @@ impl Default for LegacyImportOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LegacyImportResult {
-    pub history: Vec<ClipboardItem>,
+    pub delta: HistoryDelta,
     pub settings: Settings,
     pub imported_items: usize,
     pub imported_images: usize,
@@ -1020,7 +1108,7 @@ pub struct ImageRedactionResult {
     pub copied: bool,
     pub pasted: bool,
     pub new_item_id: Option<String>,
-    pub history: Vec<ClipboardItem>,
+    pub delta: HistoryDelta,
 }
 
 /// Resolve whether backend-originated user-facing strings should use English.

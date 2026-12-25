@@ -1,0 +1,963 @@
+mod backup;
+mod clipboard;
+mod items;
+mod privacy;
+mod sync;
+
+use crate::core::classifier::{classify_content, retain_history_items};
+use crate::core::context_paste::transform_for_target;
+use crate::core::image_pipeline::{apply_image_masks, ImagePipeline};
+use crate::core::paste_queue::{PasteQueueEntry, PasteQueueManager};
+use crate::core::privacy::{
+    compile_ignored_regexes, is_sensitive_content, local_date_key, matches_blocked_application,
+};
+use crate::core::template::{has_template_variables, render_template, render_template_with_inputs};
+use crate::core::transforms::clean_tracking_url;
+use crate::models::{
+    is_english_language, normalize_tags, normalize_title, normalize_workspace,
+    BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft, ContextPasteNotice, CopyOptions,
+    CreateItemResult, DataSecurityStatus, DeleteItemsResult, FolderSyncStatus, HistoryDelta,
+    HotkeyStatus, ImageCacheCleanupResult, ImageMaskRegion, ImportHistoryResult,
+    LegacyImportOptions, LegacyImportResult, LegacyInspectResult, PrivacyState, Settings,
+    StorageHealth, UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
+};
+use crate::storage::backup::{create_text_metadata_backup, parse_import_payload};
+use crate::storage::crypto::AppCipher;
+use crate::storage::db::{compute_dedupe_hash, Database};
+use crate::storage::encrypted_backup::{
+    export_encrypted_backup_to_bytes, import_encrypted_backup_from_bytes,
+    DEFAULT_PBKDF2_ITERATIONS, MIN_PASSPHRASE_CHARS,
+};
+use crate::storage::folder_sync::{
+    latest_remote_mtime, prune_flag_updates, prune_tombstones, run_folder_sync_cycle,
+    write_local_device_snapshot, SyncCycleConfig, SyncFlagState,
+};
+use crate::storage::legacy_migrator::{default_legacy_dir, inspect_legacy_dir, migrate_legacy_dir};
+use crate::win32::clipboard_monitor::{
+    current_sequence_number, read_clipboard_snapshot, write_clipboard_files, write_clipboard_image,
+    write_clipboard_text,
+};
+use crate::win32::dpapi::{dpapi_protect, dpapi_unprotect};
+use crate::win32::foreground::{ForegroundTarget, ForegroundTracker};
+use crate::win32::ocr::{recognize_image_bytes, OcrWorker};
+use parking_lot::{Mutex, RwLock};
+use regex::Regex;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Default)]
+pub struct FolderSyncRuntime {
+    pub last_sync_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub remote_devices: usize,
+    pub synced_items: usize,
+    pub last_remote_mtime: Option<std::time::SystemTime>,
+    pub last_check_at: Option<std::time::Instant>,
+    pub last_written_fingerprint: Option<String>,
+}
+
+const MAX_CMBACKUP_FILE_BYTES: u64 = 160 * 1024 * 1024;
+
+/// Ensure Undo-restored or backup-imported items defeat existing tombstones
+/// without scrambling timestamps on never-deleted backup entries.
+pub fn bump_items_past_tombstones(
+    items: &mut [ClipboardItem],
+    tombstones: &HashMap<String, i64>,
+    now_ms: i64,
+    force_bump_all: bool,
+) {
+    for item in items {
+        let h = compute_dedupe_hash(item);
+        let deleted_at = tombstones.get(&h).copied();
+        if force_bump_all || deleted_at.is_some_and(|d| d >= item.timestamp) {
+            item.timestamp = item
+                .timestamp
+                .max(now_ms)
+                .max(deleted_at.map_or(now_ms, |d| d.saturating_add(1)));
+        }
+    }
+}
+
+/// Merge incoming sync tombstones into the latest DB tombstones without
+/// resurrecting any item hashes explicitly restored (Undo) while sync was in flight.
+pub fn merge_post_sync_tombstones(
+    mut current_db: HashMap<String, i64>,
+    incoming: HashMap<String, i64>,
+    restored_during_cycle: &HashSet<String>,
+    now_ms: i64,
+) -> (HashMap<String, i64>, bool) {
+    let mut skipped_any = false;
+    for (hash, ts) in incoming {
+        if restored_during_cycle.contains(&hash) {
+            skipped_any = true;
+            continue;
+        }
+        let entry = current_db.entry(hash).or_insert(0);
+        if ts > *entry {
+            *entry = ts;
+        }
+    }
+    prune_tombstones(&mut current_db, now_ms);
+    (current_db, skipped_any)
+}
+
+struct SyncInProgressGuard<'a>(&'a AtomicBool);
+
+impl Drop for SyncInProgressGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+pub fn summarize_history(items: &[ClipboardItem]) -> Vec<ClipboardItem> {
+    items.iter().map(ClipboardItem::to_summary).collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct PrivacyRuntime {
+    pub pause_mode: Option<String>,
+    pub pause_until: i64,
+    pub paused_workspace: Option<String>,
+    pub paused_application_key: Option<String>,
+    pub protected_date: String,
+    pub protected_today: u64,
+}
+
+impl Default for PrivacyRuntime {
+    fn default() -> Self {
+        Self {
+            pause_mode: None,
+            pause_until: 0,
+            paused_workspace: None,
+            paused_application_key: None,
+            protected_date: local_date_key(),
+            protected_today: 0,
+        }
+    }
+}
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub db: Mutex<Database>,
+    pub images: ImagePipeline,
+    pub foreground: ForegroundTracker,
+    pub paste_queue: PasteQueueManager,
+    pub ocr_worker: RwLock<Option<OcrWorker>>,
+    pub history: RwLock<Vec<ClipboardItem>>,
+    pub settings: RwLock<Settings>,
+    pub ignored_regexes: RwLock<Vec<Regex>>,
+    pub privacy: RwLock<PrivacyRuntime>,
+    pub hotkey_status: RwLock<HotkeyStatus>,
+    pub view_mode: RwLock<String>,
+    pub last_quick_pos: Mutex<Option<(i32, i32)>>,
+    pub last_error: RwLock<Option<String>>,
+    pub sync_runtime: Mutex<FolderSyncRuntime>,
+    restored_during_sync: Mutex<HashSet<String>>,
+    sync_in_progress: AtomicBool,
+    pub suppress_move_record: AtomicBool,
+    /// Set when a persistence attempt failed even after the full-rewrite
+    /// fallback, meaning the DB may diverge from the in-memory history. The
+    /// next write is forced through `replace_all_items` so the table reconverges.
+    persist_dirty: AtomicBool,
+    pub dpapi_active: bool,
+    pub portable_mode: bool,
+    last_self_seq: AtomicU32,
+    last_clipboard_seq: AtomicU32,
+    last_format_hash: Mutex<String>,
+    last_image_hash: Mutex<String>,
+}
+
+pub fn isolated_rust_data_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ClipMaster-Rust")
+}
+
+/// Pure helper determining whether ClipMaster should run in true portable mode
+/// (storing DB, keys, images, and logs beside the executable in `portable-data/`).
+pub fn resolve_data_dir_from(
+    exe_dir: Option<&std::path::Path>,
+    has_portable_arg: bool,
+    default_dir: PathBuf,
+) -> (PathBuf, bool) {
+    if let Some(dir) = exe_dir {
+        let portable_data = dir.join("portable-data");
+        let flagged = has_portable_arg
+            || dir.join("portable.flag").exists()
+            || dir.join("clipmaster-portable.flag").exists()
+            || portable_data.is_dir();
+        if flagged {
+            return (portable_data, true);
+        }
+    }
+    (default_dir, false)
+}
+
+pub fn resolve_data_dir() -> (PathBuf, bool) {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let has_portable_arg = std::env::args().any(|a| a == "--portable");
+    resolve_data_dir_from(
+        exe_dir.as_deref(),
+        has_portable_arg,
+        isolated_rust_data_dir(),
+    )
+}
+
+fn format_hash(content: &str, html: Option<&str>, rtf: Option<&str>) -> String {
+    let mut h = Sha256::new();
+    h.update(content.as_bytes());
+    h.update(b"\0");
+    if let Some(s) = html {
+        h.update(s.as_bytes());
+    }
+    h.update(b"\0");
+    if let Some(s) = rtf {
+        h.update(s.as_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
+fn record_item_copy(item: &mut ClipboardItem, now: i64) {
+    item.timestamp = now;
+    item.copy_count = item.copy_count.max(1) + 1;
+    let mut ts = item.copy_timestamps.clone();
+    ts.push(now);
+    ts.sort_by(|a, b| b.cmp(a));
+    ts.dedup();
+    ts.truncate(MAX_COPY_TIMESTAMPS);
+    item.copy_timestamps = ts;
+}
+
+pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
+    let mut sorted = items;
+    sorted.sort_by_key(|b| std::cmp::Reverse(b.timestamp));
+
+    let mut map: HashMap<String, ClipboardItem> = HashMap::new();
+    for item in sorted {
+        let key = compute_dedupe_hash(&item);
+        if let Some(existing) = map.get_mut(&key) {
+            existing.pinned = existing.pinned || item.pinned;
+            existing.favorited = existing.favorited || item.favorited;
+            existing.copy_count = existing.copy_count.max(item.copy_count).max(1);
+            existing.first_timestamp = existing.first_timestamp.min(item.first_timestamp);
+            if existing.image_path.is_none() && item.image_path.is_some() {
+                existing.image_path = item.image_path;
+            }
+            if existing.ocr_text.is_none() && item.ocr_text.is_some() {
+                existing.ocr_text = item.ocr_text;
+            }
+            if existing.title.is_none() && item.title.is_some() {
+                existing.title = item.title;
+            }
+            let mut merged_tags = existing.tags.clone();
+            merged_tags.extend(item.tags);
+            existing.tags = normalize_tags(&merged_tags);
+
+            let mut merged_ts = existing.copy_timestamps.clone();
+            merged_ts.extend(item.copy_timestamps);
+            merged_ts.sort_by(|a, b| b.cmp(a));
+            merged_ts.dedup();
+            merged_ts.truncate(MAX_COPY_TIMESTAMPS);
+            existing.copy_timestamps = merged_ts;
+
+            if existing.workspace.is_none() || (!existing.workspace_manual && item.workspace_manual)
+            {
+                existing.workspace = item.workspace;
+                existing.workspace_manual = item.workspace_manual;
+            }
+            if existing.source_application.is_none() && item.source_application.is_some() {
+                existing.source_application = item.source_application;
+            }
+        } else {
+            map.insert(key, item);
+        }
+    }
+
+    let mut out: Vec<ClipboardItem> = map.into_values().collect();
+    out.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.favorited.cmp(&a.favorited))
+            .then_with(|| b.timestamp.cmp(&a.timestamp))
+    });
+    out
+}
+
+pub type ForegroundChangeCallback = Arc<dyn Fn(&ForegroundTarget) + Send + Sync>;
+
+impl AppState {
+    pub fn initialize(
+        on_foreground_change: Option<ForegroundChangeCallback>,
+    ) -> Result<Self, String> {
+        let (data_dir, portable_mode) = resolve_data_dir();
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|e| format!("Failed to create ClipMaster-Rust data dir: {e}"))?;
+
+        let cipher = AppCipher::load_or_create(&data_dir.join("master.key"))?;
+        let dpapi_active = cipher.dpapi_protected;
+        let mut db = Database::open(&data_dir.join("clipmaster.db"), cipher.clone())?;
+        let images = ImagePipeline::new(data_dir.join("images"), cipher)?;
+
+        let settings = db.load_settings();
+        let ignored_regexes = compile_ignored_regexes(&settings.ignored_patterns);
+        let raw_history = db.load_all_items().unwrap_or_default();
+        let now = chrono::Utc::now().timestamp_millis();
+        let (history, startup_removed) = retain_history_items(
+            dedupe_history(raw_history),
+            settings.max_history,
+            settings.auto_delete_days,
+            settings.verification_code_ttl_minutes,
+            now,
+        );
+        // Retention may drop rows at startup (expired / over-limit). Incremental
+        // hot-path persistence only deletes rows that retention drops *during* a
+        // run, so without this purge those rows would linger encrypted in the DB
+        // until the next full rewrite. Delete them now (and their unreferenced
+        // images) to keep the "auto-delete by age" guarantee and stop unbounded
+        // DB growth.
+        let mut startup_persist_dirty = false;
+        if !startup_removed.is_empty() {
+            let active_images: HashSet<String> = history
+                .iter()
+                .filter_map(|i| i.image_path.clone())
+                .collect();
+            let mut startup_removed_ids: Vec<String> = Vec::with_capacity(startup_removed.len());
+            for item in &startup_removed {
+                if let Some(p) = item.image_path.as_deref() {
+                    if !active_images.contains(p) {
+                        images.schedule_delete(Some(p), 0);
+                    }
+                }
+                startup_removed_ids.push(item.id.clone());
+            }
+            let id_refs: Vec<&str> = startup_removed_ids.iter().map(String::as_str).collect();
+            // If the purge fails, remember it so the first persistence forces a
+            // full rewrite, which drops the stale rows instead of leaving them to
+            // linger until an unrelated full-rewrite operation.
+            if db.sync_changes(&[], &id_refs).is_err() {
+                startup_persist_dirty = true;
+            }
+        }
+
+        let today = local_date_key();
+        let saved_date = db
+            .get_meta("protected_date")
+            .unwrap_or_else(|| today.clone());
+        let saved_count: u64 = if saved_date == today {
+            db.get_meta("protected_today")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let hotkey_status = HotkeyStatus {
+            hotkey: settings.hotkey.clone(),
+            hotkey_active: false,
+            search_hotkey: settings.search_hotkey.clone(),
+            search_hotkey_active: false,
+            clear_hotkey: settings.clear_hotkey.clone(),
+            clear_hotkey_active: false,
+            redact_hotkey: settings.redact_hotkey.clone(),
+            redact_hotkey_active: false,
+            plain_paste_hotkey: settings.plain_paste_hotkey.clone(),
+            plain_paste_hotkey_active: false,
+            pause_toggle_hotkey: settings.pause_toggle_hotkey.clone(),
+            pause_toggle_hotkey_active: false,
+            is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
+            conflict_message: None,
+        };
+
+        let foreground = ForegroundTracker::start(on_foreground_change);
+
+        // Baseline current clipboard sequence so startup doesn't duplicate already-copied item
+        let init_seq = current_sequence_number();
+
+        let initial_quick_pos = settings.last_quick_x.zip(settings.last_quick_y);
+
+        Ok(Self {
+            data_dir,
+            db: Mutex::new(db),
+            images,
+            foreground,
+            paste_queue: PasteQueueManager::new(),
+            ocr_worker: RwLock::new(None),
+            history: RwLock::new(history),
+            settings: RwLock::new(settings),
+            ignored_regexes: RwLock::new(ignored_regexes),
+            privacy: RwLock::new(PrivacyRuntime {
+                protected_date: today,
+                protected_today: saved_count,
+                ..Default::default()
+            }),
+            hotkey_status: RwLock::new(hotkey_status),
+            view_mode: RwLock::new("library".to_string()),
+            last_quick_pos: Mutex::new(initial_quick_pos),
+            last_error: RwLock::new(None),
+            sync_runtime: Mutex::new(FolderSyncRuntime::default()),
+            restored_during_sync: Mutex::new(HashSet::new()),
+            sync_in_progress: AtomicBool::new(false),
+            suppress_move_record: AtomicBool::new(false),
+            persist_dirty: AtomicBool::new(startup_persist_dirty),
+            dpapi_active,
+            portable_mode,
+            last_self_seq: AtomicU32::new(0),
+            last_clipboard_seq: AtomicU32::new(init_seq),
+            last_format_hash: Mutex::new(String::new()),
+            last_image_hash: Mutex::new(String::new()),
+        })
+    }
+
+    pub fn flush_quick_window_position(&self) {
+        let Some((x, y)) = *self.last_quick_pos.lock() else {
+            return;
+        };
+        let mut s = self.settings.write();
+        if s.last_quick_x == Some(x) && s.last_quick_y == Some(y) {
+            return;
+        }
+        s.last_quick_x = Some(x);
+        s.last_quick_y = Some(y);
+        let snapshot = s.clone();
+        drop(s);
+        let _ = self.db.lock().save_settings(&snapshot);
+    }
+
+    pub fn get_history(&self) -> Vec<ClipboardItem> {
+        self.history.read().clone()
+    }
+
+    pub fn get_history_summaries(&self) -> Vec<ClipboardItem> {
+        self.history
+            .read()
+            .iter()
+            .map(ClipboardItem::to_summary)
+            .collect()
+    }
+
+    pub fn get_item_detail(&self, id: &str) -> Option<ClipboardItem> {
+        self.history.read().iter().find(|i| i.id == id).cloned()
+    }
+
+    pub fn get_settings(&self) -> Settings {
+        self.settings.read().clone()
+    }
+
+    pub fn search_history_ids(&self, query: &str, limit: Option<usize>) -> Vec<String> {
+        let tokens: Vec<String> = query
+            .split_whitespace()
+            .filter(|raw| {
+                let lower = raw.to_lowercase();
+                !(lower.starts_with('#')
+                    || lower.starts_with("type:")
+                    || lower.starts_with("workspace:")
+                    || lower.starts_with("app:")
+                    || lower.starts_with("is:")
+                    || lower.starts_with("has:"))
+            })
+            .map(|s| s.to_lowercase())
+            .collect();
+        if tokens.is_empty() {
+            return Vec::new();
+        }
+        let max_results = limit.unwrap_or(500).clamp(1, 5000);
+        let guard = self.history.read();
+        let mut out = Vec::new();
+        for item in guard.iter() {
+            let content_l = item.content.to_lowercase();
+            let title_l = item
+                .title
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            let ocr_l = item
+                .ocr_text
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            let ws_l = item
+                .workspace
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            let app_l = item
+                .source_application
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            let tags_l = item.tags.join(" ").to_lowercase();
+            let all_match = tokens.iter().all(|tok| {
+                content_l.contains(tok)
+                    || title_l.contains(tok)
+                    || ocr_l.contains(tok)
+                    || ws_l.contains(tok)
+                    || app_l.contains(tok)
+                    || tags_l.contains(tok)
+            });
+            if all_match {
+                out.push(item.id.clone());
+                if out.len() >= max_results {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn apply_retention_and_sync(
+        &self,
+        next_items: Vec<ClipboardItem>,
+    ) -> (Vec<ClipboardItem>, HistoryDelta) {
+        self.apply_retention_impl(next_items, None, &[])
+    }
+
+    /// Shared retention + persistence. When `changed` is `Some`, only the retained
+    /// items whose ids are listed (plus the rows dropped by retention or passed in
+    /// `explicit_deleted`) are written, returning a slim `HistoryDelta` instead of
+    /// broadcasting the full list. Callers that cannot cheaply identify what changed
+    /// pass `None` and emit a `reset` delta with the safe full-rewrite behaviour.
+    fn apply_retention_impl(
+        &self,
+        next_items: Vec<ClipboardItem>,
+        changed: Option<&[String]>,
+        explicit_deleted: &[String],
+    ) -> (Vec<ClipboardItem>, HistoryDelta) {
+        let before_ids: HashSet<String> =
+            self.history.read().iter().map(|i| i.id.clone()).collect();
+        let settings = self.settings.read().clone();
+        let now = chrono::Utc::now().timestamp_millis();
+        let (retained, removed) = retain_history_items(
+            next_items,
+            settings.max_history,
+            settings.auto_delete_days,
+            settings.verification_code_ttl_minutes,
+            now,
+        );
+
+        let active_images: HashSet<String> = retained
+            .iter()
+            .filter_map(|i| i.image_path.clone())
+            .collect();
+        let mut all_deleted_ids: Vec<String> = Vec::new();
+        let mut seen_deleted: HashSet<String> = HashSet::new();
+        for item in removed {
+            if let Some(p) = item.image_path {
+                if !active_images.contains(&p) {
+                    self.images.schedule_delete(Some(&p), 0);
+                }
+            }
+            if seen_deleted.insert(item.id.clone()) {
+                all_deleted_ids.push(item.id);
+            }
+        }
+        for id in explicit_deleted {
+            if seen_deleted.insert(id.clone()) {
+                all_deleted_ids.push(id.clone());
+            }
+        }
+        let retained_ids: HashSet<&str> = retained.iter().map(|i| i.id.as_str()).collect();
+        for id in &before_ids {
+            if !retained_ids.contains(id.as_str()) && seen_deleted.insert(id.clone()) {
+                all_deleted_ids.push(id.clone());
+            }
+        }
+
+        // Hold the DB lock across the flag decision, the write, and the flag update
+        // so a concurrent writer cannot flip `persist_dirty` between them (TOCTOU).
+        let mut guard = self.db.lock();
+        let force_full = self.persist_dirty.load(Ordering::Relaxed);
+        let was_incremental = changed.is_some() && !force_full;
+        let persist = match changed {
+            Some(ids) if !force_full => {
+                let upserts: Vec<&ClipboardItem> = retained
+                    .iter()
+                    .filter(|i| ids.iter().any(|id| id == &i.id))
+                    .collect();
+                let delete_refs: Vec<&str> = all_deleted_ids.iter().map(String::as_str).collect();
+                guard.sync_changes(&upserts, &delete_refs)
+            }
+            _ => guard.replace_all_items(&retained),
+        };
+        let emit_incremental = match persist {
+            Ok(()) => {
+                // Only a full rewrite proves the whole table is consistent. A plain
+                // incremental success must NOT clear the flag: a concurrent write
+                // could have just failed and set it, and clearing here would drop
+                // the signal that the DB still needs a full rewrite.
+                if !was_incremental {
+                    self.persist_dirty.store(false, Ordering::Relaxed);
+                    if self.last_error.read().is_some() {
+                        *self.last_error.write() = None;
+                    }
+                }
+                was_incremental
+            }
+            Err(err) => {
+                // The incremental sync failed (disk full / lock timeout). Fall back to
+                // a full rewrite so the DB converges now instead of staying divergent.
+                let recovered = was_incremental && guard.replace_all_items(&retained).is_ok();
+                if recovered {
+                    self.persist_dirty.store(false, Ordering::Relaxed);
+                    if self.last_error.read().is_some() {
+                        *self.last_error.write() = None;
+                    }
+                } else {
+                    // Still divergent: mark dirty so the next write retries a full
+                    // rewrite, and surface the error.
+                    self.persist_dirty.store(true, Ordering::Relaxed);
+                    *self.last_error.write() = Some(err);
+                }
+                false
+            }
+        };
+        drop(guard);
+        let delta = if emit_incremental {
+            let ids = changed.unwrap_or(&[]);
+            let upserted: Vec<ClipboardItem> = retained
+                .iter()
+                .filter(|i| ids.iter().any(|id| id == &i.id))
+                .map(ClipboardItem::to_summary)
+                .collect();
+            if upserted.is_empty() && !all_deleted_ids.is_empty() {
+                HistoryDelta::remove(all_deleted_ids, retained.len())
+            } else {
+                HistoryDelta::upsert(upserted, all_deleted_ids, retained.len())
+            }
+        } else {
+            HistoryDelta::reset(&retained)
+        };
+        *self.history.write() = retained.clone();
+        (retained, delta)
+    }
+
+    pub fn get_storage_health(&self) -> StorageHealth {
+        let (db_path, db_size) = {
+            let db = self.db.lock();
+            (
+                db.db_path().to_string_lossy().into_owned(),
+                db.db_size_bytes(),
+            )
+        };
+        let (images_count, images_size_bytes) = self.images.stats();
+        StorageHealth {
+            encryption: if self.dpapi_active {
+                "encrypted".to_string()
+            } else {
+                "plain".to_string()
+            },
+            db_path,
+            db_size_bytes: db_size,
+            images_count,
+            images_size_bytes,
+            recovered_from_backup: false,
+            load_failed: false,
+            trimmed_on_save: 0,
+            last_error: self.last_error.read().clone(),
+            portable_mode: self.portable_mode,
+        }
+    }
+
+    pub fn get_data_security_status(&self) -> DataSecurityStatus {
+        DataSecurityStatus {
+            available: cfg!(windows),
+            active: self.dpapi_active,
+            migrating: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dedupe_history, resolve_data_dir_from};
+    use crate::models::ClipboardItem;
+
+    fn item(id: &str, content: &str, ts: i64) -> ClipboardItem {
+        ClipboardItem {
+            id: id.to_string(),
+            title: None,
+            content: content.to_string(),
+            html: None,
+            rtf: None,
+            has_html: false,
+            has_rtf: false,
+            item_type: "text".to_string(),
+            timestamp: ts,
+            pinned: false,
+            favorited: false,
+            copy_count: 1,
+            first_timestamp: ts,
+            copy_timestamps: vec![ts],
+            workspace: None,
+            workspace_manual: false,
+            source_application: None,
+            image_path: None,
+            files: None,
+            tags: Vec::new(),
+            ocr_text: None,
+            content_truncated: false,
+            content_length: 0,
+            ocr_truncated: false,
+            has_template: false,
+            has_interactive_template: false,
+        }
+    }
+
+    #[test]
+    fn dedupe_collapses_identical_content_and_merges_metadata() {
+        let mut older = item("old", "same content", 100);
+        older.copy_count = 3;
+        older.first_timestamp = 50;
+        let mut newer = item("new", "same content", 200);
+        newer.pinned = true;
+
+        let out = dedupe_history(vec![newer, older]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].timestamp, 200);
+        assert!(out[0].pinned);
+        assert_eq!(out[0].copy_count, 3);
+        assert_eq!(out[0].first_timestamp, 50);
+    }
+
+    #[test]
+    fn dedupe_preserves_distinct_entries() {
+        let mut link = item("l1", "https://example.com", 250);
+        link.item_type = "link".to_string();
+        let all = vec![
+            item("t1", "https://example.com", 300),
+            item("t2", "https://example.com", 200),
+            item("t3", "another string", 100),
+            link,
+        ];
+
+        let out = dedupe_history(all);
+        // t1/t2 collapse (identical type+content); t3 is distinct content; the
+        // link shares content with t1 but has a different item_type -> distinct.
+        assert_eq!(out.len(), 3);
+        let ids: Vec<&str> = out.iter().map(|i| i.id.as_str()).collect();
+        assert!(ids.contains(&"t3"));
+        assert!(ids.contains(&"l1"));
+    }
+
+    #[test]
+    fn dedupe_orders_pinned_then_favorited_then_newest() {
+        let mut pinned = item("p", "pinned item", 10);
+        pinned.pinned = true;
+        let mut fav = item("f", "favorited item", 20);
+        fav.favorited = true;
+        let fresh = item("n", "plain item", 999);
+
+        let out = dedupe_history(vec![fresh, fav, pinned]);
+        let ids: Vec<&str> = out.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["p", "f", "n"]);
+    }
+
+    #[test]
+    fn resolve_data_dir_detects_portable_triggers() {
+        let base = std::env::temp_dir().join(format!("cm-port-test-{}", uuid::Uuid::new_v4()));
+        let exe_dir = base.join("app");
+        let default_dir = base.join("appdata");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+
+        let (d0, p0) = resolve_data_dir_from(Some(&exe_dir), false, default_dir.clone());
+        assert!(!p0);
+        assert_eq!(d0, default_dir);
+
+        let (d1, p1) = resolve_data_dir_from(Some(&exe_dir), true, default_dir.clone());
+        assert!(p1);
+        assert_eq!(d1, exe_dir.join("portable-data"));
+
+        std::fs::write(exe_dir.join("portable.flag"), b"").unwrap();
+        let (d2, p2) = resolve_data_dir_from(Some(&exe_dir), false, default_dir.clone());
+        assert!(p2);
+        assert_eq!(d2, exe_dir.join("portable-data"));
+
+        std::fs::remove_file(exe_dir.join("portable.flag")).unwrap();
+        std::fs::create_dir_all(exe_dir.join("portable-data")).unwrap();
+        let (d3, p3) = resolve_data_dir_from(Some(&exe_dir), false, default_dir);
+        assert!(p3);
+        assert_eq!(d3, exe_dir.join("portable-data"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clipboard_item_to_summary_strips_large_rich_text_and_keeps_flags() {
+        use crate::models::MAX_SUMMARY_RICH_BYTES;
+
+        let mut large = item("large", "plain preview", 100);
+        large.html = Some("x".repeat(MAX_SUMMARY_RICH_BYTES + 10));
+        large.rtf = Some("y".repeat(MAX_SUMMARY_RICH_BYTES + 10));
+        let large_summary = large.to_summary();
+        assert!(large_summary.has_html);
+        assert!(large_summary.has_rtf);
+        assert!(large_summary.html.is_none());
+        assert!(large_summary.rtf.is_none());
+
+        let mut small = item("small", "plain preview", 200);
+        small.html = Some("<b>hi</b>".to_string());
+        small.rtf = Some(r"{\rtf1 hi}".to_string());
+        let small_summary = small.to_summary();
+        assert!(small_summary.has_html);
+        assert!(small_summary.has_rtf);
+        assert_eq!(small_summary.html.as_deref(), Some("<b>hi</b>"));
+        assert_eq!(small_summary.rtf.as_deref(), Some(r"{\rtf1 hi}"));
+    }
+
+    #[test]
+    fn to_summary_truncates_utf8_content_and_ocr_and_sets_template_flags() {
+        let mut full = item("sum1", &"中🚀".repeat(500), 100);
+        full.content.push_str(" {{input:主题|周报}}");
+        full.ocr_text = Some("识别".repeat(400));
+        let full_chars = full.content.chars().count();
+
+        let summary = full.to_summary();
+        assert!(summary.content_truncated);
+        assert!(summary.content.len() <= crate::models::MAX_SUMMARY_CONTENT_BYTES);
+        assert_eq!(summary.content_length, full_chars);
+        assert!(summary.ocr_truncated);
+        assert!(summary
+            .ocr_text
+            .as_ref()
+            .is_some_and(|o| o.len() <= crate::models::MAX_SUMMARY_OCR_BYTES));
+        assert!(summary.has_template);
+        assert!(summary.has_interactive_template);
+    }
+
+    #[test]
+    fn search_history_ids_and_delta_track_truncated_content_and_deletions() {
+        let dir = std::env::temp_dir().join(format!("cm-delta-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::storage::db::Database::open(
+            &dir.join("clip.db"),
+            crate::storage::crypto::AppCipher::from_raw_key([3u8; 32]),
+        )
+        .unwrap();
+        let images = crate::core::image_pipeline::ImagePipeline::new(
+            dir.join("images"),
+            crate::storage::crypto::AppCipher::from_raw_key([3u8; 32]),
+        )
+        .unwrap();
+        let state = super::AppState {
+            data_dir: dir.clone(),
+            db: parking_lot::Mutex::new(db),
+            images,
+            foreground: crate::win32::foreground::ForegroundTracker::start(None),
+            paste_queue: crate::core::paste_queue::PasteQueueManager::new(),
+            ocr_worker: parking_lot::RwLock::new(None),
+            history: parking_lot::RwLock::new(Vec::new()),
+            settings: parking_lot::RwLock::new(crate::models::Settings::default()),
+            ignored_regexes: parking_lot::RwLock::new(Vec::new()),
+            privacy: parking_lot::RwLock::new(super::PrivacyRuntime::default()),
+            hotkey_status: parking_lot::RwLock::new(crate::models::HotkeyStatus {
+                hotkey: String::new(),
+                hotkey_active: false,
+                search_hotkey: String::new(),
+                search_hotkey_active: false,
+                clear_hotkey: String::new(),
+                clear_hotkey_active: false,
+                redact_hotkey: String::new(),
+                redact_hotkey_active: false,
+                plain_paste_hotkey: String::new(),
+                plain_paste_hotkey_active: false,
+                pause_toggle_hotkey: String::new(),
+                pause_toggle_hotkey_active: false,
+                is_coexistence_mode: false,
+                conflict_message: None,
+            }),
+            view_mode: parking_lot::RwLock::new("library".to_string()),
+            last_quick_pos: parking_lot::Mutex::new(None),
+            last_error: parking_lot::RwLock::new(None),
+            sync_runtime: parking_lot::Mutex::new(super::FolderSyncRuntime::default()),
+            restored_during_sync: parking_lot::Mutex::new(std::collections::HashSet::new()),
+            sync_in_progress: std::sync::atomic::AtomicBool::new(false),
+            suppress_move_record: std::sync::atomic::AtomicBool::new(false),
+            persist_dirty: std::sync::atomic::AtomicBool::new(false),
+            dpapi_active: false,
+            portable_mode: false,
+            last_self_seq: std::sync::atomic::AtomicU32::new(0),
+            last_clipboard_seq: std::sync::atomic::AtomicU32::new(0),
+            last_format_hash: parking_lot::Mutex::new(String::new()),
+            last_image_hash: parking_lot::Mutex::new(String::new()),
+        };
+
+        let mut long_text = "x".repeat(3000);
+        long_text.push_str(" deep-needle-token");
+        let created = state
+            .create_item(crate::models::ClipboardItemDraft {
+                title: None,
+                content: long_text,
+                tags: vec!["tagA".to_string()],
+                pinned: false,
+                favorited: false,
+            })
+            .unwrap();
+        let long_id = created.item_id.unwrap();
+        assert_eq!(created.delta.kind, "upsert");
+        assert!(created.delta.upserted[0].content_truncated);
+        assert_eq!(
+            state.search_history_ids("#tagA type:text deep-needle-token", Some(10)),
+            vec![long_id.clone()]
+        );
+
+        let del = state.delete_items(std::slice::from_ref(&long_id), 0);
+        assert_eq!(del.delta.kind, "remove");
+        assert_eq!(del.delta.deleted_ids, vec![long_id]);
+        assert!(state
+            .search_history_ids("deep-needle-token", None)
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_sync_tombstone_merge_respects_concurrent_undo() {
+        use super::merge_post_sync_tombstones;
+        use std::collections::{HashMap, HashSet};
+
+        let mut current_db = HashMap::new();
+        current_db.insert("kept_deleted".to_string(), 5000);
+
+        let mut incoming = HashMap::new();
+        incoming.insert("undone_hash".to_string(), 4000);
+        incoming.insert("remote_deleted".to_string(), 4500);
+
+        let mut restored = HashSet::new();
+        restored.insert("undone_hash".to_string());
+
+        let (merged, skipped) = merge_post_sync_tombstones(current_db, incoming, &restored, 6000);
+        assert!(skipped);
+        assert!(!merged.contains_key("undone_hash"));
+        assert_eq!(merged.get("kept_deleted"), Some(&5000));
+        assert_eq!(merged.get("remote_deleted"), Some(&4500));
+    }
+
+    #[test]
+    fn bump_items_past_tombstones_defeats_peer_tombstones_for_undo_and_backup_import() {
+        use super::bump_items_past_tombstones;
+        use crate::storage::db::compute_dedupe_hash;
+        use std::collections::HashMap;
+
+        let mut undo_item = item("u1", "restored by undo", 1000);
+        let import_victim = item("b1", "previously deleted backup item", 1000);
+        let import_untouched = item("b2", "never deleted backup item", 1000);
+
+        let mut tombs = HashMap::new();
+        tombs.insert(compute_dedupe_hash(&import_victim), 5000);
+
+        // Undo force-bumps even when local tombstone map doesn't contain a peer's tombstone yet.
+        bump_items_past_tombstones(std::slice::from_mut(&mut undo_item), &tombs, 6000, true);
+        assert_eq!(undo_item.timestamp, 6000);
+
+        // Backup import bumps only entries defeated by an existing tombstone.
+        let mut imported = vec![import_victim, import_untouched];
+        bump_items_past_tombstones(&mut imported, &tombs, 4000, false);
+        assert_eq!(imported[0].timestamp, 5001);
+        assert_eq!(imported[1].timestamp, 1000);
+    }
+}

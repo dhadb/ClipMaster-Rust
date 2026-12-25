@@ -577,6 +577,143 @@ where
     })
 }
 
+/// Remove any leftover `<current_exe>.old` binary from a prior portable self-update.
+pub fn cleanup_stale_portable_old_exe() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let old = exe.with_extension(format!(
+        "{}.old",
+        exe.extension().and_then(|e| e.to_str()).unwrap_or("exe")
+    ));
+    if old.exists() {
+        let _ = fs::remove_file(old);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PortableUpdateArgs {
+    parent_pid: u32,
+    target_exe: std::path::PathBuf,
+    relaunch_portable: bool,
+}
+
+fn parse_portable_update_args(args: &[String]) -> Option<PortableUpdateArgs> {
+    let idx = args.iter().position(|a| a == "--apply-portable-update")?;
+    let pid_str = args.get(idx + 1)?;
+    let target_str = args.get(idx + 2)?;
+    let parent_pid = pid_str.parse::<u32>().ok()?;
+    let target_exe = std::path::PathBuf::from(target_str);
+    if !target_str.to_lowercase().ends_with(".exe") {
+        return None;
+    }
+    let relaunch_portable = args.iter().any(|a| a == "--relaunch-portable");
+    Some(PortableUpdateArgs {
+        parent_pid,
+        target_exe,
+        relaunch_portable,
+    })
+}
+
+fn old_backup_path(target_exe: &Path) -> std::path::PathBuf {
+    target_exe.with_extension(format!(
+        "{}.old",
+        target_exe
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("exe")
+    ))
+}
+
+/// Atomically swap `target_exe` with `staged_exe` by renaming the running/old
+/// binary to `.old`, copying the staged binary into place, and rolling back if
+/// the copy fails.
+pub fn apply_portable_binary_swap(staged_exe: &Path, target_exe: &Path) -> Result<(), String> {
+    let old_exe = old_backup_path(target_exe);
+    let mut last_err = String::new();
+    for attempt in 0..10 {
+        if old_exe.exists() {
+            let _ = fs::remove_file(&old_exe);
+        }
+        let renamed = if target_exe.exists() {
+            match fs::rename(target_exe, &old_exe) {
+                Ok(()) => true,
+                Err(e) => {
+                    last_err = format!("rename old exe failed: {e}");
+                    if attempt < 9 {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    continue;
+                }
+            }
+        } else {
+            false
+        };
+        match fs::copy(staged_exe, target_exe) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                last_err = format!("copy new exe failed: {e}");
+                if renamed && old_exe.exists() {
+                    let _ = fs::rename(&old_exe, target_exe);
+                }
+                if attempt < 9 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+#[cfg(windows)]
+fn wait_for_parent_exit(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(handle, 20_000);
+            let _ = CloseHandle(handle);
+        } else {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_parent_exit(_pid: u32) {
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+/// Invoked at the very top of `main()` before Tauri single-instance init.
+/// When launched as `--apply-portable-update <pid> <target_exe> [--relaunch-portable]`,
+/// waits for the old portable process to exit, swaps the binary in place, and
+/// relaunches the updated portable executable.
+pub fn maybe_run_portable_updater_from_args() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(parsed) = parse_portable_update_args(&args) else {
+        return false;
+    };
+    let Ok(self_exe) = std::env::current_exe() else {
+        return true;
+    };
+    if let (Ok(a), Ok(b)) = (self_exe.canonicalize(), parsed.target_exe.canonicalize()) {
+        if a == b {
+            return true;
+        }
+    }
+    wait_for_parent_exit(parsed.parent_pid);
+    if apply_portable_binary_swap(&self_exe, &parsed.target_exe).is_ok() {
+        let mut cmd = std::process::Command::new(&parsed.target_exe);
+        if parsed.relaunch_portable {
+            cmd.arg("--portable");
+        }
+        let _ = cmd.spawn();
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,6 +869,36 @@ mod tests {
         let dir = std::env::temp_dir().join("cm-dl-untrusted-test");
         let err = run_download(&info, &dir, |_| {}).unwrap_err();
         assert!(err.contains("untrusted URL"));
+    }
+
+    #[test]
+    fn parses_portable_update_args_and_swaps_binary() {
+        let args = vec![
+            "new.exe".to_string(),
+            "--apply-portable-update".to_string(),
+            "4242".to_string(),
+            r"D:\Portable\ClipMaster.exe".to_string(),
+            "--relaunch-portable".to_string(),
+        ];
+        let parsed = parse_portable_update_args(&args).expect("parse portable args");
+        assert_eq!(parsed.parent_pid, 4242);
+        assert!(parsed.relaunch_portable);
+        assert!(parse_portable_update_args(&["app.exe".to_string()]).is_none());
+
+        let dir = std::env::temp_dir().join(format!("cm-portable-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let staged = dir.join("staged.exe");
+        let target = dir.join("ClipMaster.exe");
+        fs::write(&staged, b"new-binary-v2.3").unwrap();
+        fs::write(&target, b"old-binary-v2.2").unwrap();
+        apply_portable_binary_swap(&staged, &target).expect("swap binary");
+        assert_eq!(fs::read(&target).unwrap(), b"new-binary-v2.3");
+        assert_eq!(
+            fs::read(old_backup_path(&target)).unwrap(),
+            b"old-binary-v2.2"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     // Live network tests (run manually with `-- --ignored`).

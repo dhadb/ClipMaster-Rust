@@ -346,6 +346,11 @@ impl Database {
                 files,
                 tags,
                 ocr_text,
+                content_truncated: false,
+                content_length: 0,
+                ocr_truncated: false,
+                has_template: false,
+                has_interactive_template: false,
             });
         }
 
@@ -606,6 +611,11 @@ mod tests {
             files: None,
             tags: vec!["dev".to_string()],
             ocr_text: Some("OCR secret invoice 9988".to_string()),
+            content_truncated: false,
+            content_length: 0,
+            ocr_truncated: false,
+            has_template: false,
+            has_interactive_template: false,
         };
         db.upsert_item(&item).unwrap();
 
@@ -684,6 +694,11 @@ mod tests {
             files: None,
             tags: Vec::new(),
             ocr_text: None,
+            content_truncated: false,
+            content_length: 0,
+            ocr_truncated: false,
+            has_template: false,
+            has_interactive_template: false,
         };
 
         let a = make("a", "alpha", 1000);
@@ -747,6 +762,11 @@ mod tests {
             files: None,
             tags: Vec::new(),
             ocr_text: None,
+            content_truncated: false,
+            content_length: 0,
+            ocr_truncated: false,
+            has_template: false,
+            has_interactive_template: false,
         };
 
         db.upsert_item(&make("keep", 1000)).unwrap();

@@ -185,6 +185,11 @@ pub fn parse_import_payload(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.to_string()),
+            content_truncated: false,
+            content_length: 0,
+            ocr_truncated: false,
+            has_template: false,
+            has_interactive_template: false,
         });
     }
 

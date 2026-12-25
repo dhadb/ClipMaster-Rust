@@ -444,6 +444,11 @@ mod tests {
             files: None,
             tags: Vec::new(),
             ocr_text: None,
+            content_truncated: false,
+            content_length: 0,
+            ocr_truncated: false,
+            has_template: false,
+            has_interactive_template: false,
         }
     }
 
