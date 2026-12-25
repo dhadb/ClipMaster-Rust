@@ -4,13 +4,15 @@ pub mod storage;
 pub mod win32;
 
 use crate::core::commands;
+use crate::core::context_paste::resolve_paste_method;
 use crate::core::redactor::{redact_panic_payload, redact_text_localized};
 use crate::core::state::AppState;
 use crate::core::updater;
-use crate::models::{is_english_language, HotkeyStatus, Settings};
+use crate::models::{is_english_language, HotkeyStatus, PasteFeedbackNotice, Settings};
 use crate::win32::clipboard_monitor::start_clipboard_listener;
+use crate::win32::foreground::ForegroundTarget;
 use crate::win32::ocr::OcrWorker;
-use crate::win32::quick_paste::send_targeted_paste;
+use crate::win32::quick_paste::{send_targeted_paste_with_method, PasteOutcome};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -22,6 +24,50 @@ fn normalize_shortcut(raw: &str) -> String {
         .replace("CmdOrCtrl", "Control")
         .trim()
         .to_string()
+}
+
+pub(crate) fn spawn_paste_with_feedback(
+    app: AppHandle,
+    target: ForegroundTarget,
+    method: String,
+    text_for_typing: Option<String>,
+    is_en: bool,
+    delay_ms: u64,
+) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        match send_targeted_paste_with_method(&target, &method, text_for_typing.as_deref()) {
+            PasteOutcome::BlockedByUipi => {
+                let _ = app.emit(
+                    "paste-feedback",
+                    PasteFeedbackNotice {
+                        status: "blocked-uipi".to_string(),
+                        target_app: target.workspace.clone(),
+                        message: if is_en {
+                            "Target runs as Administrator — content copied to clipboard, press Ctrl+V manually.".to_string()
+                        } else {
+                            "目标为管理员窗口，内容已写入剪贴板，请手动 Ctrl+V".to_string()
+                        },
+                    },
+                );
+            }
+            PasteOutcome::SendFailed => {
+                let _ = app.emit(
+                    "paste-feedback",
+                    PasteFeedbackNotice {
+                        status: "send-failed".to_string(),
+                        target_app: target.workspace.clone(),
+                        message: if is_en {
+                            "Auto-paste failed — content is ready in the clipboard.".to_string()
+                        } else {
+                            "自动粘贴失败，内容已写入剪贴板，请手动粘贴".to_string()
+                        },
+                    },
+                );
+            }
+            PasteOutcome::Pasted | PasteOutcome::NoValidTarget => {}
+        }
+    });
 }
 
 pub fn apply_window_vibrancy(window: &WebviewWindow, enabled: bool, theme: &str) {
@@ -189,6 +235,7 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
     let redact_hk = normalize_shortcut(&settings.redact_hotkey);
     let plain_paste_hk = normalize_shortcut(&settings.plain_paste_hotkey);
     let pause_toggle_hk = normalize_shortcut(&settings.pause_toggle_hotkey);
+    let capture_ocr_hk = normalize_shortcut(&settings.capture_ocr_hotkey);
 
     let is_en = is_english_language(&settings.language);
     let main_ok = {
@@ -266,10 +313,16 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
                             if st.write_raw_text_silent(&result.redacted).is_ok() {
                                 let _ = app_handle.emit("redactor-pasted", &result);
                                 if let Some(fg) = target {
-                                    std::thread::spawn(move || {
-                                        std::thread::sleep(std::time::Duration::from_millis(60));
-                                        send_targeted_paste(&fg);
-                                    });
+                                    let method = resolve_paste_method(Some(&fg), &s.context_paste);
+                                    let en = is_english_language(&s.language);
+                                    spawn_paste_with_feedback(
+                                        app_handle.clone(),
+                                        fg,
+                                        method,
+                                        Some(result.redacted.clone()),
+                                        en,
+                                        60,
+                                    );
                                 }
                             }
                         }
@@ -296,10 +349,17 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
                         if !live.trim().is_empty() && st.write_raw_text_silent(&live).is_ok() {
                             let _ = app_handle.emit("plain-pasted", ());
                             if let Some(fg) = target {
-                                std::thread::spawn(move || {
-                                    std::thread::sleep(std::time::Duration::from_millis(60));
-                                    send_targeted_paste(&fg);
-                                });
+                                let s = st.get_settings();
+                                let method = resolve_paste_method(Some(&fg), &s.context_paste);
+                                let en = is_english_language(&s.language);
+                                spawn_paste_with_feedback(
+                                    app_handle.clone(),
+                                    fg,
+                                    method,
+                                    Some(live.clone()),
+                                    en,
+                                    60,
+                                );
                             }
                         }
                     }
@@ -336,6 +396,29 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
         ok
     };
 
+    let capture_ocr_ok = if capture_ocr_hk.is_empty() {
+        false
+    } else {
+        let app_handle = app.clone();
+        let ok = gs
+            .on_shortcut(capture_ocr_hk.as_str(), move |_app, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    let h = app_handle.clone();
+                    std::thread::spawn(move || {
+                        if let Some(st) = h.try_state::<Arc<AppState>>() {
+                            let _ =
+                                commands::images_ocr::start_screen_capture_inner(&h, &st, "ocr");
+                        }
+                    });
+                }
+            })
+            .is_ok();
+        if !ok {
+            conflicts.push(settings.capture_ocr_hotkey.clone());
+        }
+        ok
+    };
+
     HotkeyStatus {
         hotkey: settings.hotkey.clone(),
         hotkey_active: main_ok,
@@ -349,6 +432,8 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
         plain_paste_hotkey_active: plain_paste_ok,
         pause_toggle_hotkey: settings.pause_toggle_hotkey.clone(),
         pause_toggle_hotkey_active: pause_toggle_ok,
+        capture_ocr_hotkey: settings.capture_ocr_hotkey.clone(),
+        capture_ocr_hotkey_active: capture_ocr_ok,
         is_coexistence_mode: settings.hotkey.to_lowercase().starts_with("alt+"),
         conflict_message: if conflicts.is_empty() {
             None
@@ -603,6 +688,7 @@ pub fn run() {
             let fg_handle = handle.clone();
             let on_fg_change =
                 Arc::new(move |target: &crate::win32::foreground::ForegroundTarget| {
+                    crate::core::text_expander::reset_expander_buffer();
                     if let Some(state) = fg_handle.try_state::<Arc<AppState>>() {
                         if state.check_pause_auto_resume(Some(target)) {
                             let _ = fg_handle.emit("privacy-updated", state.get_privacy_state());
@@ -618,11 +704,15 @@ pub fn run() {
             // Start zero-bloat WinRT offline OCR background worker
             let ocr_handle = handle.clone();
             let ocr_state = state.clone();
-            let ocr_worker = OcrWorker::start(Arc::new(move |item_id, text| {
-                if let Some(delta) = ocr_state.set_item_ocr(&item_id, text) {
-                    let _ = ocr_handle.emit("history-delta", &delta);
-                }
-            }));
+            let init_ocr_lang = state.get_settings().ocr_language;
+            let ocr_worker = OcrWorker::start(
+                init_ocr_lang,
+                Arc::new(move |item_id, text| {
+                    if let Some(delta) = ocr_state.set_item_ocr(&item_id, text) {
+                        let _ = ocr_handle.emit("history-delta", &delta);
+                    }
+                }),
+            );
             state.attach_ocr_worker(ocr_worker);
 
             app.manage(state.clone());
@@ -634,6 +724,14 @@ pub fn run() {
             let settings = state.get_settings();
             let hk_status = register_app_hotkeys(&handle, &settings);
             *state.hotkey_status.write() = hk_status;
+
+            if settings.text_expander_enabled {
+                crate::core::text_expander::set_text_expander_enabled(
+                    true,
+                    state.clone(),
+                    handle.clone(),
+                );
+            }
 
             // Configure main window vibrancy & close/blur behavior
             if let Some(win) = app.get_webview_window("main") {
@@ -706,6 +804,7 @@ pub fn run() {
                 .spawn(move || loop {
                     std::thread::sleep(std::time::Duration::from_secs(3));
                     bg_state.flush_expired_image_deletes();
+                    crate::win32::drag_drop::cleanup_expired_drag_temp_files();
                     let rolled = bg_state.refresh_daily_counter();
                     let resumed = bg_state.check_pause_auto_resume(None);
                     if rolled || resumed {
@@ -850,6 +949,14 @@ pub fn run() {
             commands::backup_sync::configure_folder_sync,
             commands::backup_sync::run_folder_sync,
             commands::backup_sync::disable_folder_sync,
+            commands::history::diff_texts,
+            commands::history::start_native_drag,
+            commands::images_ocr::generate_qr_svg,
+            commands::images_ocr::decode_qr_from_item,
+            commands::images_ocr::start_screen_capture,
+            commands::images_ocr::get_capture_preview,
+            commands::images_ocr::complete_screen_capture,
+            commands::images_ocr::cancel_screen_capture,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");

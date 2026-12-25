@@ -16,8 +16,10 @@ fn is_cjk(c: char) -> bool {
     matches!(
         c as u32,
         0x3000..=0x303F
+            | 0x3040..=0x30FF // Hiragana & Katakana
             | 0x3400..=0x4DBF
             | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF // Hangul Syllables
             | 0xF900..=0xFAFF
             | 0xFF00..=0xFFEF
     )
@@ -60,10 +62,31 @@ pub fn clean_cjk_ocr_line(line: &str) -> String {
 }
 
 #[cfg(windows)]
-fn build_best_ocr_engine() -> Result<(OcrEngine, String), String> {
+fn build_best_ocr_engine(preferred_lang: Option<&str>) -> Result<(OcrEngine, String), String> {
     let langs = OcrEngine::AvailableRecognizerLanguages()
         .map_err(|e| format!("Failed to query Windows OCR languages: {e}"))?;
     let count = langs.Size().unwrap_or(0);
+
+    // 0. Honour explicit user-selected language tag when not "auto".
+    if let Some(pref) = preferred_lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+    {
+        let pref_l = pref.to_lowercase();
+        for i in 0..count {
+            if let Ok(lang) = langs.GetAt(i) {
+                let tag = lang
+                    .LanguageTag()
+                    .map(|s| s.to_string_lossy())
+                    .unwrap_or_default();
+                if tag.to_lowercase() == pref_l {
+                    if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&lang) {
+                        return Ok((engine, tag));
+                    }
+                }
+            }
+        }
+    }
 
     // 1. Prefer Simplified Chinese (zh-Hans / zh-CN) which recognizes both Chinese & English/digits cleanly
     for i in 0..count {
@@ -124,7 +147,7 @@ fn build_best_ocr_engine() -> Result<(OcrEngine, String), String> {
 }
 
 #[cfg(windows)]
-pub fn query_ocr_status() -> OcrStatus {
+pub fn query_ocr_status(preferred_lang: Option<&str>) -> OcrStatus {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -139,7 +162,9 @@ pub fn query_ocr_status() -> OcrStatus {
             }
         }
     }
-    let active_language = build_best_ocr_engine().ok().map(|(_, tag)| tag);
+    let active_language = build_best_ocr_engine(preferred_lang)
+        .ok()
+        .map(|(_, tag)| tag);
     OcrStatus {
         available: active_language.is_some(),
         active_language,
@@ -148,7 +173,7 @@ pub fn query_ocr_status() -> OcrStatus {
 }
 
 #[cfg(not(windows))]
-pub fn query_ocr_status() -> OcrStatus {
+pub fn query_ocr_status(_preferred_lang: Option<&str>) -> OcrStatus {
     OcrStatus {
         available: false,
         active_language: None,
@@ -157,14 +182,17 @@ pub fn query_ocr_status() -> OcrStatus {
 }
 
 #[cfg(windows)]
-pub fn recognize_image_bytes(image_bytes: &[u8]) -> Result<String, String> {
+pub fn recognize_image_bytes(
+    image_bytes: &[u8],
+    preferred_lang: Option<&str>,
+) -> Result<String, String> {
     if image_bytes.is_empty() {
         return Ok(String::new());
     }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let (engine, _lang) = build_best_ocr_engine()?;
+    let (engine, _lang) = build_best_ocr_engine(preferred_lang)?;
 
     let stream = InMemoryRandomAccessStream::new()
         .map_err(|e| format!("InMemoryRandomAccessStream failed: {e}"))?;
@@ -310,6 +338,7 @@ pub fn detect_sensitive_boxes_in_image(
     image_bytes: &[u8],
     rules: &RedactorRules,
     is_en: bool,
+    preferred_lang: Option<&str>,
 ) -> Result<Vec<OcrSensitiveRegion>, String> {
     if image_bytes.is_empty() {
         return Ok(Vec::new());
@@ -317,7 +346,7 @@ pub fn detect_sensitive_boxes_in_image(
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let (engine, _lang) = build_best_ocr_engine()?;
+    let (engine, _lang) = build_best_ocr_engine(preferred_lang)?;
 
     let stream = InMemoryRandomAccessStream::new()
         .map_err(|e| format!("InMemoryRandomAccessStream failed: {e}"))?;
@@ -407,12 +436,16 @@ pub fn detect_sensitive_boxes_in_image(
     _image_bytes: &[u8],
     _rules: &RedactorRules,
     _is_en: bool,
+    _preferred_lang: Option<&str>,
 ) -> Result<Vec<OcrSensitiveRegion>, String> {
     Ok(Vec::new())
 }
 
 #[cfg(not(windows))]
-pub fn recognize_image_bytes(_image_bytes: &[u8]) -> Result<String, String> {
+pub fn recognize_image_bytes(
+    _image_bytes: &[u8],
+    _preferred_lang: Option<&str>,
+) -> Result<String, String> {
     Ok(String::new())
 }
 
@@ -424,11 +457,17 @@ pub struct OcrJob {
 #[derive(Clone)]
 pub struct OcrWorker {
     tx: Sender<OcrJob>,
+    preferred_lang: Arc<parking_lot::RwLock<String>>,
 }
 
 impl OcrWorker {
-    pub fn start(on_complete: Arc<dyn Fn(String, String) + Send + Sync>) -> Self {
+    pub fn start(
+        initial_lang: String,
+        on_complete: Arc<dyn Fn(String, String) + Send + Sync>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<OcrJob>();
+        let preferred_lang = Arc::new(parking_lot::RwLock::new(initial_lang));
+        let lang_ref = preferred_lang.clone();
         std::thread::Builder::new()
             .name("clipmaster-ocr-worker".to_string())
             .spawn(move || {
@@ -438,7 +477,8 @@ impl OcrWorker {
                 }
 
                 while let Ok(job) = rx.recv() {
-                    if let Ok(text) = recognize_image_bytes(&job.png_bytes) {
+                    let lang = lang_ref.read().clone();
+                    if let Ok(text) = recognize_image_bytes(&job.png_bytes, Some(&lang)) {
                         let trimmed = text.trim().to_string();
                         if !trimmed.is_empty() {
                             on_complete(job.item_id, trimmed);
@@ -453,7 +493,11 @@ impl OcrWorker {
             })
             .ok();
 
-        Self { tx }
+        Self { tx, preferred_lang }
+    }
+
+    pub fn set_language(&self, lang: &str) {
+        *self.preferred_lang.write() = lang.to_string();
     }
 
     pub fn enqueue(&self, item_id: String, png_bytes: Vec<u8>) {

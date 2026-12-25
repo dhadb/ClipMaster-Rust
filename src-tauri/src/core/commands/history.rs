@@ -1,9 +1,12 @@
+use crate::core::context_paste::resolve_paste_method;
 use crate::core::state::AppState;
+use crate::core::transforms::diff_texts as compute_text_diff;
 use crate::models::{
-    BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft, CopyOptions, CreateItemResult,
-    DeleteItemsResult, HistoryDelta, UpdateItemPatch,
+    is_english_language, BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft, CopyOptions,
+    CreateItemResult, DeleteItemsResult, HistoryDelta, TextDiffResult, UpdateItemPatch,
 };
-use crate::win32::quick_paste::send_targeted_paste;
+use crate::spawn_paste_with_feedback;
+use crate::win32::drag_drop::{drag_temp_dir, start_native_drag_files, start_native_drag_text};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -36,7 +39,7 @@ pub fn copy_to_clipboard(
 ) -> Result<HistoryDelta, String> {
     let opts = options.unwrap_or_default();
     let settings = state.get_settings();
-    let (delta, context_notice) =
+    let (delta, context_notice, typing_text) =
         state.copy_item_to_clipboard(item_id.as_deref(), raw_text.as_deref(), &opts)?;
     if !delta.upserted.is_empty() || !delta.deleted_ids.is_empty() {
         let _ = app.emit("history-delta", &delta);
@@ -52,10 +55,9 @@ pub fn copy_to_clipboard(
             let _ = win.hide();
         }
         if let Some(target) = target {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(55));
-                send_targeted_paste(&target);
-            });
+            let method = resolve_paste_method(Some(&target), &settings.context_paste);
+            let is_en = is_english_language(&settings.language);
+            spawn_paste_with_feedback(app.clone(), target, method, typing_text, is_en, 55);
         }
     } else if settings.hide_after_copy {
         state.foreground.clear_quick_paste_target();
@@ -103,6 +105,7 @@ pub fn update_item_tags(
         &id,
         UpdateItemPatch {
             title: None,
+            trigger_keyword: None,
             content: None,
             tags: Some(tags),
             workspace: None,
@@ -183,4 +186,95 @@ pub fn clear_all_history(app: AppHandle, state: State<'_, Arc<AppState>>) -> His
     let delta = state.clear_history(true);
     let _ = app.emit("history-delta", &delta);
     delta
+}
+
+#[tauri::command]
+pub fn diff_texts(
+    state: State<'_, Arc<AppState>>,
+    left_id: String,
+    right_id: String,
+) -> Result<TextDiffResult, String> {
+    let left = state
+        .get_item_detail(&left_id)
+        .ok_or_else(|| "Left item not found".to_string())?;
+    let right = state
+        .get_item_detail(&right_id)
+        .ok_or_else(|| "Right item not found".to_string())?;
+    let left_label = left.title.clone().unwrap_or_else(|| {
+        left.content
+            .lines()
+            .next()
+            .unwrap_or("A")
+            .chars()
+            .take(36)
+            .collect()
+    });
+    let right_label = right.title.clone().unwrap_or_else(|| {
+        right
+            .content
+            .lines()
+            .next()
+            .unwrap_or("B")
+            .chars()
+            .take(36)
+            .collect()
+    });
+    let left_body = if left.item_type == "image" {
+        left.ocr_text.unwrap_or_default()
+    } else {
+        left.content
+    };
+    let right_body = if right.item_type == "image" {
+        right.ocr_text.unwrap_or_default()
+    } else {
+        right.content
+    };
+    Ok(compute_text_diff(
+        &left_label,
+        &left_body,
+        &right_label,
+        &right_body,
+    ))
+}
+
+#[tauri::command]
+pub fn start_native_drag(state: State<'_, Arc<AppState>>, item_id: String) -> Result<(), String> {
+    let item = state
+        .get_item_detail(&item_id)
+        .ok_or_else(|| "Item not found".to_string())?;
+    if item.item_type == "image" {
+        let img_path = item
+            .image_path
+            .as_deref()
+            .ok_or_else(|| "Image path missing".to_string())?;
+        let png = state
+            .images
+            .read_image_bytes(img_path)
+            .ok_or_else(|| "Failed to read cached image".to_string())?;
+        let dir = drag_temp_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create drag temp dir: {e}"))?;
+        let stem = std::path::Path::new(img_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&item.id);
+        let safe_stem: String = stem
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(64)
+            .collect();
+        let temp_file = dir.join(format!("clip-{safe_stem}.png"));
+        std::fs::write(&temp_file, &png)
+            .map_err(|e| format!("Failed to write temp drag image: {e}"))?;
+        return start_native_drag_files(vec![temp_file.to_string_lossy().into_owned()]);
+    }
+    if item.item_type == "file-list" {
+        if let Some(files) = item.files {
+            if !files.is_empty() {
+                return start_native_drag_files(files);
+            }
+        }
+    }
+    start_native_drag_text(item.content)
 }

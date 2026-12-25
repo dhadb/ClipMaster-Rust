@@ -78,6 +78,8 @@ fn sanitize_inbound_sync_items(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> 
                 item.item_type = "text".to_string();
             }
             item.title = normalize_title(item.title.as_deref());
+            item.trigger_keyword =
+                crate::models::normalize_trigger_keyword(item.trigger_keyword.as_deref());
             item.tags = normalize_tags(&item.tags);
             item.workspace = normalize_workspace(item.workspace.as_deref());
             item.image_path = None;
@@ -444,6 +446,7 @@ mod tests {
             files: None,
             tags: Vec::new(),
             ocr_text: None,
+            trigger_keyword: None,
             content_truncated: false,
             content_length: 0,
             ocr_truncated: false,

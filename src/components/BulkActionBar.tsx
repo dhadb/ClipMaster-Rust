@@ -1,9 +1,26 @@
 import React, { useState } from 'react'
-import { CheckSquare, Heart, Pin, Tag, Trash2, X, Zap } from 'lucide-react'
+import {
+  CheckSquare,
+  ChevronDown,
+  ClipboardCopy,
+  GitCompare,
+  Heart,
+  Pin,
+  Tag,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { useI18n } from '@/i18n'
 import { useTx } from '@/lib/text'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 
 const BulkActionBar: React.FC = () => {
@@ -13,6 +30,8 @@ const BulkActionBar: React.FC = () => {
   const clearSelection = useClipboardStore((s) => s.clearSelection)
   const batchUpdateItems = useClipboardStore((s) => s.batchUpdateItems)
   const startPasteQueue = useClipboardStore((s) => s.startPasteQueue)
+  const mergeCopyItems = useClipboardStore((s) => s.mergeCopyItems)
+  const setDiffItemIds = useClipboardStore((s) => s.setDiffItemIds)
   const deleteItems = useClipboardStore((s) => s.deleteItems)
   const notify = useClipboardStore((s) => s.notify)
   const { t } = useI18n()
@@ -88,6 +107,57 @@ const BulkActionBar: React.FC = () => {
           <Zap className="h-3 w-3" />
           <span>{tx('开启连填', 'Auto-Fill Queue')}</span>
         </Button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="secondary" size="xs" disabled={selectedIds.length === 0}>
+              <ClipboardCopy className="h-3 w-3" />
+              <span>{tx('合并复制', 'Merge Copy')}</span>
+              <ChevronDown className="h-3 w-3 opacity-65" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {(
+              [
+                { id: 'newline', zh: '按换行拼接 (\\n)', en: 'Join with newline' },
+                { id: 'blank-line', zh: '按空行拼接 (\\n\\n)', en: 'Join with blank line' },
+                { id: 'comma', zh: '按逗号拼接 (, )', en: 'Join with comma' },
+                { id: 'markdown-list', zh: 'Markdown 列表 (- )', en: 'Markdown list' },
+              ] as const
+            ).map((opt) => (
+              <DropdownMenuItem
+                key={opt.id}
+                onSelect={() => {
+                  void mergeCopyItems(selectedIds, opt.id).then((ok) => {
+                    if (ok) {
+                      notify(
+                        tx(
+                          `已合并复制 ${selectedIds.length} 条记录`,
+                          `Merged & copied ${selectedIds.length} item(s)`,
+                        ),
+                        'success',
+                      )
+                    }
+                  })
+                }}
+              >
+                {tx(opt.zh, opt.en)}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        {selectedIds.length === 2 && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            onClick={() => setDiffItemIds([selectedIds[0], selectedIds[1]])}
+          >
+            <GitCompare className="h-3 w-3" />
+            <span>{tx('双条对比', 'Diff (2)')}</span>
+          </Button>
+        )}
 
         <Button
           type="button"

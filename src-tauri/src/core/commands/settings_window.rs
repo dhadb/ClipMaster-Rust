@@ -59,10 +59,25 @@ pub fn update_settings(
         || old.redact_hotkey != next.redact_hotkey
         || old.plain_paste_hotkey != next.plain_paste_hotkey
         || old.pause_toggle_hotkey != next.pause_toggle_hotkey
+        || old.capture_ocr_hotkey != next.capture_ocr_hotkey
     {
         let status = register_app_hotkeys(&app, &next);
         *state.hotkey_status.write() = status.clone();
         let _ = app.emit("hotkey-status-changed", &status);
+    }
+
+    if old.ocr_language != next.ocr_language {
+        if let Some(worker) = state.ocr_worker.read().as_ref() {
+            worker.set_language(&next.ocr_language);
+        }
+    }
+
+    if old.text_expander_enabled != next.text_expander_enabled {
+        crate::core::text_expander::set_text_expander_enabled(
+            next.text_expander_enabled,
+            state.inner().clone(),
+            app.clone(),
+        );
     }
 
     if old.auto_start != next.auto_start {
@@ -370,6 +385,10 @@ pub fn export_diagnostics(
     raw.push_str(&format!(
         "  pause_toggle={} active={}\n",
         hk.pause_toggle_hotkey, hk.pause_toggle_hotkey_active
+    ));
+    raw.push_str(&format!(
+        "  capture_ocr={} active={}\n",
+        hk.capture_ocr_hotkey, hk.capture_ocr_hotkey_active
     ));
     if let Some(msg) = &hk.conflict_message {
         raw.push_str(&format!("  conflict={msg}\n"));

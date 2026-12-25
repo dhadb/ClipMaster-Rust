@@ -243,4 +243,16 @@ describe('search & helpers', () => {
     removeSearchDocument(idx, '1')
     expect(searchClipboardIndex(idx, 'git').has('1')).toBe(false)
   })
+
+  it('indexes triggerKeyword and supports has:trigger', () => {
+    const withTrigger: ClipboardItem = {
+      ...sampleItems[3],
+      id: 'trig-1',
+      triggerKeyword: ';review',
+    }
+    const idx = createClipboardSearchIndex([sampleItems[0], withTrigger])
+    expect(searchClipboardIndex(idx, 'has:trigger').has('trig-1')).toBe(true)
+    expect(searchClipboardIndex(idx, 'has:trigger').has('1')).toBe(false)
+    expect(searchClipboardIndex(idx, ';review').has('trig-1')).toBe(true)
+  })
 })

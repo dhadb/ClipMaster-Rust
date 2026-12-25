@@ -1,5 +1,6 @@
 pub mod datetime;
 pub mod decode;
+pub mod diff;
 pub mod json_codegen;
 pub mod smart_actions;
 pub mod text_format;
@@ -7,6 +8,7 @@ pub mod url;
 
 pub use datetime::*;
 pub use decode::*;
+pub use diff::*;
 pub use json_codegen::*;
 pub use smart_actions::*;
 pub use text_format::*;

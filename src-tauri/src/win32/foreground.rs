@@ -5,11 +5,13 @@ use std::sync::{Arc, OnceLock};
 #[cfg(windows)]
 use windows::core::PWSTR;
 #[cfg(windows)]
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+#[cfg(windows)]
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 #[cfg(windows)]
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 #[cfg(windows)]
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -28,6 +30,8 @@ pub struct ForegroundTarget {
     pub application_key: String,
     pub workspace: String,
     pub captured_at: i64,
+    #[serde(default)]
+    pub is_elevated: bool,
 }
 
 fn friendly_workspace_name(app_key: &str, raw_name: &str) -> String {
@@ -112,7 +116,38 @@ pub fn is_clipmaster_target(target: &ForegroundTarget) -> bool {
 }
 
 #[cfg(windows)]
-fn query_process_name(pid: u32) -> Option<String> {
+unsafe fn is_token_elevated(process: HANDLE) -> bool {
+    let mut token = HANDLE(std::ptr::null_mut());
+    if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_err() {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut ret_len = 0u32;
+    let ok = GetTokenInformation(
+        token,
+        TokenElevation,
+        Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+        std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+        &mut ret_len,
+    )
+    .is_ok();
+    let _ = CloseHandle(token);
+    ok && elevation.TokenIsElevated != 0
+}
+
+#[cfg(windows)]
+pub fn is_current_process_elevated() -> bool {
+    static CACHED: OnceLock<bool> = OnceLock::new();
+    *CACHED.get_or_init(|| unsafe { is_token_elevated(GetCurrentProcess()) })
+}
+
+#[cfg(not(windows))]
+pub fn is_current_process_elevated() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn query_process_info(pid: u32) -> Option<(String, bool)> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = vec![0u16; 512];
@@ -124,6 +159,7 @@ fn query_process_name(pid: u32) -> Option<String> {
             &mut len,
         )
         .is_ok();
+        let elevated = is_token_elevated(handle);
         let _ = CloseHandle(handle);
         if !ok || len == 0 {
             return None;
@@ -133,7 +169,7 @@ fn query_process_name(pid: u32) -> Option<String> {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(&full);
-        normalize_source_application(file_name)
+        normalize_source_application(file_name).map(|name| (name, elevated))
     }
 }
 
@@ -149,7 +185,7 @@ pub fn sample_foreground_hwnd(hwnd: HWND) -> Option<ForegroundTarget> {
     if pid == 0 {
         return None;
     }
-    let process_name = query_process_name(pid)?;
+    let (process_name, is_elevated) = query_process_info(pid)?;
     let application_key = process_name.to_lowercase();
     let workspace = friendly_workspace_name(&application_key, &process_name);
     let now = chrono::Utc::now().timestamp_millis();
@@ -160,6 +196,7 @@ pub fn sample_foreground_hwnd(hwnd: HWND) -> Option<ForegroundTarget> {
         application_key,
         workspace,
         captured_at: now,
+        is_elevated,
     })
 }
 

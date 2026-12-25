@@ -1,11 +1,18 @@
-import React from 'react'
-import { FolderOpen, ScanText } from 'lucide-react'
+import React, { useState } from 'react'
+import { FolderOpen, Plus, ScanText, Trash2 } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
-import type { IdePathMode, Settings } from '@/types/clipboard'
+import type {
+  AppPasteRule,
+  CustomContextRule,
+  IdePathMode,
+  PasteMethod,
+  Settings,
+} from '@/types/clipboard'
 import { useTx } from '@/lib/text'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -24,8 +31,85 @@ interface Props {
 const SmartPipelinesTab: React.FC<Props> = ({ patch }) => {
   const settings = useClipboardStore((s) => s.settings)
   const ocrStatus = useClipboardStore((s) => s.ocrStatus)
+  const setOcrStatus = useClipboardStore((s) => s.setOcrStatus)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
+
+  const [pasteAppDraft, setPasteAppDraft] = useState('')
+  const [pasteMethodDraft, setPasteMethodDraft] = useState<PasteMethod>('ctrl-shift-v')
+  const [ctxNameDraft, setCtxNameDraft] = useState('')
+  const [ctxAppDraft, setCtxAppDraft] = useState('')
+  const [ctxStripRich, setCtxStripRich] = useState(true)
+  const [ctxCleanPdf, setCtxCleanPdf] = useState(false)
+  const [ctxPathMode, setCtxPathMode] = useState<IdePathMode>('off')
+
+  const appPasteRules = settings.contextPaste.appPasteRules ?? []
+  const customRules = settings.contextPaste.customRules ?? []
+
+  const addAppPasteRule = () => {
+    const appPattern = pasteAppDraft
+      .trim()
+      .toLowerCase()
+      .replace(/\.exe$/, '')
+    if (!appPattern) return
+    const next: AppPasteRule = {
+      id: `ap-${Date.now()}`,
+      appPattern,
+      pasteMethod: pasteMethodDraft,
+      enabled: true,
+    }
+    patch({
+      contextPaste: {
+        ...settings.contextPaste,
+        appPasteRules: [...appPasteRules, next],
+      },
+    })
+    setPasteAppDraft('')
+  }
+
+  const removeAppPasteRule = (id: string) => {
+    patch({
+      contextPaste: {
+        ...settings.contextPaste,
+        appPasteRules: appPasteRules.filter((r) => r.id !== id),
+      },
+    })
+  }
+
+  const addCustomContextRule = () => {
+    const name = ctxNameDraft.trim()
+    const appPattern = ctxAppDraft
+      .trim()
+      .toLowerCase()
+      .replace(/\.exe$/, '')
+    if (!name || !appPattern) return
+    const next: CustomContextRule = {
+      id: `cc-${Date.now()}`,
+      name,
+      appPattern,
+      stripRich: ctxStripRich,
+      cleanPdf: ctxCleanPdf,
+      idePathMode: ctxPathMode,
+      enabled: true,
+    }
+    patch({
+      contextPaste: {
+        ...settings.contextPaste,
+        customRules: [...customRules, next],
+      },
+    })
+    setCtxNameDraft('')
+    setCtxAppDraft('')
+  }
+
+  const removeCustomContextRule = (id: string) => {
+    patch({
+      contextPaste: {
+        ...settings.contextPaste,
+        customRules: customRules.filter((r) => r.id !== id),
+      },
+    })
+  }
 
   return (
     <div className="space-y-5 animate-in fade-in-0 duration-150">
@@ -55,6 +139,41 @@ const SmartPipelinesTab: React.FC<Props> = ({ patch }) => {
               : tx('未检测到语言包', 'Unavailable')}
           </Badge>
           <Switch checked={settings.ocrEnabled} onCheckedChange={(v) => patch({ ocrEnabled: v })} />
+        </SettingRow>
+
+        <SettingRow
+          title={tx('OCR 识别语言', 'OCR language')}
+          description={tx(
+            '选择 Windows 已安装的 OCR 语言包（支持繁中/日/韩/纯英文）',
+            'Pick an installed Windows OCR language pack',
+          )}
+        >
+          <Select
+            value={settings.ocrLanguage || 'auto'}
+            onValueChange={(v) => {
+              patch({ ocrLanguage: v })
+              if (isTauriRuntime()) {
+                setTimeout(() => {
+                  void clipmasterAPI
+                    .getOcrStatus()
+                    .then((st) => setOcrStatus(st))
+                    .catch(() => {})
+                }, 150)
+              }
+            }}
+          >
+            <SelectTrigger className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">{tx('自动（优先简中）', 'Auto (zh-Hans first)')}</SelectItem>
+              {(ocrStatus?.availableLanguages ?? []).map((lang) => (
+                <SelectItem key={lang} value={lang}>
+                  {lang}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingRow>
 
         <SettingRow
@@ -259,6 +378,172 @@ const SmartPipelinesTab: React.FC<Props> = ({ patch }) => {
             )}
           </>
         )}
+      </SectionBlock>
+
+      <SectionBlock title={tx('全局文本扩展（Snippet Expander）', 'Global Text Expander')}>
+        <SettingRow
+          title={tx('启用触发词自动退格展开', 'Expand trigger keywords anywhere')}
+          description={tx(
+            '在任意应用中键入触发词（如 ;email、;sig）自动退格并展开动态模板；密码框、黑名单与管理员窗口自动静默禁用',
+            'Type a trigger like ;email in any app to replace it with a rendered template. Disabled in blocked/elevated apps.',
+          )}
+        >
+          <Switch
+            checked={settings.textExpanderEnabled}
+            onCheckedChange={(v) => patch({ textExpanderEnabled: v })}
+          />
+        </SettingRow>
+      </SectionBlock>
+
+      <SectionBlock title={tx('按进程自定义粘贴方式（终端 / 远程桌面）', 'Per-App Paste Methods')}>
+        <div className="p-4 space-y-2.5">
+          <div className="text-[11.5px] text-muted-foreground">
+            {tx(
+              '为 Mintty、PuTTY、远程桌面或禁粘贴输入框指定粘贴方式；遇到管理员提权窗口会自动提示手动粘贴',
+              'Override Ctrl+V for terminals, RDP, or restricted inputs. Elevated targets show a UIPI notice.',
+            )}
+          </div>
+          {appPasteRules.length > 0 && (
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {appPasteRules.map((rule) => (
+                <div
+                  key={rule.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <code className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[11px]">
+                      {rule.appPattern}
+                    </code>
+                    <Badge variant="subtle" className="font-mono text-[10.5px]">
+                      {rule.pasteMethod}
+                    </Badge>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => removeAppPasteRule(rule.id)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={pasteAppDraft}
+              onChange={(e) => setPasteAppDraft(e.target.value)}
+              placeholder={tx('进程名，如 mintty / putty', 'Process name, e.g. mintty')}
+              className="h-8 flex-1 min-w-[160px] font-mono text-[11.5px]"
+            />
+            <Select
+              value={pasteMethodDraft}
+              onValueChange={(v) => setPasteMethodDraft(v as PasteMethod)}
+            >
+              <SelectTrigger className="w-40 h-8">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ctrl-v">Ctrl+V</SelectItem>
+                <SelectItem value="ctrl-shift-v">Ctrl+Shift+V</SelectItem>
+                <SelectItem value="shift-insert">Shift+Insert</SelectItem>
+                <SelectItem value="type-as-keys">{tx('模拟键入', 'Type-as-Keys')}</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button type="button" variant="secondary" size="sm" onClick={addAppPasteRule}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>{tx('添加规则', 'Add')}</span>
+            </Button>
+          </div>
+        </div>
+      </SectionBlock>
+
+      <SectionBlock title={tx('自定义上下文粘贴规则', 'Custom Context Rules')}>
+        <div className="p-4 space-y-2.5">
+          {customRules.length > 0 && (
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {customRules.map((rule) => (
+                <div
+                  key={rule.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="font-medium text-foreground">{rule.name}</span>
+                    <code className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10.5px]">
+                      {rule.appPattern}
+                    </code>
+                    {rule.stripRich && <Badge variant="subtle">{tx('去格式', 'Plain')}</Badge>}
+                    {rule.cleanPdf && <Badge variant="subtle">{tx('修断行', 'PDF')}</Badge>}
+                    {rule.idePathMode !== 'off' && (
+                      <Badge variant="subtle" className="font-mono text-[10px]">
+                        {rule.idePathMode}
+                      </Badge>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => removeCustomContextRule(rule.id)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Input
+              value={ctxNameDraft}
+              onChange={(e) => setCtxNameDraft(e.target.value)}
+              placeholder={tx('规则名称，如 内网终端', 'Rule name')}
+              className="h-8 text-[12px]"
+            />
+            <Input
+              value={ctxAppDraft}
+              onChange={(e) => setCtxAppDraft(e.target.value)}
+              placeholder={tx('进程匹配，如 mobaxterm', 'Process key, e.g. mobaxterm')}
+              className="h-8 font-mono text-[11.5px]"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-3 pt-0.5">
+            <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px]">
+              <Checkbox
+                checked={ctxStripRich}
+                onCheckedChange={(v) => setCtxStripRich(Boolean(v))}
+              />
+              <span>{tx('剥离富文本', 'Strip rich text')}</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px]">
+              <Checkbox checked={ctxCleanPdf} onCheckedChange={(v) => setCtxCleanPdf(Boolean(v))} />
+              <span>{tx('清理 PDF 断行', 'Clean PDF breaks')}</span>
+            </label>
+            <Select value={ctxPathMode} onValueChange={(v) => setCtxPathMode(v as IdePathMode)}>
+              <SelectTrigger className="w-32 h-7 text-[11.5px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">{tx('路径不转换', 'Path: off')}</SelectItem>
+                <SelectItem value="forward-slash">{tx('转为 /', 'Forward /')}</SelectItem>
+                <SelectItem value="quoted">{tx('加双引号', 'Quoted')}</SelectItem>
+                <SelectItem value="forward-slash-quoted">
+                  {tx('/ + 双引号', '/ + Quoted')}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="ml-auto"
+              onClick={addCustomContextRule}
+            >
+              <Plus className="h-3 w-3" />
+              <span>{tx('新增上下文规则', 'Add rule')}</span>
+            </Button>
+          </div>
+        </div>
       </SectionBlock>
 
       <SectionBlock title={tx('复制即处理自动化', 'On-Copy Automation')}>

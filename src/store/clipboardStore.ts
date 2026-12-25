@@ -88,6 +88,9 @@ export const defaultSettings: Settings = {
   updateCheckIntervalHours: 24,
   vibrancyEnabled: true,
   ocrEnabled: true,
+  ocrLanguage: 'auto',
+  textExpanderEnabled: false,
+  captureOcrHotkey: '',
   redactorRules: {
     privateKeys: true,
     jwt: true,
@@ -110,6 +113,8 @@ export const defaultSettings: Settings = {
     markdownAssetsDir: '',
     markdownLinkPrefix: 'assets/',
     smartRanking: true,
+    appPasteRules: [],
+    customRules: [],
   },
   autoCleanUrls: false,
   legacyBannerDismissed: false,
@@ -204,6 +209,8 @@ interface ClipboardStore {
   smartActionItemId: string | null
   redactorModalItemId: string | null
   imageRedactorItemId: string | null
+  diffItemIds: [string, string] | null
+  qrModalText: string | null
   pendingTemplatePrompt: { itemId: string; options?: CopyOptions } | null
   activeTarget: ForegroundTarget | null
   contextBypassOnce: boolean
@@ -248,6 +255,8 @@ interface ClipboardStore {
   setSmartActionItemId: (id: string | null) => void
   setRedactorModalItemId: (id: string | null) => void
   setImageRedactorItemId: (id: string | null) => void
+  setDiffItemIds: (ids: [string, string] | null) => void
+  setQrModalText: (text: string | null) => void
   setPendingTemplatePrompt: (prompt: { itemId: string; options?: CopyOptions } | null) => void
   setActiveTarget: (target: ForegroundTarget | null) => void
   setContextBypassOnce: (bypass: boolean) => void
@@ -285,8 +294,13 @@ interface ClipboardStore {
   addItem: (draft: ClipboardItemDraft) => Promise<{ itemId: string | null; created: boolean }>
   updateItem: (id: string, content: string, tags: string[]) => Promise<void>
   updateItemTitle: (id: string, title: string) => Promise<void>
+  updateItemTrigger: (id: string, triggerKeyword: string) => Promise<void>
   updateItemTags: (id: string, tags: string[]) => Promise<void>
   updateItemWorkspace: (id: string, workspace: string) => Promise<void>
+  mergeCopyItems: (
+    ids: string[],
+    mode: 'newline' | 'blank-line' | 'comma' | 'markdown-list',
+  ) => Promise<boolean>
   togglePin: (id: string) => Promise<void>
   toggleFavorite: (id: string) => Promise<void>
   batchUpdateItems: (ids: string[], patch: BatchUpdateItemPatch) => Promise<void>
@@ -341,6 +355,8 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   smartActionItemId: null,
   redactorModalItemId: null,
   imageRedactorItemId: null,
+  diffItemIds: null,
+  qrModalText: null,
   pendingTemplatePrompt: null,
   activeTarget: null,
   contextBypassOnce: false,
@@ -590,6 +606,8 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setSmartActionItemId: (smartActionItemId) => set({ smartActionItemId }),
   setRedactorModalItemId: (redactorModalItemId) => set({ redactorModalItemId }),
   setImageRedactorItemId: (imageRedactorItemId) => set({ imageRedactorItemId }),
+  setDiffItemIds: (diffItemIds) => set({ diffItemIds }),
+  setQrModalText: (qrModalText) => set({ qrModalText }),
   setPendingTemplatePrompt: (pendingTemplatePrompt) => set({ pendingTemplatePrompt }),
   setContextBypassOnce: (contextBypassOnce) => set({ contextBypassOnce }),
   setOcrStatus: (ocrStatus) => set({ ocrStatus }),
@@ -924,6 +942,32 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return
     const delta = await clipmasterAPI.updateItem(id, { title })
     get().applyHistoryDelta(delta)
+  },
+
+  updateItemTrigger: async (id, triggerKeyword) => {
+    if (!isTauriRuntime()) return
+    const delta = await clipmasterAPI.updateItem(id, { triggerKeyword })
+    get().applyHistoryDelta(delta)
+  },
+
+  mergeCopyItems: async (ids, mode) => {
+    if (ids.length === 0) return false
+    const { history, ensureItemDetail, copyRawText } = get()
+    const parts: string[] = []
+    for (const id of ids) {
+      const summary = history.find((i) => i.id === id)
+      if (!summary) continue
+      const full = summary.contentTruncated ? (await ensureItemDetail(id)) || summary : summary
+      const text = full.type === 'image' ? full.ocrText?.trim() || '' : full.content
+      if (text) parts.push(text)
+    }
+    if (parts.length === 0) return false
+    let merged = ''
+    if (mode === 'blank-line') merged = parts.join('\n\n')
+    else if (mode === 'comma') merged = parts.join(', ')
+    else if (mode === 'markdown-list') merged = parts.map((p) => `- ${p}`).join('\n')
+    else merged = parts.join('\n')
+    return copyRawText(merged)
   },
 
   updateItemTags: async (id, tags) => {

@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useMemo } from 'react'
+import React, { memo, useCallback, useMemo, useRef } from 'react'
 import {
   Check,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
 import { formatDistanceToNow } from 'date-fns'
 import { enUS, zhCN } from 'date-fns/locale'
 import { useClipboardStore } from '@/store/clipboardStore'
+import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
 import { useNowTick } from '@/lib/useNowTick'
 import {
   getHighlightIndexes,
@@ -139,6 +140,43 @@ const ClipboardItemCard: React.FC<Props> = memo(
       [item.type, item.ocrText, item.files, item.content, t],
     )
 
+    const dragStartRef = useRef<{ x: number; y: number } | null>(null)
+    const dragFiredRef = useRef(false)
+
+    const handlePointerDown = useCallback(
+      (e: React.PointerEvent) => {
+        if (e.button !== 0 || selectionMode) return
+        const el = e.target as HTMLElement | null
+        if (el?.closest('button, input, textarea, a')) return
+        dragStartRef.current = { x: e.clientX, y: e.clientY }
+        dragFiredRef.current = false
+      },
+      [selectionMode],
+    )
+
+    const handlePointerMove = useCallback(
+      (e: React.PointerEvent) => {
+        const start = dragStartRef.current
+        if (!start || dragFiredRef.current) return
+        if ((e.buttons & 1) === 0) {
+          dragStartRef.current = null
+          return
+        }
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= 8) {
+          dragFiredRef.current = true
+          dragStartRef.current = null
+          if (isTauriRuntime()) {
+            void clipmasterAPI.startNativeDrag(item.id).catch(() => {})
+          }
+        }
+      },
+      [item.id],
+    )
+
+    const clearDrag = useCallback(() => {
+      dragStartRef.current = null
+    }, [])
+
     const handleClick = useCallback(
       (e: React.MouseEvent) => {
         if (selectionMode || e.ctrlKey || e.metaKey) {
@@ -200,6 +238,11 @@ const ClipboardItemCard: React.FC<Props> = memo(
       <div
         role="option"
         aria-selected={isSelected}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={clearDrag}
+        onPointerCancel={clearDrag}
+        onPointerLeave={clearDrag}
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         onContextMenu={(e) => {
@@ -314,6 +357,12 @@ const ClipboardItemCard: React.FC<Props> = memo(
               {isTemplate && (
                 <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary shrink-0">
                   {tx('模板', 'TPL')}
+                </span>
+              )}
+
+              {item.triggerKeyword && (
+                <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary shrink-0">
+                  {item.triggerKeyword}
                 </span>
               )}
 
