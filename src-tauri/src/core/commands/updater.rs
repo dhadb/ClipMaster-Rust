@@ -45,6 +45,9 @@ pub fn launch_installer(
     state: State<'_, Arc<AppState>>,
     path: String,
 ) -> Result<(), String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let canonical = std::path::Path::new(&path)
         .canonicalize()
         .map_err(|_| "installer file not found".to_string())?;

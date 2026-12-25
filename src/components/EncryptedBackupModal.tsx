@@ -83,6 +83,9 @@ const EncryptedBackupModal: React.FC<EncryptedBackupModalProps> = ({ mode, onClo
     try {
       const res = await clipmasterAPI.importEncryptedBackup(src, passphrase, importMode)
       applyHistoryDelta(res.delta)
+      if (useClipboardStore.getState().appLockStatus?.vaultUnlocked ?? true) {
+        void useClipboardStore.getState().loadVaultItems()
+      }
       void refreshStorageHealth()
       notify(
         tx(`已从加密备份恢复 ${res.imported} 条记录`, `Restored ${res.imported} item(s)`),

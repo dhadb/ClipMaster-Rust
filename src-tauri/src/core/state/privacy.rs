@@ -286,13 +286,21 @@ impl AppState {
     }
 
     pub fn lock_app_now(&self) -> AppLockStatus {
-        let s = self.settings.read();
-        if s.app_lock_enabled {
-            let mut rt = self.lock_runtime.write();
-            rt.app_locked = !s.app_lock_vault_only;
-            rt.vault_unlocked = false;
+        let enabled = {
+            let s = self.settings.read();
+            if s.app_lock_enabled {
+                let mut rt = self.lock_runtime.write();
+                rt.app_locked = !s.app_lock_vault_only;
+                rt.vault_unlocked = false;
+                true
+            } else {
+                false
+            }
+        };
+        if enabled {
+            self.paste_queue.stop();
+            crate::win32::drag_drop::purge_all_drag_temp_files();
         }
-        drop(s);
         self.get_app_lock_status()
     }
 
@@ -309,21 +317,28 @@ impl AppState {
             return false;
         }
         let now = chrono::Utc::now().timestamp_millis();
-        let mut rt = self.lock_runtime.write();
-        let already_locked = if vault_only {
-            !rt.vault_unlocked
-        } else {
-            rt.app_locked && !rt.vault_unlocked
+        let locked = {
+            let mut rt = self.lock_runtime.write();
+            let already_locked = if vault_only {
+                !rt.vault_unlocked
+            } else {
+                rt.app_locked && !rt.vault_unlocked
+            };
+            if already_locked {
+                false
+            } else if now.saturating_sub(rt.last_activity_ms) >= (idle_mins as i64) * 60_000 {
+                rt.app_locked = !vault_only;
+                rt.vault_unlocked = false;
+                true
+            } else {
+                false
+            }
         };
-        if already_locked {
-            return false;
+        if locked {
+            self.paste_queue.stop();
+            crate::win32::drag_drop::purge_all_drag_temp_files();
         }
-        if now.saturating_sub(rt.last_activity_ms) >= (idle_mins as i64) * 60_000 {
-            rt.app_locked = !vault_only;
-            rt.vault_unlocked = false;
-            return true;
-        }
-        false
+        locked
     }
 
     pub fn unlock_app(&self, method: &str, pin: Option<String>) -> Result<AppLockStatus, String> {

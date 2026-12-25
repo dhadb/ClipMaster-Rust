@@ -87,7 +87,9 @@ const ClipboardStackBar: React.FC = () => {
   // Priority 2: Manual Paste Stack with 1-click upgrade to Auto-Advance
   if (stackIds.length === 0) return null
 
-  const nextItem = history.find((i) => i.id === stackIds[0])
+  const nextItem =
+    history.find((i) => i.id === stackIds[0]) ??
+    useClipboardStore.getState().vaultItems.find((i) => i.id === stackIds[0])
 
   return (
     <div className="mx-3.5 mt-2.5 flex items-center justify-between gap-3 rounded-lg border border-primary/25 bg-primary/[0.07] px-3 py-1.5 shrink-0 animate-in fade-in-0">

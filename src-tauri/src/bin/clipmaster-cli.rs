@@ -210,7 +210,7 @@ fn cmd_list(args: &[String]) -> Result<(), String> {
                 .collect();
             println!(
                 "[{}] ({}) {}",
-                &it.id[..it.id.len().min(8)],
+                it.id.chars().take(8).collect::<String>(),
                 it.item_type,
                 preview
             );
@@ -282,7 +282,7 @@ fn cmd_search(args: &[String]) -> Result<(), String> {
                 .collect();
             println!(
                 "[{}] ({}) {}",
-                &it.id[..it.id.len().min(8)],
+                it.id.chars().take(8).collect::<String>(),
                 it.item_type,
                 preview
             );

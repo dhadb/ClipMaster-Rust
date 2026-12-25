@@ -274,6 +274,8 @@ pub fn import_encrypted_backup_from_bytes(
             item.item_type = "text".to_string();
         }
         item.title = normalize_title(item.title.as_deref());
+        item.trigger_keyword =
+            crate::models::normalize_trigger_keyword(item.trigger_keyword.as_deref());
         item.tags = normalize_tags(&item.tags);
         item.workspace = normalize_workspace(item.workspace.as_deref());
         if item.html.as_ref().is_some_and(|h| h.len() > MAX_TEXT_BYTES) {

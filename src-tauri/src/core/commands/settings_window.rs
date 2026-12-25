@@ -150,6 +150,9 @@ pub fn pause_monitoring(
     mode: String,
     minutes: Option<i64>,
 ) -> PrivacyState {
+    if state.is_full_app_locked() {
+        return state.get_privacy_state();
+    }
     let ps = state.pause_monitoring(&mode, minutes);
     let _ = app.emit("privacy-updated", &ps);
     ps
@@ -157,6 +160,9 @@ pub fn pause_monitoring(
 
 #[tauri::command]
 pub fn resume_monitoring(app: AppHandle, state: State<'_, Arc<AppState>>) -> PrivacyState {
+    if state.is_full_app_locked() {
+        return state.get_privacy_state();
+    }
     let ps = state.resume_monitoring();
     let _ = app.emit("privacy-updated", &ps);
     ps
@@ -208,8 +214,15 @@ pub fn is_allowed_reveal_path(
     }) {
         return true;
     }
-    if std::path::Path::new(trimmed).exists() && images.resolve_safe_path(trimmed).is_some() {
-        return true;
+    if let Some(target) = images.resolve_safe_path(trimmed) {
+        if history.iter().any(|item| {
+            item.image_path
+                .as_deref()
+                .and_then(|p| images.resolve_safe_path(p))
+                .is_some_and(|p| p == target)
+        }) {
+            return true;
+        }
     }
     if let (Ok(canon_candidate), Ok(canon_updates)) = (
         std::fs::canonicalize(trimmed),
@@ -271,6 +284,16 @@ pub(crate) fn apply_restored_settings_effects(app: &AppHandle, settings: &Settin
         apply_window_vibrancy(&win, settings.vibrancy_enabled, &settings.theme);
     }
     refresh_tray(app, &settings.language);
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        if let Some(worker) = state.ocr_worker.read().as_ref() {
+            worker.set_language(&settings.ocr_language);
+        }
+        crate::core::text_expander::set_text_expander_enabled(
+            settings.text_expander_enabled,
+            state.inner().clone(),
+            app.clone(),
+        );
+    }
 }
 
 /// Validate a Rust `regex` pattern from the settings UI so unsupported JS-only
@@ -303,6 +326,9 @@ pub fn get_log_dir(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<St
 /// history/image paths and uses `/select,`, whereas here we open a folder.)
 #[tauri::command]
 pub fn open_log_dir(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let dir = resolve_log_dir(&app, &state)?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("无法创建日志目录 / cannot create log directory: {e}"))?;
@@ -334,6 +360,9 @@ pub fn export_diagnostics(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let settings = state.get_settings();
     let rules = settings.redactor_rules.clone();
     let now = chrono::Local::now();
@@ -406,7 +435,11 @@ pub fn export_diagnostics(
     }
 
     let health = state.get_storage_health();
-    let items = state.get_history().len();
+    let items = if state.is_vault_accessible() {
+        state.get_history().len()
+    } else {
+        state.get_public_history().len()
+    };
     raw.push_str("db stats / 数据库统计:\n");
     raw.push_str(&format!("  portable_mode={}\n", health.portable_mode));
     raw.push_str(&format!("  db_path={}\n", health.db_path));
@@ -549,10 +582,7 @@ pub fn configure_app_lock(
 #[tauri::command]
 pub fn lock_app_now(app: AppHandle, state: State<'_, Arc<AppState>>) -> AppLockStatus {
     let status = state.lock_app_now();
-    let _ = app.emit("app-lock-changed", &status);
-    if status.locked {
-        let _ = app.emit("history-delta", &crate::models::HistoryDelta::reset(&[]));
-    }
+    crate::emit_lock_side_effects(&app, &state, &status);
     status
 }
 

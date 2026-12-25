@@ -30,9 +30,9 @@ use crate::storage::encrypted_backup::{
     DEFAULT_PBKDF2_ITERATIONS, MIN_PASSPHRASE_CHARS,
 };
 use crate::storage::folder_sync::{
-    delete_sync_device_snapshot, latest_remote_mtime, list_sync_devices, prune_flag_updates,
-    prune_tombstones, run_folder_sync_cycle, write_local_device_snapshot, SyncCycleConfig,
-    SyncFlagState,
+    delete_sync_device_snapshot, list_sync_devices, prune_flag_updates, prune_tombstones,
+    remote_sync_state_fingerprint, run_folder_sync_cycle, write_local_device_snapshot,
+    SyncCycleConfig, SyncFlagState,
 };
 use crate::storage::legacy_migrator::{default_legacy_dir, inspect_legacy_dir, migrate_legacy_dir};
 use crate::win32::auth::{
@@ -61,7 +61,7 @@ pub struct FolderSyncRuntime {
     pub last_error: Option<String>,
     pub remote_devices: usize,
     pub synced_items: usize,
-    pub last_remote_mtime: Option<std::time::SystemTime>,
+    pub last_remote_state_sig: Option<String>,
     pub last_check_at: Option<std::time::Instant>,
     pub last_written_fingerprint: Option<String>,
 }
@@ -281,13 +281,12 @@ pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
     let mut sorted = items;
     sorted.sort_by_key(|b| std::cmp::Reverse(b.timestamp));
 
-    let mut map: HashMap<String, ClipboardItem> = HashMap::new();
+    let mut map: HashMap<(String, bool), ClipboardItem> = HashMap::new();
     for item in sorted {
-        let key = compute_dedupe_hash(&item);
+        let key = (compute_dedupe_hash(&item), item.vault);
         if let Some(existing) = map.get_mut(&key) {
             existing.pinned = existing.pinned || item.pinned;
             existing.favorited = existing.favorited || item.favorited;
-            existing.vault = existing.vault || item.vault;
             existing.copy_count = existing.copy_count.max(item.copy_count).max(1);
             existing.first_timestamp = existing.first_timestamp.min(item.first_timestamp);
             if existing.image_path.is_none() && item.image_path.is_some() {
@@ -539,6 +538,7 @@ impl AppState {
         if !self.is_vault_accessible() {
             return Err("Vault is locked".to_string());
         }
+        self.touch_activity();
         Ok(self
             .history
             .read()
@@ -556,6 +556,7 @@ impl AppState {
         if item.vault && !self.is_vault_accessible() {
             return None;
         }
+        self.touch_activity();
         Some(item)
     }
 
@@ -567,6 +568,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return Vec::new();
         }
+        self.touch_activity();
         let tokens: Vec<String> = query
             .split_whitespace()
             .filter(|raw| {
@@ -1246,16 +1248,28 @@ mod tests {
         assert!(after.local_script_actions.is_empty());
         assert_eq!(after.capture_ocr_hotkey, "");
 
-        // dedupe_history must preserve vault = true when colliding with a non-vault duplicate.
-        let mut v_dup = item("vdup", "shared dup", 100);
-        v_dup.vault = true;
+        // dedupe_history partitions by (dedupe_hash, vault) so public and vault
+        // duplicates never merge or leak, while identical vault copies collapse to 1.
+        let mut v_dup1 = item("vdup1", "shared dup", 100);
+        v_dup1.vault = true;
+        let mut v_dup2 = item("vdup2", "shared dup", 150);
+        v_dup2.vault = true;
         let pub_dup = item("pdup", "shared dup", 200);
-        let deduped = dedupe_history(vec![pub_dup, v_dup]);
-        assert_eq!(deduped.len(), 1);
-        assert!(deduped[0].vault);
+        let deduped = dedupe_history(vec![pub_dup, v_dup1, v_dup2]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped.iter().filter(|i| i.vault).count(), 1);
+        assert_eq!(deduped.iter().filter(|i| !i.vault).count(), 1);
+
+        // lock_app_now stops an active paste queue immediately.
+        let q_item = item("q1", "queued secret", 300);
+        state
+            .paste_queue
+            .start(vec![q_item], false, std::sync::Arc::new(|| {}));
+        assert!(state.paste_queue.snapshot().active);
+        state.lock_app_now();
+        assert!(!state.paste_queue.snapshot().active);
 
         // read_live_clipboard_text must return empty when app is locked.
-        state.lock_app_now();
         assert!(state.read_live_clipboard_text(None).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);

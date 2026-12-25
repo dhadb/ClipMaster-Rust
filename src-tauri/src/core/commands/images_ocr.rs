@@ -20,19 +20,18 @@ fn is_image_path_accessible(state: &AppState, image_path: &str) -> bool {
     if state.is_full_app_locked() {
         return false;
     }
-    if state.is_vault_accessible() {
-        return true;
-    }
+    let Some(target) = state.images.resolve_safe_path(image_path) else {
+        return false;
+    };
+    let vault_ok = state.is_vault_accessible();
     let guard = state.history.read();
-    let in_vault = guard
-        .iter()
-        .any(|i| i.vault && i.image_path.as_deref() == Some(image_path));
-    if !in_vault {
-        return true;
-    }
-    guard
-        .iter()
-        .any(|i| !i.vault && i.image_path.as_deref() == Some(image_path))
+    guard.iter().any(|i| {
+        (!i.vault || vault_ok)
+            && i.image_path
+                .as_deref()
+                .and_then(|p| state.images.resolve_safe_path(p))
+                .is_some_and(|p| p == target)
+    })
 }
 
 fn restore_main_if_needed(app: &AppHandle, state: &AppState) {

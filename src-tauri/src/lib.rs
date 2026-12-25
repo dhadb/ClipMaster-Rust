@@ -189,7 +189,29 @@ pub fn apply_window_mode_at(
     }
 }
 
+pub(crate) fn emit_lock_side_effects(
+    app: &AppHandle,
+    state: &AppState,
+    status: &crate::models::AppLockStatus,
+) {
+    let _ = app.emit("app-lock-changed", status);
+    if status.locked {
+        let _ = app.emit("history-delta", &crate::models::HistoryDelta::reset(&[]));
+    }
+    let _ = app.emit("paste-queue-updated", &state.paste_queue.snapshot());
+    *state.capture_snapshot.lock() = None;
+    let _ = state
+        .capture_restore_main
+        .swap(false, std::sync::atomic::Ordering::SeqCst);
+    if let Some(cap) = app.get_webview_window("capture") {
+        let _ = cap.close();
+    }
+}
+
 pub fn show_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
+    if !state.is_full_app_locked() {
+        state.touch_activity();
+    }
     if let Some(win) = app.get_webview_window("main") {
         let already_visible = win.is_visible().unwrap_or(false);
         if !already_visible {
@@ -281,6 +303,9 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
             .on_shortcut(clear_hk.as_str(), move |_app, _shortcut, event| {
                 if event.state == ShortcutState::Pressed {
                     if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                        if st.is_full_app_locked() {
+                            return;
+                        }
                         let delta = st.clear_history(false);
                         let _ = app_handle.emit("history-delta", &delta);
                     }
@@ -301,6 +326,9 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
             .on_shortcut(redact_hk.as_str(), move |_app, _shortcut, event| {
                 if event.state == ShortcutState::Pressed {
                     if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                        if st.is_full_app_locked() {
+                            return;
+                        }
                         let target = st.foreground.current_external();
                         let live = st.read_live_clipboard_text(None);
                         if !live.trim().is_empty() {
@@ -354,6 +382,9 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
             .on_shortcut(plain_paste_hk.as_str(), move |_app, _shortcut, event| {
                 if event.state == ShortcutState::Pressed {
                     if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                        if st.is_full_app_locked() {
+                            return;
+                        }
                         let target = st.foreground.current_external();
                         let live = st.read_live_clipboard_text(None);
                         if !live.trim().is_empty() && st.write_raw_text_silent(&live).is_ok() {
@@ -390,6 +421,9 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
             .on_shortcut(pause_toggle_hk.as_str(), move |_app, _shortcut, event| {
                 if event.state == ShortcutState::Pressed {
                     if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                        if st.is_full_app_locked() {
+                            return;
+                        }
                         let ps = if st.get_privacy_state().paused {
                             st.resume_monitoring()
                         } else {
@@ -569,20 +603,31 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 "tray-quick" => show_main_window(app, &state, "quick"),
                 "tray-library" => show_main_window(app, &state, "library"),
                 "tray-pause-5" => {
+                    if state.is_full_app_locked() {
+                        return;
+                    }
                     let ps = state.pause_monitoring("timed", Some(5));
                     let _ = app.emit("privacy-updated", &ps);
                 }
                 "tray-resume" => {
+                    if state.is_full_app_locked() {
+                        return;
+                    }
                     let ps = state.resume_monitoring();
                     let _ = app.emit("privacy-updated", &ps);
                 }
                 "tray-stop-queue" => {
+                    if state.is_full_app_locked() {
+                        return;
+                    }
                     let qs = state.paste_queue.stop();
                     let _ = app.emit("paste-queue-updated", &qs);
                 }
                 "tray-settings" => {
                     show_main_window(app, &state, "library");
-                    let _ = app.emit("show-settings", ());
+                    if !state.is_full_app_locked() {
+                        let _ = app.emit("show-settings", ());
+                    }
                 }
                 "tray-quit" => {
                     app.exit(0);
@@ -772,6 +817,9 @@ pub fn run() {
                             }
                         }
                     }
+                    WindowEvent::Focused(true) if !win_state.is_full_app_locked() => {
+                        win_state.touch_activity();
+                    }
                     WindowEvent::Focused(false) => {
                         // Auto-hide on blur ONLY in Quick Paste mode (keeps Library comfortable to work in!)
                         let in_quick = *win_state.view_mode.read() == "quick";
@@ -821,11 +869,7 @@ pub fn run() {
                 let s = lock_state.get_settings();
                 if s.app_lock_enabled && s.app_lock_on_session_lock {
                     let status = lock_state.lock_app_now();
-                    let _ = lock_handle.emit("app-lock-changed", &status);
-                    if status.locked {
-                        let _ = lock_handle
-                            .emit("history-delta", &crate::models::HistoryDelta::reset(&[]));
-                    }
+                    emit_lock_side_effects(&lock_handle, &lock_state, &status);
                 }
             }));
 
@@ -845,13 +889,7 @@ pub fn run() {
                         }
                         if bg_state.check_idle_auto_lock() {
                             let status = bg_state.get_app_lock_status();
-                            let _ = bg_handle.emit("app-lock-changed", &status);
-                            if status.locked {
-                                let _ = bg_handle.emit(
-                                    "history-delta",
-                                    &crate::models::HistoryDelta::reset(&[]),
-                                );
-                            }
+                            emit_lock_side_effects(&bg_handle, &bg_state, &status);
                         }
                         if tick.is_multiple_of(3) {
                             bg_state.flush_expired_image_deletes();

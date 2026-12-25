@@ -348,6 +348,96 @@ pub fn device_snapshot_filename(device_id: &str) -> String {
     format!("device-{device_id}.cmsync")
 }
 
+/// Order-independent SHA-256 fingerprint over all remote `device-*.cmsync`
+/// snapshots and `blobs/*.cmblob` files (name, size, mtime nanos) so multi-device
+/// updates with skewed clocks or late-arriving blobs always trigger a sync cycle.
+pub fn remote_sync_state_fingerprint(sync_dir: &Path, own_device_id: &str) -> String {
+    let own_name = device_snapshot_filename(own_device_id);
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(sync_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("device-") || !name.ends_with(".cmsync") || name == own_name {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                let mtime_nanos = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                entries.push((format!("snap:{name}"), meta.len(), mtime_nanos));
+            }
+        }
+    }
+    let blobs_dir = sync_dir.join("blobs");
+    if let Ok(rd) = std::fs::read_dir(&blobs_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".cmblob") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                let mtime_nanos = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                entries.push((format!("blob:{name}"), meta.len(), mtime_nanos));
+            }
+        }
+    }
+    entries.sort();
+    let mut h = Sha256::new();
+    for (name, len, mtime) in entries {
+        h.update((name.len() as u64).to_be_bytes());
+        h.update(name.as_bytes());
+        h.update(len.to_be_bytes());
+        h.update(mtime.to_be_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
+/// Filter items eligible for outbound sync, excluding favorite images that exceed
+/// `max_sync_image_kb` / `MAX_SYNC_BLOB_BYTES` or cannot be read so `synced_items`
+/// and `outbound_fingerprint` stay exact across write and no-op cycles.
+pub fn filter_outbound_items_for_sync(
+    cfg: &SyncCycleConfig<'_>,
+    items: &[ClipboardItem],
+) -> Vec<ClipboardItem> {
+    let include_images = cfg.sync_favorite_images && cfg.images.is_some();
+    let max_bytes = (cfg.max_sync_image_kb.clamp(64, 4096) as usize) * 1024;
+    let eligible_img_hashes: HashSet<String> = if include_images {
+        let Some(pipeline) = cfg.images else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter(|i| !i.vault && i.item_type == "image" && (i.favorited || i.pinned))
+            .filter(|i| {
+                i.image_path
+                    .as_deref()
+                    .and_then(|p| pipeline.read_image_bytes(p))
+                    .is_some_and(|b| {
+                        !b.is_empty() && b.len() <= max_bytes && b.len() <= MAX_SYNC_BLOB_BYTES
+                    })
+            })
+            .map(compute_dedupe_hash)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
+    filter_items_for_sync_with_images(items, cfg.scope, include_images)
+        .into_iter()
+        .filter(|item| {
+            item.item_type != "image" || eligible_img_hashes.contains(&compute_dedupe_hash(item))
+        })
+        .collect()
+}
+
 /// Inspect the newest modification time of other devices' `.cmsync` files.
 pub fn latest_remote_mtime(sync_dir: &Path, own_device_id: &str) -> Option<SystemTime> {
     let own_name = device_snapshot_filename(own_device_id);
@@ -656,11 +746,7 @@ pub fn run_folder_sync_cycle(
     let changed = compute_snapshot_fingerprint(local_history, &empty_tombs, &empty_flags)
         != compute_snapshot_fingerprint(&merged_history, &empty_tombs, &empty_flags);
 
-    let outbound_items = filter_items_for_sync_with_images(
-        &merged_history,
-        cfg.scope,
-        cfg.sync_favorite_images && cfg.images.is_some(),
-    );
+    let outbound_items = filter_outbound_items_for_sync(cfg, &merged_history);
     let outbound_fingerprint =
         compute_snapshot_fingerprint(&outbound_items, &merged_tombstones, &merged_flag_updates);
     let own_path = cfg.sync_dir.join(&own_name);
@@ -1193,6 +1279,34 @@ mod tests {
         assert!(out.merged_history[0].vault);
         assert!(out.merged_history[0].favorited);
         assert!(!out.merged_history[0].pinned);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_sync_state_fingerprint_detects_new_device_and_blob() {
+        let dir = std::env::temp_dir().join(format!("cm-sync-fp-{}", uuid::Uuid::new_v4()));
+        let blobs = dir.join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+
+        let p1 = dir.join(device_snapshot_filename("peerA"));
+        std::fs::write(&p1, b"snapshot-a").unwrap();
+        let fp1 = remote_sync_state_fingerprint(&dir, "local");
+
+        // Adding a second remote device snapshot (even with smaller content/mtime) changes sig.
+        let p2 = dir.join(device_snapshot_filename("peerB"));
+        std::fs::write(&p2, b"b").unwrap();
+        let fp2 = remote_sync_state_fingerprint(&dir, "local");
+        assert_ne!(fp1, fp2);
+
+        // Own snapshot is ignored.
+        std::fs::write(dir.join(device_snapshot_filename("local")), b"self").unwrap();
+        assert_eq!(remote_sync_state_fingerprint(&dir, "local"), fp2);
+
+        // Late-arriving encrypted image blob changes sig.
+        std::fs::write(blobs.join("abcd.cmblob"), b"blobdata").unwrap();
+        let fp3 = remote_sync_state_fingerprint(&dir, "local");
+        assert_ne!(fp2, fp3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

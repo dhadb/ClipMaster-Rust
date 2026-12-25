@@ -5,6 +5,18 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 pub fn get_paste_queue_state(state: State<'_, Arc<AppState>>) -> PasteQueueState {
+    if state.is_full_app_locked() {
+        return PasteQueueState {
+            active: false,
+            auto_advance: false,
+            current_index: 0,
+            total: 0,
+            entries: Vec::new(),
+        };
+    }
+    if !state.is_vault_accessible() && state.paste_queue.contains_vault_entries() {
+        return state.paste_queue.stop();
+    }
     state.paste_queue.snapshot()
 }
 
@@ -39,6 +51,13 @@ pub fn start_paste_queue(
     let app_cb = app.clone();
     let state_cb = state.inner().clone();
     let on_ctrl_v = Arc::new(move || {
+        if state_cb.is_full_app_locked()
+            || (!state_cb.is_vault_accessible() && state_cb.paste_queue.contains_vault_entries())
+        {
+            let stopped = state_cb.paste_queue.stop();
+            let _ = app_cb.emit("paste-queue-updated", &stopped);
+            return;
+        }
         let (next_state, next_entry, finished) = state_cb.paste_queue.advance();
         if let Some(entry) = next_entry {
             let _ = state_cb.write_paste_queue_entry(&entry);

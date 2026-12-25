@@ -47,7 +47,7 @@ const TitleBar: React.FC<TitleBarProps> = memo(({ navCollapsed, onToggleNav }) =
   const tx = useTx()
 
   const isQuick = viewMode === 'quick'
-  const isListTab = activeTab === 'history' || activeTab === 'favorites'
+  const isListTab = activeTab === 'history' || activeTab === 'favorites' || activeTab === 'vault'
   const showLegacyDot = shouldPromptLegacyImport(
     legacyInfo,
     { legacyBannerDismissed: legacyPersistedDismissed },

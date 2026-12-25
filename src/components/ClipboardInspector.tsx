@@ -140,6 +140,7 @@ const ClipboardInspector: React.FC = memo(() => {
   const vaultItems = useClipboardStore((s) => s.vaultItems)
   const activeTab = useClipboardStore((s) => s.activeTab)
   const toggleItemVault = useClipboardStore((s) => s.toggleItemVault)
+  const loadVaultItems = useClipboardStore((s) => s.loadVaultItems)
   const itemDetails = useClipboardStore((s) => s.itemDetails)
   const ensureItemDetail = useClipboardStore((s) => s.ensureItemDetail)
   const selectedId = useClipboardStore((s) => s.selectedId)
@@ -203,11 +204,7 @@ const ClipboardInspector: React.FC = memo(() => {
 
   useEffect(() => {
     setEditing(false)
-    setDraftContent(item?.content ?? '')
-    setTitleInput(item?.title ?? '')
-    setTriggerInput(item?.triggerKeyword ?? '')
     setQrResults(null)
-    setWsInput(item?.workspace ?? '')
     setImgInfo(null)
     setFlashFormat(null)
     if (item?.type === 'image' && item.imagePath && isTauriRuntime()) {
@@ -788,6 +785,9 @@ const ClipboardInspector: React.FC = memo(() => {
                         void clipmasterAPI
                           .runOcrForItem(item.id)
                           .then((ocrText: string) => {
+                            if (item.vault) {
+                              void loadVaultItems()
+                            }
                             notify(
                               ocrText.trim()
                                 ? tx('OCR 识别完成', 'OCR completed')

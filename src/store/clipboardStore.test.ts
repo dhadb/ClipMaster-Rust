@@ -271,3 +271,79 @@ describe('graceful degradation outside the Tauri runtime', () => {
     expect(invokeMock).not.toHaveBeenCalled()
   })
 })
+
+describe('vault search and vault-only lock cleanup', () => {
+  it('filters vault items by keyword and tag when activeTab is vault', async () => {
+    setTauriRuntime(true)
+    const v1 = makeItem({
+      id: 'v1',
+      content: 'ssh root@prod-db',
+      tags: ['ops', 'secret'],
+      vault: true,
+    })
+    const v2 = makeItem({
+      id: 'v2',
+      content: 'recovery backup codes',
+      tags: ['auth'],
+      vault: true,
+    })
+    invokeMock.mockResolvedValueOnce([v1, v2])
+
+    useClipboardStore.setState({ activeTab: 'vault', searchQuery: '' })
+    await useClipboardStore.getState().loadVaultItems()
+    expect(useClipboardStore.getState().filteredHistory.map((i) => i.id)).toEqual(['v1', 'v2'])
+
+    useClipboardStore.getState().setSearchQuery('prod-db')
+    expect(useClipboardStore.getState().filteredHistory.map((i) => i.id)).toEqual(['v1'])
+
+    useClipboardStore.getState().setSearchQuery('#auth')
+    expect(useClipboardStore.getState().filteredHistory.map((i) => i.id)).toEqual(['v2'])
+  })
+
+  it('clears modals, itemDetails, lastDeleted, and vaultItems on vault-only lock', () => {
+    const v1 = makeItem({ id: 'v1', content: 'top secret', vault: true })
+    useClipboardStore.setState({
+      activeTab: 'vault',
+      vaultItems: [v1],
+      filteredHistory: [v1],
+      itemDetails: { v1 },
+      lastDeleted: [v1],
+      qrModalText: 'top secret',
+      diffItemIds: ['v1', 'v2'],
+      quickLookId: 'v1',
+      smartActionItemId: 'v1',
+      redactorModalItemId: 'v1',
+      imageRedactorItemId: 'v1',
+      pendingTemplatePrompt: { itemId: 'v1' },
+      selectedIds: ['v1'],
+      selectionMode: true,
+    })
+
+    useClipboardStore.getState().setAppLockStatus({
+      enabled: true,
+      locked: false,
+      vaultUnlocked: false,
+      hasPin: true,
+      windowsHelloAvailable: false,
+      useWindowsHello: false,
+      vaultOnly: true,
+      idleMinutes: 0,
+      lockOnSessionLock: true,
+    })
+
+    const st = useClipboardStore.getState()
+    expect(st.vaultItems).toEqual([])
+    expect(st.filteredHistory).toEqual([])
+    expect(st.itemDetails).toEqual({})
+    expect(st.lastDeleted).toEqual([])
+    expect(st.qrModalText).toBeNull()
+    expect(st.diffItemIds).toBeNull()
+    expect(st.quickLookId).toBeNull()
+    expect(st.smartActionItemId).toBeNull()
+    expect(st.redactorModalItemId).toBeNull()
+    expect(st.imageRedactorItemId).toBeNull()
+    expect(st.pendingTemplatePrompt).toBeNull()
+    expect(st.selectedIds).toEqual([])
+    expect(st.selectionMode).toBe(false)
+  })
+})

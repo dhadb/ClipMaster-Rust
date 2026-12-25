@@ -34,6 +34,20 @@ pub fn cleanup_expired_drag_temp_files() {
     }
 }
 
+/// Immediately remove all temporary decrypted drag-out files (called when locking app/vault).
+pub fn purge_all_drag_temp_files() {
+    let dir = drag_temp_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win_impl {
     use std::ffi::c_void;
