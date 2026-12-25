@@ -1,6 +1,15 @@
 import React, { memo, useMemo } from 'react'
 import { motion } from 'framer-motion'
-import { BarChart3, Clock, DownloadCloud, FolderHeart, Layers, Settings2, Star } from 'lucide-react'
+import {
+  BarChart3,
+  Clock,
+  DownloadCloud,
+  FolderHeart,
+  Layers,
+  Lock,
+  Settings2,
+  Star,
+} from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { shouldPromptLegacyImport } from '@/lib/legacy'
 import { useI18n } from '@/i18n'
@@ -28,6 +37,9 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
   const activeTab = useClipboardStore((s) => s.activeTab)
   const setActiveTab = useClipboardStore((s) => s.setActiveTab)
   const history = useClipboardStore((s) => s.history)
+  const vaultItems = useClipboardStore((s) => s.vaultItems)
+  const appLockStatus = useClipboardStore((s) => s.appLockStatus)
+  const lockAppNow = useClipboardStore((s) => s.lockAppNow)
   const savedFilters = useClipboardStore((s) => s.settings.savedFilters)
   const workspaceFilter = useClipboardStore((s) => s.workspaceFilter)
   const setWorkspaceFilter = useClipboardStore((s) => s.setWorkspaceFilter)
@@ -57,6 +69,12 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
   const primaryNav: Array<{ id: ActiveTab; label: string; icon: typeof Clock; badge?: number }> = [
     { id: 'history', label: t('nav.history'), icon: Clock, badge: history.length },
     { id: 'favorites', label: t('nav.favorites'), icon: Star, badge: favCount },
+    {
+      id: 'vault',
+      label: appLockStatus?.enabled && !appLockStatus.vaultUnlocked ? 'Vault 🔒' : '保险箱',
+      icon: Lock,
+      badge: vaultItems.length || undefined,
+    },
     {
       id: 'collections',
       label: t('nav.collections'),
@@ -198,6 +216,20 @@ const WorkspaceRail: React.FC<WorkspaceRailProps> = memo(({ collapsed = false })
         )}
 
         <Separator />
+
+        {appLockStatus?.enabled && (
+          <button
+            type="button"
+            onClick={() => void lockAppNow()}
+            className={cn(
+              'flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-[12.5px] font-medium text-warning transition-colors hover:bg-warning/10',
+              collapsed && 'justify-center px-0',
+            )}
+          >
+            <Lock className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+            {!collapsed && <span className="flex-1 truncate text-left">立即锁定</span>}
+          </button>
+        )}
 
         {(() => {
           const settingsBtn = (

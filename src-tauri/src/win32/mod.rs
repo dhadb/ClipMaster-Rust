@@ -1,6 +1,8 @@
+pub mod auth;
 pub mod clipboard_monitor;
 pub mod dpapi;
 pub mod drag_drop;
+pub mod folder_watch;
 pub mod foreground;
 pub mod keyboard_hook;
 pub mod ocr;

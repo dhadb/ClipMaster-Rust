@@ -63,6 +63,8 @@ pub struct ClipboardItem {
     pub pinned: bool,
     #[serde(default)]
     pub favorited: bool,
+    #[serde(default)]
+    pub vault: bool,
     #[serde(default = "default_copy_count")]
     pub copy_count: i64,
     #[serde(default)]
@@ -455,6 +457,50 @@ fn default_sync_interval_minutes() -> u32 {
     5
 }
 
+fn default_max_sync_image_kb() -> u32 {
+    1024
+}
+
+fn default_auto_clear_otp_seconds() -> u32 {
+    30
+}
+
+fn default_auto_clear_redacted_seconds() -> u32 {
+    60
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardClearStatus {
+    pub active: bool,
+    pub clear_at: i64,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppLockStatus {
+    pub enabled: bool,
+    pub locked: bool,
+    pub vault_unlocked: bool,
+    pub has_pin: bool,
+    pub windows_hello_available: bool,
+    pub use_windows_hello: bool,
+    pub vault_only: bool,
+    pub idle_minutes: u32,
+    pub lock_on_session_lock: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDeviceInfo {
+    pub device_id: String,
+    pub file_name: String,
+    pub is_self: bool,
+    pub size_bytes: u64,
+    pub modified_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderSyncSettings {
@@ -468,6 +514,10 @@ pub struct FolderSyncSettings {
     pub scope: String,
     #[serde(default = "default_sync_interval_minutes")]
     pub interval_minutes: u32,
+    #[serde(default)]
+    pub sync_favorite_images: bool,
+    #[serde(default = "default_max_sync_image_kb")]
+    pub max_sync_image_kb: u32,
 }
 
 impl Default for FolderSyncSettings {
@@ -478,6 +528,8 @@ impl Default for FolderSyncSettings {
             device_id: String::new(),
             scope: default_sync_scope(),
             interval_minutes: default_sync_interval_minutes(),
+            sync_favorite_images: false,
+            max_sync_image_kb: default_max_sync_image_kb(),
         }
     }
 }
@@ -540,6 +592,20 @@ pub struct Settings {
     pub saved_filters: Vec<SavedFilter>,
     pub auto_delete_days: u32,
     pub verification_code_ttl_minutes: u32,
+    #[serde(default = "default_auto_clear_otp_seconds")]
+    pub auto_clear_otp_seconds: u32,
+    #[serde(default = "default_auto_clear_redacted_seconds")]
+    pub auto_clear_redacted_seconds: u32,
+    #[serde(default)]
+    pub app_lock_enabled: bool,
+    #[serde(default = "default_true")]
+    pub app_lock_use_windows_hello: bool,
+    #[serde(default)]
+    pub app_lock_idle_minutes: u32,
+    #[serde(default = "default_true")]
+    pub app_lock_on_session_lock: bool,
+    #[serde(default)]
+    pub app_lock_vault_only: bool,
     pub auto_check_updates: bool,
     #[serde(default = "default_update_interval_hours")]
     pub update_check_interval_hours: u32,
@@ -603,6 +669,13 @@ impl Default for Settings {
             saved_filters: Vec::new(),
             auto_delete_days: 30,
             verification_code_ttl_minutes: 10,
+            auto_clear_otp_seconds: default_auto_clear_otp_seconds(),
+            auto_clear_redacted_seconds: default_auto_clear_redacted_seconds(),
+            app_lock_enabled: false,
+            app_lock_use_windows_hello: true,
+            app_lock_idle_minutes: 0,
+            app_lock_on_session_lock: true,
+            app_lock_vault_only: false,
             auto_check_updates: false,
             update_check_interval_hours: default_update_interval_hours(),
             vibrancy_enabled: true,
@@ -710,6 +783,10 @@ impl Settings {
             self.folder_sync.scope = default_sync_scope();
         }
         self.folder_sync.interval_minutes = self.folder_sync.interval_minutes.clamp(1, 1440);
+        self.folder_sync.max_sync_image_kb = self.folder_sync.max_sync_image_kb.clamp(64, 4096);
+        self.auto_clear_otp_seconds = self.auto_clear_otp_seconds.min(600);
+        self.auto_clear_redacted_seconds = self.auto_clear_redacted_seconds.min(600);
+        self.app_lock_idle_minutes = self.app_lock_idle_minutes.min(240);
         if !matches!(
             self.context_paste.ide_path_mode.as_str(),
             "off" | "forward-slash" | "quoted" | "forward-slash-quoted"
@@ -1101,6 +1178,8 @@ pub struct ClipboardItemDraft {
     pub pinned: bool,
     #[serde(default)]
     pub favorited: bool,
+    #[serde(default)]
+    pub vault: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1111,6 +1190,7 @@ pub struct UpdateItemPatch {
     pub content: Option<String>,
     pub tags: Option<Vec<String>>,
     pub workspace: Option<String>,
+    pub vault: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1118,6 +1198,7 @@ pub struct UpdateItemPatch {
 pub struct BatchUpdateItemPatch {
     pub pinned: Option<bool>,
     pub favorited: Option<bool>,
+    pub vault: Option<bool>,
     pub add_tags: Option<Vec<String>>,
 }
 
@@ -1134,6 +1215,8 @@ pub struct CopyOptions {
     pub raw_template: bool,
     #[serde(default)]
     pub template_inputs: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    pub clear_clipboard_after_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

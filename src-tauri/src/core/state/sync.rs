@@ -142,6 +142,51 @@ impl AppState {
         }
     }
 
+    pub fn list_sync_devices(&self) -> Vec<SyncDeviceInfo> {
+        let cfg = self.get_settings().folder_sync;
+        if cfg.sync_dir.trim().is_empty() {
+            return Vec::new();
+        }
+        list_sync_devices(Path::new(&cfg.sync_dir), &cfg.device_id)
+    }
+
+    pub fn delete_sync_device_snapshot(
+        &self,
+        device_id: &str,
+    ) -> Result<Vec<SyncDeviceInfo>, String> {
+        let cfg = self.get_settings().folder_sync;
+        if cfg.sync_dir.trim().is_empty() {
+            return Err("Sync directory is not configured".to_string());
+        }
+        delete_sync_device_snapshot(Path::new(&cfg.sync_dir), &cfg.device_id, device_id)?;
+        Ok(list_sync_devices(Path::new(&cfg.sync_dir), &cfg.device_id))
+    }
+
+    pub fn attach_folder_watcher(&self) {
+        let cfg = self.get_settings().folder_sync;
+        if !cfg.enabled || cfg.sync_dir.trim().is_empty() {
+            *self.folder_watcher.lock() = None;
+            return;
+        }
+        let wake = self.sync_wake.clone();
+        let handle = FolderWatcherHandle::start(
+            PathBuf::from(&cfg.sync_dir),
+            Arc::new(move || {
+                let (lock, cvar) = &*wake;
+                if let Ok(mut ready) = lock.lock() {
+                    *ready = true;
+                    cvar.notify_all();
+                }
+            }),
+        )
+        .ok();
+        *self.folder_watcher.lock() = handle;
+    }
+
+    pub fn detach_folder_watcher(&self) {
+        *self.folder_watcher.lock() = None;
+    }
+
     /// Validate the sync directory and passphrase by completing an initial sync
     /// cycle BEFORE persisting `sync.key` or `settings.folder_sync.enabled = true`.
     pub fn configure_and_sync_folder(
@@ -150,6 +195,8 @@ impl AppState {
         passphrase: Option<String>,
         scope: String,
         interval_minutes: u32,
+        sync_favorite_images: bool,
+        max_sync_image_kb: u32,
     ) -> Result<(FolderSyncStatus, bool), String> {
         let trimmed = sync_dir.trim();
         if trimmed.is_empty() {
@@ -189,6 +236,8 @@ impl AppState {
             "favorites-and-templates".to_string()
         };
         candidate.folder_sync.interval_minutes = interval_minutes.clamp(1, 1440);
+        candidate.folder_sync.sync_favorite_images = sync_favorite_images;
+        candidate.folder_sync.max_sync_image_kb = max_sync_image_kb.clamp(64, 4096);
         let candidate = candidate.sanitize();
 
         if self
@@ -214,6 +263,9 @@ impl AppState {
             iterations: DEFAULT_PBKDF2_ITERATIONS,
             now_ms,
             last_written_fingerprint: None,
+            sync_favorite_images: candidate.folder_sync.sync_favorite_images,
+            max_sync_image_kb: candidate.folder_sync.max_sync_image_kb,
+            images: Some(&self.images),
         };
         let outcome =
             run_folder_sync_cycle(&cycle_cfg, &local_history, &local_tombstones, &local_flags)?;
@@ -310,6 +362,7 @@ impl AppState {
             rt.last_check_at = Some(std::time::Instant::now());
             rt.last_written_fingerprint = Some(final_fp);
         }
+        self.attach_folder_watcher();
         Ok((self.get_sync_status(), outcome.changed))
     }
 
@@ -318,6 +371,7 @@ impl AppState {
         next.folder_sync.enabled = false;
         self.db.lock().save_settings(&next)?;
         *self.settings.write() = next;
+        self.detach_folder_watcher();
         if clear_passphrase {
             self.delete_sync_passphrase();
         }
@@ -365,6 +419,9 @@ impl AppState {
             iterations: DEFAULT_PBKDF2_ITERATIONS,
             now_ms,
             last_written_fingerprint: prev_fp.as_deref(),
+            sync_favorite_images: cfg.sync_favorite_images,
+            max_sync_image_kb: cfg.max_sync_image_kb,
+            images: Some(&self.images),
         };
         let outcome = match run_folder_sync_cycle(
             &cycle_cfg,
@@ -500,7 +557,7 @@ impl AppState {
             return None;
         }
         match self.run_folder_sync() {
-            Ok((_, true)) => Some(HistoryDelta::reset(&self.get_history())),
+            Ok((_, true)) => Some(HistoryDelta::reset(&self.get_public_history())),
             _ => None,
         }
     }

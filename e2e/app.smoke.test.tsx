@@ -135,6 +135,22 @@ beforeEach(() => {
         return { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] }
       case 'get_ocr_status':
         return null
+      case 'get_app_lock_status':
+        return {
+          enabled: false,
+          locked: false,
+          vaultUnlocked: true,
+          hasPin: false,
+          windowsHelloAvailable: false,
+          useWindowsHello: true,
+          vaultOnly: false,
+          idleMinutes: 0,
+          lockOnSessionLock: true,
+        }
+      case 'get_clipboard_clear_status':
+        return { active: false, clearAt: 0, reason: null }
+      case 'get_vault_items':
+        return []
       case 'inspect_legacy_electron_data':
         return {
           found: false,

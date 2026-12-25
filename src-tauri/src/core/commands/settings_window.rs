@@ -2,8 +2,8 @@ use crate::core::image_pipeline::ImagePipeline;
 use crate::core::redactor::redact_text_localized;
 use crate::core::state::AppState;
 use crate::models::{
-    is_english_language, ClipboardItem, DataSecurityStatus, HotkeyStatus, PrivacyState, Settings,
-    StorageHealth,
+    is_english_language, AppLockStatus, ClipboardClearStatus, ClipboardItem, DataSecurityStatus,
+    HotkeyStatus, PrivacyState, Settings, StorageHealth,
 };
 use crate::win32::foreground::ForegroundTarget;
 use crate::{
@@ -485,6 +485,83 @@ pub fn toggle_maximize(app: AppHandle) {
 #[tauri::command]
 pub fn get_active_target(state: State<'_, Arc<AppState>>) -> Option<ForegroundTarget> {
     state.foreground.peek_quick_paste_target()
+}
+
+#[tauri::command]
+pub fn get_clipboard_clear_status(state: State<'_, Arc<AppState>>) -> ClipboardClearStatus {
+    state.get_clipboard_clear_status()
+}
+
+#[tauri::command]
+pub fn clear_system_clipboard_now(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let cleared = state.clear_system_clipboard_now()?;
+    let _ = app.emit("clipboard-auto-cleared", cleared);
+    Ok(cleared)
+}
+
+#[tauri::command]
+pub fn get_app_lock_status(state: State<'_, Arc<AppState>>) -> AppLockStatus {
+    state.get_app_lock_status()
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn configure_app_lock(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+    pin: Option<String>,
+    use_windows_hello: bool,
+    idle_minutes: u32,
+    lock_on_session_lock: bool,
+    vault_only: bool,
+) -> Result<AppLockStatus, String> {
+    let status = state.configure_app_lock(
+        enabled,
+        pin,
+        use_windows_hello,
+        idle_minutes,
+        lock_on_session_lock,
+        vault_only,
+    )?;
+    let _ = app.emit("app-lock-changed", &status);
+    let _ = app.emit("settings-updated", &state.get_settings());
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn lock_app_now(app: AppHandle, state: State<'_, Arc<AppState>>) -> AppLockStatus {
+    let status = state.lock_app_now();
+    let _ = app.emit("app-lock-changed", &status);
+    if status.locked {
+        let _ = app.emit("history-delta", &crate::models::HistoryDelta::reset(&[]));
+    }
+    status
+}
+
+#[tauri::command]
+pub async fn unlock_app(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    method: String,
+    pin: Option<String>,
+) -> Result<AppLockStatus, String> {
+    let st = state.inner().clone();
+    let status = tauri::async_runtime::spawn_blocking(move || st.unlock_app(&method, pin))
+        .await
+        .map_err(|e| format!("Unlock task failed: {e}"))??;
+    let _ = app.emit("app-lock-changed", &status);
+    if !status.locked {
+        let public = state.get_public_history();
+        let _ = app.emit(
+            "history-delta",
+            &crate::models::HistoryDelta::reset(&public),
+        );
+    }
+    Ok(status)
 }
 
 // ============================================================================

@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Plus, X } from 'lucide-react'
+import { Flame, Lock, Plus, X } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
 import type { Settings } from '@/types/clipboard'
@@ -8,6 +8,13 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { SectionBlock, SettingRow } from './SettingsPrimitives'
 
@@ -17,6 +24,8 @@ interface Props {
 
 const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
   const settings = useClipboardStore((s) => s.settings)
+  const appLockStatus = useClipboardStore((s) => s.appLockStatus)
+  const setAppLockStatus = useClipboardStore((s) => s.setAppLockStatus)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
   const [newBlockedApp, setNewBlockedApp] = useState('')
@@ -24,6 +33,46 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
   const [newRuleName, setNewRuleName] = useState('')
   const [newRulePattern, setNewRulePattern] = useState('')
   const [newRuleReplacement, setNewRuleReplacement] = useState('[REDACTED]')
+  const [pinDraft, setPinDraft] = useState('')
+  const [lockBusy, setLockBusy] = useState(false)
+
+  const saveAppLock = async (overrides?: {
+    enabled?: boolean
+    useWindowsHello?: boolean
+    idleMinutes?: number
+    lockOnSessionLock?: boolean
+    vaultOnly?: boolean
+  }) => {
+    if (!isTauriRuntime()) {
+      notify(tx('仅在桌面端运行时可用', 'Available in desktop app only'), 'warning')
+      return
+    }
+    setLockBusy(true)
+    try {
+      const next = await clipmasterAPI.configureAppLock({
+        enabled: overrides?.enabled ?? appLockStatus?.enabled ?? settings.appLockEnabled,
+        pin: pinDraft.trim() || undefined,
+        useWindowsHello:
+          overrides?.useWindowsHello ??
+          appLockStatus?.useWindowsHello ??
+          settings.appLockUseWindowsHello,
+        idleMinutes:
+          overrides?.idleMinutes ?? appLockStatus?.idleMinutes ?? settings.appLockIdleMinutes,
+        lockOnSessionLock:
+          overrides?.lockOnSessionLock ??
+          appLockStatus?.lockOnSessionLock ??
+          settings.appLockOnSessionLock,
+        vaultOnly: overrides?.vaultOnly ?? appLockStatus?.vaultOnly ?? settings.appLockVaultOnly,
+      })
+      setAppLockStatus(next)
+      setPinDraft('')
+      notify(tx('应用锁配置已更新', 'App lock settings updated'), 'success')
+    } catch (err) {
+      notify(`${tx('配置失败', 'Failed')}: ${String(err)}`, 'danger')
+    } finally {
+      setLockBusy(false)
+    }
+  }
 
   const addBlockedApp = () => {
     const clean = newBlockedApp.trim()
@@ -356,6 +405,162 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
               ))}
             </div>
           )}
+        </div>
+      </SectionBlock>
+
+      <SectionBlock title={tx('系统剪贴板定时清空（阅后即焚）', 'Auto-Clear System Clipboard')}>
+        <SettingRow
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <Flame className="h-3.5 w-3.5 text-warning" />
+              <span>{tx('复制验证码后自动清空系统剪贴板', 'Auto-clear OTP from clipboard')}</span>
+            </span>
+          }
+          description={tx(
+            '若期间未复制新内容，倒计时结束自动执行 EmptyClipboard()',
+            'Clears the OS clipboard when untouched for the configured window',
+          )}
+        >
+          <Select
+            value={String(settings.autoClearOtpSeconds ?? 30)}
+            onValueChange={(v) => patch({ autoClearOtpSeconds: Number(v) })}
+          >
+            <SelectTrigger className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">{tx('关闭', 'Off')}</SelectItem>
+              <SelectItem value="15">15s</SelectItem>
+              <SelectItem value="30">30s</SelectItem>
+              <SelectItem value="60">60s</SelectItem>
+              <SelectItem value="120">2 min</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <SettingRow
+          title={tx('脱敏复制后自动清空系统剪贴板', 'Auto-clear redacted copies')}
+          description={tx(
+            '通过脱敏弹窗或全局脱敏热键复制后倒计时清空',
+            'Clear OS clipboard after copying redacted output',
+          )}
+        >
+          <Select
+            value={String(settings.autoClearRedactedSeconds ?? 60)}
+            onValueChange={(v) => patch({ autoClearRedactedSeconds: Number(v) })}
+          >
+            <SelectTrigger className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">{tx('关闭', 'Off')}</SelectItem>
+              <SelectItem value="30">30s</SelectItem>
+              <SelectItem value="60">60s</SelectItem>
+              <SelectItem value="120">2 min</SelectItem>
+              <SelectItem value="300">5 min</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingRow>
+      </SectionBlock>
+
+      <SectionBlock
+        title={tx('Windows Hello / PIN 应用锁与隐私保险箱', 'App Lock & Privacy Vault')}
+      >
+        <SettingRow
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <Lock className="h-3.5 w-3.5 text-primary" />
+              <span>{tx('启用应用锁保护', 'Enable app / vault lock')}</span>
+            </span>
+          }
+          description={tx(
+            '保护离席时的历史记录与加密保险箱（使用 Windows Hello 或本地 PBKDF2 PIN 校验）',
+            'Protect history and vault with Windows Hello or a PBKDF2-hashed local PIN',
+          )}
+        >
+          <Switch
+            checked={appLockStatus?.enabled ?? settings.appLockEnabled}
+            disabled={lockBusy}
+            onCheckedChange={(v) => void saveAppLock({ enabled: v })}
+          />
+        </SettingRow>
+        <SettingRow
+          title={tx('优先使用 Windows Hello', 'Use Windows Hello')}
+          description={
+            appLockStatus?.windowsHelloAvailable
+              ? tx('检测到本机支持 Windows Hello', 'Windows Hello is available on this device')
+              : tx('本机未启用 Windows Hello，建议使用 PIN 码', 'Unavailable — set a fallback PIN')
+          }
+        >
+          <Switch
+            checked={appLockStatus?.useWindowsHello ?? settings.appLockUseWindowsHello}
+            disabled={lockBusy}
+            onCheckedChange={(v) => void saveAppLock({ useWindowsHello: v })}
+          />
+        </SettingRow>
+        <SettingRow
+          title={tx('仅锁定隐私保险箱（主历史免解锁）', 'Lock vault only (keep main history open)')}
+          description={tx(
+            '开启后仅“保险箱”标签页需要验证身份，日常快速粘贴不受影响',
+            'Only the Vault tab requires verification; normal history stays immediately accessible',
+          )}
+        >
+          <Switch
+            checked={appLockStatus?.vaultOnly ?? settings.appLockVaultOnly}
+            disabled={lockBusy}
+            onCheckedChange={(v) => void saveAppLock({ vaultOnly: v })}
+          />
+        </SettingRow>
+        <SettingRow
+          title={tx('Windows 锁屏（Win+L）时自动锁定', 'Auto-lock on Windows session lock')}
+          description={tx(
+            '监听 WTS_SESSION_LOCK 事件自动锁屏',
+            'Locks immediately when Win+L is pressed',
+          )}
+        >
+          <Switch
+            checked={appLockStatus?.lockOnSessionLock ?? settings.appLockOnSessionLock}
+            disabled={lockBusy}
+            onCheckedChange={(v) => void saveAppLock({ lockOnSessionLock: v })}
+          />
+        </SettingRow>
+        <SettingRow title={tx('闲置自动锁定', 'Idle auto-lock')}>
+          <Select
+            value={String(appLockStatus?.idleMinutes ?? settings.appLockIdleMinutes)}
+            onValueChange={(v) => void saveAppLock({ idleMinutes: Number(v) })}
+          >
+            <SelectTrigger className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">{tx('从不', 'Never')}</SelectItem>
+              <SelectItem value="5">5 min</SelectItem>
+              <SelectItem value="15">15 min</SelectItem>
+              <SelectItem value="30">30 min</SelectItem>
+              <SelectItem value="60">60 min</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <div className="p-4 flex items-center gap-2">
+          <Input
+            type="password"
+            value={pinDraft}
+            onChange={(e) => setPinDraft(e.target.value)}
+            placeholder={
+              appLockStatus?.hasPin
+                ? tx('输入新 PIN 码（4-32 位）以更换', 'New PIN (4-32 chars) to replace')
+                : tx('设置本地 PIN 码（4-32 位）', 'Set local PIN (4-32 chars)')
+            }
+            className="flex-1 font-mono"
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={lockBusy || !pinDraft.trim()}
+            onClick={() => void saveAppLock()}
+          >
+            {tx('保存 PIN', 'Save PIN')}
+          </Button>
         </div>
       </SectionBlock>
     </div>

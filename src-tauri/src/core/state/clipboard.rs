@@ -176,6 +176,7 @@ impl AppState {
             sensitive_rules,
             auto_clean_urls,
             ocr_enabled,
+            auto_clear_otp_seconds,
         ) = {
             let s = self.settings.read();
             (
@@ -185,6 +186,7 @@ impl AppState {
                 s.sensitive_rules.clone(),
                 s.auto_clean_urls,
                 s.ocr_enabled,
+                s.auto_clear_otp_seconds,
             )
         };
         let Ok(snapshot) = read_clipboard_snapshot(record_images) else {
@@ -289,6 +291,13 @@ impl AppState {
                     }
                 }
             }
+            if files.is_empty() && auto_clear_otp_seconds > 0 && is_verification_code(&text) {
+                self.schedule_clipboard_clear(
+                    self.last_self_seq.load(Ordering::SeqCst).max(seq),
+                    auto_clear_otp_seconds,
+                    "otp",
+                );
+            }
             *self.last_format_hash.lock() = active_fmt_hash;
 
             let mut list = self.history.read().clone();
@@ -345,6 +354,7 @@ impl AppState {
                         tags: Vec::new(),
                         ocr_text: None,
                         trigger_keyword: None,
+                        vault: false,
                         content_truncated: false,
                         content_length: 0,
                         ocr_truncated: false,
@@ -420,6 +430,7 @@ impl AppState {
                                 tags: Vec::new(),
                                 ocr_text: None,
                                 trigger_keyword: None,
+                                vault: false,
                                 content_truncated: false,
                                 content_length: 0,
                                 ocr_truncated: false,
@@ -451,6 +462,10 @@ impl AppState {
         raw_text: Option<&str>,
         opts: &CopyOptions,
     ) -> Result<(HistoryDelta, Option<ContextPasteNotice>, Option<String>), String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
+        self.touch_activity();
         let settings = self.get_settings();
         if let Some(text) = raw_text {
             let final_text = if !opts.raw_template && has_template_variables(text) {
@@ -471,7 +486,14 @@ impl AppState {
                 text.to_string()
             };
             self.write_raw_text_silent(&final_text)?;
-            let total = self.history.read().len();
+            if let Some(secs) = opts.clear_clipboard_after_seconds.filter(|&s| s > 0) {
+                self.schedule_clipboard_clear(
+                    self.last_self_seq.load(Ordering::SeqCst),
+                    secs,
+                    "burn-after-read",
+                );
+            }
+            let total = self.history.read().iter().filter(|i| !i.vault).count();
             return Ok((
                 HistoryDelta::upsert(Vec::new(), Vec::new(), total),
                 None,
@@ -480,7 +502,7 @@ impl AppState {
         }
 
         let Some(id) = item_id else {
-            let total = self.history.read().len();
+            let total = self.history.read().iter().filter(|i| !i.vault).count();
             return Ok((
                 HistoryDelta::upsert(Vec::new(), Vec::new(), total),
                 None,
@@ -489,12 +511,16 @@ impl AppState {
         };
         let mut list = self.history.read().clone();
         let Some(idx) = list.iter().position(|i| i.id == id) else {
+            let total = list.iter().filter(|i| !i.vault).count();
             return Ok((
-                HistoryDelta::upsert(Vec::new(), Vec::new(), list.len()),
+                HistoryDelta::upsert(Vec::new(), Vec::new(), total),
                 None,
                 None,
             ));
         };
+        if list[idx].vault && !self.is_vault_accessible() {
+            return Err("Vault is locked".to_string());
+        }
         let mut item = list.remove(idx);
 
         let target = self.foreground.peek_quick_paste_target();
@@ -607,6 +633,13 @@ impl AppState {
                 rule_label,
             });
 
+        if let Some(secs) = opts.clear_clipboard_after_seconds.filter(|&s| s > 0) {
+            self.schedule_clipboard_clear(
+                self.last_self_seq.load(Ordering::SeqCst),
+                secs,
+                "burn-after-read",
+            );
+        }
         let typing_text = if transformed.paste_as_image {
             None
         } else {

@@ -543,6 +543,26 @@ pub fn write_clipboard_files(paths: &[String]) -> Result<u32, String> {
 }
 
 #[cfg(windows)]
+pub fn clear_system_clipboard_if_seq(expected_seq: u32) -> Result<Option<u32>, String> {
+    if expected_seq != 0 && current_sequence_number() != expected_seq {
+        return Ok(None);
+    }
+    let _guard = ClipboardGuard::open()?;
+    unsafe {
+        if expected_seq != 0 && GetClipboardSequenceNumber() != expected_seq {
+            return Ok(None);
+        }
+        EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+        Ok(Some(GetClipboardSequenceNumber()))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn clear_system_clipboard_if_seq(_expected_seq: u32) -> Result<Option<u32>, String> {
+    Ok(None)
+}
+
+#[cfg(windows)]
 pub fn current_sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }

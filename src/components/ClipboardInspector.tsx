@@ -7,11 +7,13 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Flame,
   FolderOpen,
   Globe,
   Heart,
   Layers,
   ListPlus,
+  Lock,
   Maximize2,
   Pin,
   PinOff,
@@ -23,6 +25,7 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  Unlock,
   Wand2,
   X,
 } from 'lucide-react'
@@ -134,6 +137,9 @@ function getFileExt(path: string): string {
 
 const ClipboardInspector: React.FC = memo(() => {
   const history = useClipboardStore((s) => s.history)
+  const vaultItems = useClipboardStore((s) => s.vaultItems)
+  const activeTab = useClipboardStore((s) => s.activeTab)
+  const toggleItemVault = useClipboardStore((s) => s.toggleItemVault)
   const itemDetails = useClipboardStore((s) => s.itemDetails)
   const ensureItemDetail = useClipboardStore((s) => s.ensureItemDetail)
   const selectedId = useClipboardStore((s) => s.selectedId)
@@ -161,8 +167,8 @@ const ClipboardInspector: React.FC = memo(() => {
   const tx = useTx()
 
   const summaryItem = useMemo(
-    () => history.find((e) => e.id === selectedId) ?? null,
-    [history, selectedId],
+    () => (activeTab === 'vault' ? vaultItems : history).find((e) => e.id === selectedId) ?? null,
+    [activeTab, vaultItems, history, selectedId],
   )
   const detailLoaded = summaryItem ? Boolean(itemDetails[summaryItem.id]) : false
   const item = summaryItem ? (itemDetails[summaryItem.id] ?? summaryItem) : null
@@ -419,6 +425,54 @@ const ClipboardInspector: React.FC = memo(() => {
               className={inStack ? 'bg-primary/15 text-primary' : undefined}
             >
               <ListPlus className="h-3.5 w-3.5" />
+            </Button>
+          </ActionTooltip>
+          <ActionTooltip
+            label={
+              item.vault
+                ? tx('移出隐私保险箱', 'Remove from Vault')
+                : tx('移入隐私保险箱', 'Move to Vault')
+            }
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => {
+                void toggleItemVault(item.id).then((nowVault) => {
+                  notify(
+                    nowVault
+                      ? tx('已移入隐私保险箱', 'Moved to Vault')
+                      : tx('已移出隐私保险箱', 'Removed from Vault'),
+                    'success',
+                  )
+                })
+              }}
+              className={item.vault ? 'text-warning bg-warning/15' : undefined}
+            >
+              {item.vault ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+            </Button>
+          </ActionTooltip>
+          <ActionTooltip label={tx('阅后即焚复制 (30s 清空剪贴板)', 'Burn-after-read copy (30s)')}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => {
+                void copyItem(item.id, { clearClipboardAfterSeconds: 30 }).then((ok) => {
+                  if (ok) {
+                    notify(
+                      tx(
+                        '已复制，30 秒后自动清空系统剪贴板',
+                        'Copied — clipboard auto-clears in 30s',
+                      ),
+                      'warning',
+                    )
+                  }
+                })
+              }}
+            >
+              <Flame className="h-3.5 w-3.5 text-warning" />
             </Button>
           </ActionTooltip>
           <ActionTooltip label={tx('放大速览', 'Quick Look')} shortcut="Space">

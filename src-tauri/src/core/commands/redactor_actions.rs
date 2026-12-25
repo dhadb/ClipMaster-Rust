@@ -9,7 +9,7 @@ use crate::models::{
 };
 use crate::spawn_paste_with_feedback;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 pub fn preview_redaction(
@@ -35,22 +35,21 @@ pub fn copy_redacted(
     rules: Option<RedactorRules>,
     paste_after: Option<bool>,
 ) -> Result<RedactionResult, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let source = if let Some(raw) = raw_text {
         raw
     } else if let Some(ref id) = item_id {
-        state
-            .history
-            .read()
-            .iter()
-            .find(|i| &i.id == id)
-            .map(|i| {
-                if i.item_type == "image" {
-                    i.ocr_text.clone().unwrap_or_default()
-                } else {
-                    i.content.clone()
-                }
-            })
-            .unwrap_or_default()
+        let item = state.get_item_detail(id);
+        item.map(|i| {
+            if i.item_type == "image" {
+                i.ocr_text.unwrap_or_default()
+            } else {
+                i.content
+            }
+        })
+        .unwrap_or_default()
     } else {
         state.read_live_clipboard_text(None)
     };
@@ -63,6 +62,15 @@ pub fn copy_redacted(
         is_english_language(&settings.language),
     );
     state.write_raw_text_silent(&result.redacted)?;
+    if settings.auto_clear_redacted_seconds > 0 {
+        if let Some(status) = state.schedule_clipboard_clear(
+            crate::win32::clipboard_monitor::current_sequence_number(),
+            settings.auto_clear_redacted_seconds,
+            "redacted",
+        ) {
+            let _ = app.emit("clipboard-clear-scheduled", &status);
+        }
+    }
 
     let should_paste = paste_after.unwrap_or(false) && state.get_settings().quick_paste;
     if should_paste {
@@ -97,10 +105,11 @@ pub fn get_smart_actions(
     item_id: Option<String>,
     raw_text: Option<String>,
 ) -> Vec<SmartActionPreview> {
+    if state.is_full_app_locked() {
+        return Vec::new();
+    }
     let settings = state.get_settings();
-    let item = item_id
-        .as_deref()
-        .and_then(|id| state.history.read().iter().find(|i| i.id == id).cloned());
+    let item = item_id.as_deref().and_then(|id| state.get_item_detail(id));
     let content =
         raw_text.unwrap_or_else(|| item.as_ref().map(|i| i.content.clone()).unwrap_or_default());
     let live_clip = state.read_live_clipboard_text(Some(&content));
@@ -128,10 +137,11 @@ pub fn run_smart_action(
     action_id: String,
     paste_after: Option<bool>,
 ) -> Result<SmartActionExecResult, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let settings = state.get_settings();
-    let item = item_id
-        .as_deref()
-        .and_then(|id| state.history.read().iter().find(|i| i.id == id).cloned());
+    let item = item_id.as_deref().and_then(|id| state.get_item_detail(id));
     let content =
         raw_text.unwrap_or_else(|| item.as_ref().map(|i| i.content.clone()).unwrap_or_default());
     let live_clip = state.read_live_clipboard_text(Some(&content));

@@ -16,11 +16,18 @@ pub fn start_paste_queue(
     auto_advance: Option<bool>,
     hide_window: Option<bool>,
 ) -> Result<PasteQueueState, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
+    let vault_ok = state.is_vault_accessible();
     let history = state.history.read().clone();
     // Preserve exact user selection order!
     let mut items = Vec::with_capacity(ids.len());
     for id in ids {
         if let Some(item) = history.iter().find(|i| i.id == id) {
+            if item.vault && !vault_ok {
+                continue;
+            }
             items.push(item.clone());
         }
     }

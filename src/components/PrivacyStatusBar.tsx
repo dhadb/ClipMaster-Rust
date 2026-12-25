@@ -1,5 +1,5 @@
-import React, { memo } from 'react'
-import { ChevronUp, Keyboard, Pause, Play, Shield, ShieldAlert } from 'lucide-react'
+import React, { memo, useEffect, useState } from 'react'
+import { ChevronUp, Flame, Keyboard, Pause, Play, Shield, ShieldAlert } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { useI18n } from '@/i18n'
 import { useTx } from '@/lib/text'
@@ -16,6 +16,8 @@ import {
 
 const PrivacyStatusBar: React.FC = memo(() => {
   const privacy = useClipboardStore((s) => s.privacy)
+  const clipboardClearStatus = useClipboardStore((s) => s.clipboardClearStatus)
+  const clearSystemClipboardNow = useClipboardStore((s) => s.clearSystemClipboardNow)
   const historyLen = useClipboardStore((s) => s.history.length)
   const hotkeyStatus = useClipboardStore((s) => s.hotkeyStatus)
   const settingsHotkey = useClipboardStore((s) => s.settings.hotkey)
@@ -35,6 +37,18 @@ const PrivacyStatusBar: React.FC = memo(() => {
         : t('privacy.pausedTimed')
 
   const displayHotkey = (hotkeyStatus?.hotkey || settingsHotkey).replace('CommandOrControl', 'Ctrl')
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!clipboardClearStatus.active) return
+    setNowMs(Date.now())
+    const id = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [clipboardClearStatus.active, clipboardClearStatus.clearAt])
+
+  const clearRemainingSec = clipboardClearStatus.active
+    ? Math.max(0, Math.ceil((clipboardClearStatus.clearAt - nowMs) / 1000))
+    : 0
 
   return (
     <footer className="h-8 px-3 flex items-center justify-between border-t border-border bg-sidebar app-sidebar text-[11px] text-muted-foreground shrink-0 select-none">
@@ -67,6 +81,20 @@ const PrivacyStatusBar: React.FC = memo(() => {
               {t('privacy.protected', { count: privacy.protectedToday })}
             </span>
           </>
+        )}
+
+        {clipboardClearStatus.active && clearRemainingSec > 0 && (
+          <button
+            type="button"
+            onClick={() => void clearSystemClipboardNow()}
+            className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[10.5px] font-medium text-warning hover:bg-warning/25 shrink-0"
+            title={tx('点击立即清空系统剪贴板', 'Click to clear system clipboard now')}
+          >
+            <Flame className="h-3 w-3" />
+            <span className="tabular-nums">
+              {tx(`${clearRemainingSec}s 后清空剪贴板`, `Clear in ${clearRemainingSec}s`)}
+            </span>
+          </button>
         )}
       </div>
 

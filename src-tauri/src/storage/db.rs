@@ -73,8 +73,8 @@ fn upsert_conn(conn: &Connection, cipher: &AppCipher, item: &ClipboardItem) -> R
         "INSERT INTO items (
             id, dedupe_hash, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
             timestamp, first_timestamp, copy_count, pinned, favorited,
-            tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc, trigger_keyword_enc
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+            tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc, trigger_keyword_enc, vault
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
         ON CONFLICT(id) DO UPDATE SET
             dedupe_hash = excluded.dedupe_hash,
             item_type = excluded.item_type,
@@ -95,7 +95,8 @@ fn upsert_conn(conn: &Connection, cipher: &AppCipher, item: &ClipboardItem) -> R
             source_application = excluded.source_application,
             ocr_text_enc = excluded.ocr_text_enc,
             title_enc = excluded.title_enc,
-            trigger_keyword_enc = excluded.trigger_keyword_enc",
+            trigger_keyword_enc = excluded.trigger_keyword_enc,
+            vault = excluded.vault",
         params![
             item.id,
             dedupe_hash,
@@ -118,6 +119,7 @@ fn upsert_conn(conn: &Connection, cipher: &AppCipher, item: &ClipboardItem) -> R
             ocr_text_enc,
             title_enc,
             trigger_keyword_enc,
+            if item.vault { 1i64 } else { 0i64 },
         ],
     )
     .map_err(|e| format!("Failed to upsert item: {e}"))?;
@@ -212,6 +214,13 @@ impl Database {
                     format!("Failed to migrate items table with trigger_keyword_enc: {e}")
                 })?;
         }
+        if !existing_cols.iter().any(|c| c == "vault") {
+            conn.execute(
+                "ALTER TABLE items ADD COLUMN vault INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("Failed to migrate items table with vault: {e}"))?;
+        }
 
         Ok(Self {
             conn,
@@ -236,7 +245,7 @@ impl Database {
             .prepare(
                 "SELECT id, item_type, content_enc, html_enc, rtf_enc, files_enc, image_path,
                         timestamp, first_timestamp, copy_count, pinned, favorited,
-                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc, trigger_keyword_enc
+                        tags_json, copy_timestamps_json, workspace, workspace_manual, source_application, ocr_text_enc, title_enc, trigger_keyword_enc, vault
                  FROM items
                  ORDER BY timestamp DESC",
             )
@@ -264,6 +273,7 @@ impl Database {
                 let ocr_text_enc: Option<Vec<u8>> = row.get(17)?;
                 let title_enc: Option<Vec<u8>> = row.get(18)?;
                 let trigger_keyword_enc: Option<Vec<u8>> = row.get(19)?;
+                let vault: i64 = row.get(20)?;
                 Ok((
                     id,
                     item_type,
@@ -285,6 +295,7 @@ impl Database {
                     ocr_text_enc,
                     title_enc,
                     trigger_keyword_enc,
+                    vault,
                 ))
             })
             .map_err(|e| format!("Failed to query items: {e}"))?;
@@ -312,6 +323,7 @@ impl Database {
                 ocr_text_enc,
                 title_enc,
                 trigger_keyword_enc,
+                vault,
             ) = match row_res {
                 Ok(r) => r,
                 Err(_) => continue,
@@ -351,6 +363,7 @@ impl Database {
                 timestamp,
                 pinned: pinned != 0,
                 favorited: favorited != 0,
+                vault: vault != 0,
                 copy_count: copy_count.max(1),
                 first_timestamp: if first_timestamp > 0 {
                     first_timestamp
@@ -548,6 +561,7 @@ mod tests {
             id: "id-1".to_string(),
             title: Some("Invoice note".to_string()),
             trigger_keyword: None,
+            vault: false,
             content: "secret clipboard text 123".to_string(),
             html: Some("<b>secret</b>".to_string()),
             rtf: None,
@@ -632,6 +646,7 @@ mod tests {
             id: id.to_string(),
             title: None,
             trigger_keyword: None,
+            vault: false,
             content: content.to_string(),
             html: None,
             rtf: None,
@@ -701,6 +716,7 @@ mod tests {
             id: id.to_string(),
             title: None,
             trigger_keyword: None,
+            vault: false,
             content: format!("content-{id}"),
             html: None,
             rtf: None,

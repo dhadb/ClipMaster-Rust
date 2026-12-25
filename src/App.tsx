@@ -32,6 +32,7 @@ const TemplatePromptModal = lazy(() => import('@/components/TemplatePromptModal'
 const ImageRedactorModal = lazy(() => import('@/components/ImageRedactorModal'))
 const TextDiffModal = lazy(() => import('@/components/TextDiffModal'))
 const QrCodeModal = lazy(() => import('@/components/QrCodeModal'))
+const AppLockGate = lazy(() => import('@/components/AppLockGate'))
 const LegacyMigrationModal = lazy(() =>
   import('@/components/LegacyMigrationModal').then((m) => ({ default: m.LegacyMigrationModal })),
 )
@@ -70,6 +71,9 @@ function App() {
   const setActiveTarget = useClipboardStore((s) => s.setActiveTarget)
   const setPasteQueue = useClipboardStore((s) => s.setPasteQueue)
   const setOcrStatus = useClipboardStore((s) => s.setOcrStatus)
+  const setAppLockStatus = useClipboardStore((s) => s.setAppLockStatus)
+  const setClipboardClearStatus = useClipboardStore((s) => s.setClipboardClearStatus)
+  const appLockStatus = useClipboardStore((s) => s.appLockStatus)
   const setUpdateInfo = useClipboardStore((s) => s.setUpdateInfo)
   const setUpdateProgress = useClipboardStore((s) => s.setUpdateProgress)
   const notify = useClipboardStore((s) => s.notify)
@@ -127,6 +131,9 @@ function App() {
           u18,
           u19,
           u20,
+          u21,
+          u22,
+          u23,
         ] = await Promise.all([
           clipmasterAPI.onHistoryDelta((delta) => mounted && applyHistoryDelta(delta)),
           clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
@@ -236,6 +243,30 @@ function App() {
               useClipboardStore.getState().setImageRedactorItemId(res.savedItemId)
             }
           }),
+          clipmasterAPI.onAppLockChanged((status) => {
+            if (!mounted) return
+            setAppLockStatus(status)
+            if (!status.vaultUnlocked) {
+              useClipboardStore.setState({ vaultItems: [] })
+            }
+          }),
+          clipmasterAPI.onClipboardClearScheduled((status) => {
+            if (mounted) setClipboardClearStatus(status)
+          }),
+          clipmasterAPI.onClipboardAutoCleared((cleared) => {
+            if (!mounted) return
+            setClipboardClearStatus({ active: false, clearAt: 0, reason: null })
+            if (cleared) {
+              const isEn =
+                resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+              notify(
+                isEn
+                  ? 'Sensitive content cleared from system clipboard'
+                  : '敏感内容已从系统剪贴板自动清空',
+                'neutral',
+              )
+            }
+          }),
         ])
         unlisteners.push(
           u1,
@@ -258,19 +289,25 @@ function App() {
           u18,
           u19,
           u20,
+          u21,
+          u22,
+          u23,
         )
 
-        const [hist, cfg, priv, health, hk, ver, target, pq, ocr] = await Promise.all([
-          clipmasterAPI.getHistory(),
-          clipmasterAPI.getSettings(),
-          clipmasterAPI.getPrivacyState(),
-          clipmasterAPI.getStorageHealth(),
-          clipmasterAPI.getHotkeyStatus(),
-          clipmasterAPI.getAppVersion(),
-          clipmasterAPI.getActiveTarget().catch(() => null),
-          clipmasterAPI.getPasteQueueState().catch(() => null),
-          clipmasterAPI.getOcrStatus().catch(() => null),
-        ])
+        const [hist, cfg, priv, health, hk, ver, target, pq, ocr, lockSt, clearSt] =
+          await Promise.all([
+            clipmasterAPI.getHistory(),
+            clipmasterAPI.getSettings(),
+            clipmasterAPI.getPrivacyState(),
+            clipmasterAPI.getStorageHealth(),
+            clipmasterAPI.getHotkeyStatus(),
+            clipmasterAPI.getAppVersion(),
+            clipmasterAPI.getActiveTarget().catch(() => null),
+            clipmasterAPI.getPasteQueueState().catch(() => null),
+            clipmasterAPI.getOcrStatus().catch(() => null),
+            clipmasterAPI.getAppLockStatus().catch(() => null),
+            clipmasterAPI.getClipboardClearStatus().catch(() => null),
+          ])
 
         if (!mounted) return
         setSettings(cfg)
@@ -282,6 +319,8 @@ function App() {
         if (target) setActiveTarget(target)
         if (pq) setPasteQueue(pq)
         if (ocr) setOcrStatus(ocr)
+        if (lockSt) setAppLockStatus(lockSt)
+        if (clearSt) setClipboardClearStatus(clearSt)
         setLoaded(true)
 
         void refreshLegacyInfo()
@@ -303,6 +342,8 @@ function App() {
     setActiveTab,
     setActiveTarget,
     setAppVersion,
+    setAppLockStatus,
+    setClipboardClearStatus,
     setHistory,
     setHotkeyStatus,
     setOcrStatus,
@@ -367,7 +408,9 @@ function App() {
     )
   }
 
-  const isListTab = activeTab === 'history' || activeTab === 'favorites'
+  const isListTab = activeTab === 'history' || activeTab === 'favorites' || activeTab === 'vault'
+  const vaultLocked =
+    activeTab === 'vault' && Boolean(appLockStatus?.enabled && !appLockStatus?.vaultUnlocked)
   const isLibrary = viewMode === 'library'
 
   return (
@@ -402,6 +445,10 @@ function App() {
                     <Suspense fallback={<PanelFallback />}>
                       <CollectionsPanel />
                     </Suspense>
+                  ) : vaultLocked ? (
+                    <Suspense fallback={<PanelFallback />}>
+                      <AppLockGate mode="vault" />
+                    </Suspense>
                   ) : filteredLen === 0 ? (
                     <EmptyState />
                   ) : (
@@ -427,6 +474,11 @@ function App() {
             <LegacyMigrationModal />
           </Suspense>
           <ToastCenter />
+          {appLockStatus?.locked && (
+            <Suspense fallback={null}>
+              <AppLockGate mode="app" />
+            </Suspense>
+          )}
         </div>
       </TooltipProvider>
     </MotionConfig>
