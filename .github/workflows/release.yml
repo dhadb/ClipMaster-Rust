@@ -14,12 +14,15 @@ on:
   push:
     tags:
       - 'v*'
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: ${{ github.event_name != 'release' }}
     runs-on: windows-latest
     # Needed to create the draft release and upload assets with GITHUB_TOKEN.
     permissions:
@@ -70,6 +73,19 @@ jobs:
       - name: Verify version consistency against tag
         run: node scripts/check-version.mjs "v${{ steps.version.outputs.version }}"
 
+      - name: Detect optional release secrets
+        id: secrets_check
+        shell: bash
+        env:
+          HAS_CERT_B64: ${{ secrets.SIGNING_CERT_BASE64 != '' }}
+          HAS_CERT_PWD: ${{ secrets.SIGNING_CERT_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_CERT_B64" = "true" ] && [ "$HAS_CERT_PWD" = "true" ]; then
+            echo "has_signing_cert=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing_cert=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -78,8 +94,49 @@ jobs:
           pnpm run typecheck
           pnpm test
 
+      - name: Prepare Authenticode signing certificate (optional)
+        if: ${{ steps.secrets_check.outputs.has_signing_cert == 'true' }}
+        shell: pwsh
+        env:
+          SIGNING_CERT_BASE64: ${{ secrets.SIGNING_CERT_BASE64 }}
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SIGNING_CERT_BASE64))
+          $scriptPath = (Resolve-Path (Join-Path $env:GITHUB_WORKSPACE 'scripts/sign-windows.ps1')).Path
+          $signCfgPath = Join-Path $env:RUNNER_TEMP 'tauri-sign.conf.json'
+          $cfgObj = @{
+            bundle = @{
+              windows = @{
+                signCommand = @{
+                  cmd  = 'pwsh'
+                  args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scriptPath, '%1')
+                }
+              }
+            }
+          }
+          $cfgObj | ConvertTo-Json -Depth 6 | Set-Content -Path $signCfgPath -Encoding utf8NoBOM
+          "SIGNING_PFX_PATH=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TAURI_SIGN_CONFIG=$signCfgPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build NSIS installer
-        run: pnpm run tauri:build
+        shell: bash
+        env:
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          if [ "${{ steps.secrets_check.outputs.has_signing_cert }}" = "true" ]; then
+            pnpm exec tauri build --config "$TAURI_SIGN_CONFIG"
+          else
+            pnpm run tauri:build
+          fi
+
+      - name: Cleanup signing certificate
+        if: ${{ always() && steps.secrets_check.outputs.has_signing_cert == 'true' }}
+        shell: pwsh
+        run: |
+          foreach ($name in @('codesign.pfx', 'tauri-sign.conf.json')) {
+            $p = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path $p) { Remove-Item $p -Force }
+          }
 
       - name: Stage release assets
         shell: bash
@@ -93,6 +150,9 @@ jobs:
           cd dist-release
           sha256sum "ClipMaster_${version}_x64-setup.exe" "ClipMaster_${version}_x64-portable.exe" > checksums.sha256
           cat checksums.sha256
+
+      - name: Generate Scoop and Winget manifests
+        run: node scripts/generate-manifests.mjs --version "${{ steps.version.outputs.version }}" --checksums dist-release/checksums.sha256 --out dist-release/manifests
 
       - name: Verify embedded version
         shell: pwsh
@@ -155,3 +215,53 @@ jobs:
           name: ClipMaster_${{ steps.version.outputs.version }}_windows_x64
           path: dist-release/*
           if-no-files-found: error
+
+  # Submit Winget manifest ONLY after a human publishes the GitHub release, so
+  # InstallerUrl returns HTTP 200 instead of 404 on a draft release.
+  winget:
+    if: ${{ github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Detect Winget token
+        id: secrets_check
+        shell: bash
+        env:
+          HAS_WINGET: ${{ secrets.WINGET_TOKEN != '' }}
+        run: echo "has_winget_token=$HAS_WINGET" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        if: ${{ steps.secrets_check.outputs.has_winget_token == 'true' }}
+
+      - uses: actions/setup-node@v7
+        if: ${{ steps.secrets_check.outputs.has_winget_token == 'true' }}
+        with:
+          node-version: 22
+
+      - name: Generate and submit Winget manifest (optional)
+        if: ${{ steps.secrets_check.outputs.has_winget_token == 'true' }}
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:TAG_NAME -replace '^v', ''
+          $relDir = Join-Path $env:RUNNER_TEMP 'winget-rel'
+          $wcPath = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          New-Item -ItemType Directory -Force -Path $relDir | Out-Null
+          try {
+            $checksumUrl = "https://github.com/${{ github.repository }}/releases/download/$env:TAG_NAME/checksums.sha256"
+            $checksumFile = Join-Path $relDir 'checksums.sha256'
+            Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumFile
+            $outDir = Join-Path $relDir 'manifests'
+            node scripts/generate-manifests.mjs --version $version --checksums $checksumFile --out $outDir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Invoke-WebRequest -Uri 'https://aka.ms/wingetcreate/latest' -OutFile $wcPath
+            & $wcPath submit --token $env:WINGET_TOKEN (Join-Path $outDir 'winget')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if (Test-Path $wcPath) { Remove-Item $wcPath -Force }
+            if (Test-Path $relDir) { Remove-Item $relDir -Recurse -Force }
+          }
