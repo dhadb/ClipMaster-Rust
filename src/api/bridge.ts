@@ -105,6 +105,8 @@ export const clipmasterAPI = {
   // Diagnostics: log directory (tauri-plugin-log writes here)
   getLogDir: () => invoke<string>('get_log_dir'),
   openLogDir: () => invoke<boolean>('open_log_dir'),
+  // Export a redacted diagnostics bundle (version, OS, log tail, settings, DB stats)
+  exportDiagnostics: () => invoke<string>('export_diagnostics'),
 
   setWindowMode: (mode: ViewMode) => invoke<void>('set_window_mode', { mode }),
   minimizeWindow: () => invoke<void>('minimize_window'),

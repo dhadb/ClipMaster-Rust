@@ -1,6 +1,7 @@
 pub mod classifier;
 pub mod commands;
 pub mod context_paste;
+pub mod diagnostics;
 pub mod image_pipeline;
 pub mod paste_queue;
 pub mod privacy;

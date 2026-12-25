@@ -13,7 +13,7 @@ use crate::models::{
 use crate::win32::foreground::ForegroundTarget;
 use crate::win32::ocr::query_ocr_status;
 use crate::win32::quick_paste::send_targeted_paste;
-use crate::{apply_window_mode, apply_window_vibrancy, register_app_hotkeys};
+use crate::{apply_window_mode, apply_window_vibrancy, refresh_tray, register_app_hotkeys};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
@@ -143,6 +143,10 @@ pub fn update_settings(
         && *state.view_mode.read() == "quick"
     {
         apply_window_mode(&app, &state, "quick");
+    }
+
+    if old.language != next.language {
+        refresh_tray(&app, &next.language);
     }
 
     let _ = app.emit("settings-updated", &next);
@@ -525,6 +529,116 @@ pub fn open_log_dir(app: AppHandle) -> Result<bool, String> {
         let _ = dir;
         Err("opening the log directory is only supported on Windows".to_string())
     }
+}
+
+/// Write a redacted diagnostics bundle (plain text) to the user's Downloads
+/// folder (falling back to Desktop, then the app data dir) and return its path.
+///
+/// The bundle contains: app version, OS info, encryption/hotkey status, DB
+/// stats, a settings snapshot with credential fields removed, and the last
+/// ~200 KB of logs. Every section is finally scrubbed with the user's
+/// `RedactorRules`, so secrets, emails, phone numbers and home-directory user
+/// names never leave the machine verbatim.
+#[tauri::command]
+pub fn export_diagnostics(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let settings = state.get_settings();
+    let rules = settings.redactor_rules.clone();
+    let now = chrono::Local::now();
+
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().desktop_dir())
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| format!("无法定位导出目录 / cannot resolve export directory: {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("无法创建导出目录 / cannot create export directory: {e}"))?;
+    let filename = format!("clipmaster-diagnostics-{}.txt", now.format("%Y%m%d-%H%M%S"));
+    let path = dir.join(filename);
+
+    let mut raw = String::new();
+    raw.push_str("ClipMaster diagnostics / 诊断包\n");
+    raw.push_str(&format!("generated / 生成时间: {}\n", now.to_rfc3339()));
+    raw.push_str(&format!(
+        "app version / 应用版本: {}\n",
+        app.package_info().version
+    ));
+    raw.push_str(&format!(
+        "os / 系统: {} / {} / {} ({} {})\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::consts::FAMILY,
+        std::env::var("OS").unwrap_or_default(),
+        std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_default(),
+    ));
+
+    let sec = state.get_data_security_status();
+    raw.push_str(&format!(
+        "encryption / 加密: available={} active={} migrating={}\n",
+        sec.available, sec.active, sec.migrating
+    ));
+
+    let hk = state.hotkey_status.read().clone();
+    raw.push_str("hotkeys / 快捷键:\n");
+    raw.push_str(&format!(
+        "  main={} active={} coexistence={}\n",
+        hk.hotkey, hk.hotkey_active, hk.is_coexistence_mode
+    ));
+    raw.push_str(&format!(
+        "  search={} active={}\n",
+        hk.search_hotkey, hk.search_hotkey_active
+    ));
+    raw.push_str(&format!(
+        "  clear={} active={}\n",
+        hk.clear_hotkey, hk.clear_hotkey_active
+    ));
+    raw.push_str(&format!(
+        "  redact={} active={}\n",
+        hk.redact_hotkey, hk.redact_hotkey_active
+    ));
+    if let Some(msg) = &hk.conflict_message {
+        raw.push_str(&format!("  conflict={msg}\n"));
+    }
+
+    let health = state.get_storage_health();
+    let items = state.get_history().len();
+    raw.push_str("db stats / 数据库统计:\n");
+    raw.push_str(&format!("  db_path={}\n", health.db_path));
+    raw.push_str(&format!("  db_size_bytes={}\n", health.db_size_bytes));
+    raw.push_str(&format!(
+        "  items={} images={} images_size_bytes={}\n",
+        items, health.images_count, health.images_size_bytes
+    ));
+    raw.push_str(&format!("  encryption={}\n", health.encryption));
+
+    let mut settings_json = serde_json::to_value(&settings).unwrap_or(serde_json::Value::Null);
+    crate::core::diagnostics::scrub_settings_secrets(&mut settings_json);
+    raw.push_str("\n== settings (secrets removed) / 设置快照（已移除敏感项） ==\n");
+    raw.push_str(&serde_json::to_string_pretty(&settings_json).unwrap_or_default());
+    raw.push('\n');
+
+    raw.push_str("\n== log tail (last ~200KB) / 日志尾部（约 200KB） ==\n");
+    match app.path().app_log_dir() {
+        Ok(log_dir) => raw.push_str(&crate::core::diagnostics::collect_log_tail(
+            &log_dir,
+            200 * 1024,
+        )),
+        Err(_) => raw.push_str("(log directory unavailable / 日志目录不可用)\n"),
+    }
+
+    // Defense in depth: redact the entire bundle with the user's rules so that
+    // any secret/path that slipped into a scalar field is also scrubbed.
+    let final_text = redact_text(&raw, &rules).redacted;
+    // Also scrub the machine-specific home directory regardless of whether the
+    // user enabled the `user_paths` rule, so paths like
+    // `C:\Users\<name>\AppData\...` never appear in the bundle.
+    let final_text = crate::core::diagnostics::scrub_user_profile(&final_text);
+    std::fs::write(&path, final_text.as_bytes())
+        .map_err(|e| format!("无法写入诊断包 / cannot write diagnostics bundle: {e}"))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
