@@ -1328,26 +1328,53 @@ const SettingsPanel: React.FC = () => {
                   </span>
                 }
               >
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  onClick={() => {
-                    if (!isTauriRuntime()) return
-                    void clipmasterAPI
-                      .openLogDir()
-                      .then(() => notify(tx('已打开日志目录', 'Opened log directory'), 'success'))
-                      .catch((err) =>
-                        notify(
-                          `${tx('打开日志目录失败', 'Failed to open log directory')}: ${String(err)}`,
-                          'danger',
-                        ),
-                      )
-                  }}
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  <span>{tx('打开日志目录', 'Open log folder')}</span>
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => {
+                      if (!isTauriRuntime()) return
+                      void clipmasterAPI
+                        .openLogDir()
+                        .then(() => notify(tx('已打开日志目录', 'Opened log directory'), 'success'))
+                        .catch((err) =>
+                          notify(
+                            `${tx('打开日志目录失败', 'Failed to open log directory')}: ${String(err)}`,
+                            'danger',
+                          ),
+                        )
+                    }}
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>{tx('打开日志目录', 'Open log folder')}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => {
+                      if (!isTauriRuntime()) return
+                      void clipmasterAPI
+                        .exportDiagnostics()
+                        .then((path) =>
+                          notify(
+                            `${tx('已导出诊断包', 'Diagnostics bundle exported')}: ${path}`,
+                            'success',
+                          ),
+                        )
+                        .catch((err) =>
+                          notify(
+                            `${tx('导出诊断包失败', 'Failed to export diagnostics')}: ${String(err)}`,
+                            'danger',
+                          ),
+                        )
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{tx('导出诊断包', 'Export diagnostics')}</span>
+                  </Button>
+                </div>
               </SettingRow>
             </SectionBlock>
 

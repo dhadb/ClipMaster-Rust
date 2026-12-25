@@ -208,21 +208,61 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
     }
 }
 
-fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let quick_item = MenuItem::with_id(app, "tray-quick", "快速粘贴面板", true, None::<&str>)?;
-    let library_item = MenuItem::with_id(app, "tray-library", "打开资料库", true, None::<&str>)?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let pause5_item =
-        MenuItem::with_id(app, "tray-pause-5", "暂停监控 5 分钟", true, None::<&str>)?;
-    let resume_item = MenuItem::with_id(app, "tray-resume", "恢复剪贴板监控", true, None::<&str>)?;
-    let stop_queue_item =
-        MenuItem::with_id(app, "tray-stop-queue", "停止连填队列", true, None::<&str>)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let settings_item =
-        MenuItem::with_id(app, "tray-settings", "设置与数据导入", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "tray-quit", "退出 ClipMaster", true, None::<&str>)?;
+/// Localized labels for the tray menu and tooltip.
+struct TrayText {
+    quick: &'static str,
+    library: &'static str,
+    pause5: &'static str,
+    resume: &'static str,
+    stop_queue: &'static str,
+    settings: &'static str,
+    quit: &'static str,
+    tooltip: &'static str,
+}
 
-    let menu = Menu::with_items(
+/// Resolve tray labels from the user's `settings.language`. `en-US`/`en*` maps
+/// to English; `system` (the default) and any unrecognized value fall back to
+/// Chinese, matching the app's Chinese-first default.
+fn tray_text(language: &str) -> TrayText {
+    if language.to_ascii_lowercase().starts_with("en") {
+        TrayText {
+            quick: "Quick Paste",
+            library: "Open Library",
+            pause5: "Pause monitoring 5 min",
+            resume: "Resume clipboard monitoring",
+            stop_queue: "Stop paste queue",
+            settings: "Settings & data import",
+            quit: "Quit ClipMaster",
+            tooltip: "ClipMaster · Local privacy clipboard",
+        }
+    } else {
+        TrayText {
+            quick: "快速粘贴面板",
+            library: "打开资料库",
+            pause5: "暂停监控 5 分钟",
+            resume: "恢复剪贴板监控",
+            stop_queue: "停止连填队列",
+            settings: "设置与数据导入",
+            quit: "退出 ClipMaster",
+            tooltip: "ClipMaster · 本地隐私剪贴板",
+        }
+    }
+}
+
+fn build_tray_menu(app: &AppHandle, language: &str) -> tauri::Result<Menu<tauri::Wry>> {
+    let t = tray_text(language);
+    let quick_item = MenuItem::with_id(app, "tray-quick", t.quick, true, None::<&str>)?;
+    let library_item = MenuItem::with_id(app, "tray-library", t.library, true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let pause5_item = MenuItem::with_id(app, "tray-pause-5", t.pause5, true, None::<&str>)?;
+    let resume_item = MenuItem::with_id(app, "tray-resume", t.resume, true, None::<&str>)?;
+    let stop_queue_item =
+        MenuItem::with_id(app, "tray-stop-queue", t.stop_queue, true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let settings_item = MenuItem::with_id(app, "tray-settings", t.settings, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "tray-quit", t.quit, true, None::<&str>)?;
+
+    Menu::with_items(
         app,
         &[
             &quick_item,
@@ -235,7 +275,36 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             &settings_item,
             &quit_item,
         ],
-    )?;
+    )
+}
+
+/// Rebuild the tray menu and tooltip after the UI language changes. Item ids are
+/// stable, so the existing menu-event handler keeps working unchanged.
+pub fn refresh_tray(app: &AppHandle, language: &str) {
+    // The tray icon / menu own HWND-backed resources on Windows. `refresh_tray`
+    // is called from `update_settings`, which runs on a worker thread, so the
+    // rebuild must be dispatched onto the main thread. `setup_tray` (already on
+    // the main thread) builds the initial menu directly and is unchanged.
+    let handle = app.clone();
+    let language = language.to_string();
+    let _ = app.run_on_main_thread(move || {
+        let Some(tray) = handle.tray_by_id("clipmaster-rust-tray") else {
+            return;
+        };
+        if let Ok(menu) = build_tray_menu(&handle, &language) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let _ = tray.set_tooltip(Some(tray_text(&language).tooltip));
+    });
+}
+
+fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let language = app
+        .try_state::<Arc<AppState>>()
+        .map(|s| s.get_settings().language)
+        .unwrap_or_else(|| "zh-CN".to_string());
+    let menu = build_tray_menu(app.handle(), &language)?;
+    let tooltip = tray_text(&language).tooltip;
 
     let icon = app
         .default_window_icon()
@@ -244,7 +313,7 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let _tray = TrayIconBuilder::with_id("clipmaster-rust-tray")
         .icon(icon)
-        .tooltip("ClipMaster · 本地隐私剪贴板")
+        .tooltip(tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
@@ -574,6 +643,7 @@ pub fn run() {
             commands::stop_paste_queue,
             commands::get_log_dir,
             commands::open_log_dir,
+            commands::export_diagnostics,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");
