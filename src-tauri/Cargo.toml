@@ -38,7 +38,7 @@ uuid = { version = "1", features = ["v4"] }
 parking_lot = "0.13"
 dirs = "5"
 # Minimal blocking HTTPS client (rustls) for the GitHub Releases update check.
-ureq = "2"
+ureq = "3"
 # Structured logging facade used by tauri-plugin-log (file + stdout sinks).
 log = "0.4"
 
