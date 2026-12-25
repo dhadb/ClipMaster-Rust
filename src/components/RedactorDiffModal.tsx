@@ -15,7 +15,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
-const RULE_OPTIONS: Array<{ key: keyof RedactorRules; zh: string; en: string }> = [
+const RULE_OPTIONS: Array<{
+  key: Exclude<keyof RedactorRules, 'customRules'>
+  zh: string
+  en: string
+}> = [
   { key: 'apiKeys', zh: 'API Key / Token', en: 'API Keys' },
   { key: 'jwt', zh: 'JWT', en: 'JWT' },
   { key: 'kvSecrets', zh: '密钥 / 密码', en: 'Passwords' },
@@ -181,6 +185,28 @@ const RedactorDiffModal: React.FC = () => {
               </button>
             )
           })}
+          {(rules.customRules ?? []).map((cr) => (
+            <button
+              key={cr.id}
+              type="button"
+              onClick={() =>
+                setRules((r) => ({
+                  ...r,
+                  customRules: (r.customRules ?? []).map((c) =>
+                    c.id === cr.id ? { ...c, enabled: !c.enabled } : c,
+                  ),
+                }))
+              }
+              className={cn(
+                'h-6 rounded-md px-2 text-[11px] font-medium border transition-colors',
+                cr.enabled
+                  ? 'bg-success text-white border-transparent'
+                  : 'bg-foreground/[0.04] text-muted-foreground border-border hover:text-foreground',
+              )}
+            >
+              {cr.name}
+            </button>
+          ))}
         </div>
 
         {/* Side-by-side Diff */}

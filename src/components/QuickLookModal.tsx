@@ -24,6 +24,7 @@ const QuickLookModal: React.FC = () => {
   const copyRawText = useClipboardStore((s) => s.copyRawText)
   const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
   const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
+  const setImageRedactorItemId = useClipboardStore((s) => s.setImageRedactorItemId)
   const viewMode = useClipboardStore((s) => s.viewMode)
   const themeSetting = useClipboardStore((s) => s.settings.theme)
   const notify = useClipboardStore((s) => s.notify)
@@ -150,20 +151,19 @@ const QuickLookModal: React.FC = () => {
               <Wand2 className="h-3.5 w-3.5 text-primary" />
               <span>{tx('智能转换', 'Actions')}</span>
             </Button>
-            {item.type !== 'image' && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setQuickLookId(null)
-                  setRedactorModalItemId(item.id)
-                }}
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-success" />
-                <span>{tx('脱敏', 'Redact')}</span>
-              </Button>
-            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setQuickLookId(null)
+                if (item.type === 'image') setImageRedactorItemId(item.id)
+                else setRedactorModalItemId(item.id)
+              }}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-success" />
+              <span>{item.type === 'image' ? tx('打码', 'Mask') : tx('脱敏', 'Redact')}</span>
+            </Button>
             <Button
               type="button"
               variant="outline"

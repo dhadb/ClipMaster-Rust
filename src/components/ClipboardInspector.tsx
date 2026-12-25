@@ -141,6 +141,7 @@ const ClipboardInspector: React.FC = memo(() => {
   const togglePin = useClipboardStore((s) => s.togglePin)
   const toggleFavorite = useClipboardStore((s) => s.toggleFavorite)
   const updateItem = useClipboardStore((s) => s.updateItem)
+  const updateItemTitle = useClipboardStore((s) => s.updateItemTitle)
   const updateItemTags = useClipboardStore((s) => s.updateItemTags)
   const updateItemWorkspace = useClipboardStore((s) => s.updateItemWorkspace)
   const addToStack = useClipboardStore((s) => s.addToStack)
@@ -148,6 +149,7 @@ const ClipboardInspector: React.FC = memo(() => {
   const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
   const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
   const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
+  const setImageRedactorItemId = useClipboardStore((s) => s.setImageRedactorItemId)
   const deleteItems = useClipboardStore((s) => s.deleteItems)
   const notify = useClipboardStore((s) => s.notify)
   const { t, typeLabel, language } = useI18n()
@@ -163,6 +165,7 @@ const ClipboardInspector: React.FC = memo(() => {
 
   const [editing, setEditing] = useState(false)
   const [draftContent, setDraftContent] = useState('')
+  const [titleInput, setTitleInput] = useState('')
   const [tagInput, setTagInput] = useState('')
   const [wsInput, setWsInput] = useState('')
   const [mdMode, setMdMode] = useState<'raw' | 'preview'>('preview')
@@ -172,6 +175,7 @@ const ClipboardInspector: React.FC = memo(() => {
   useEffect(() => {
     setEditing(false)
     setDraftContent(item?.content ?? '')
+    setTitleInput(item?.title ?? '')
     setWsInput(item?.workspace ?? '')
     setImgInfo(null)
     setFlashFormat(null)
@@ -181,7 +185,7 @@ const ClipboardInspector: React.FC = memo(() => {
         .then((info) => setImgInfo(info))
         .catch(() => {})
     }
-  }, [item?.id, item?.content, item?.workspace, item?.type, item?.imagePath])
+  }, [item?.id, item?.title, item?.content, item?.workspace, item?.type, item?.imagePath])
 
   const formatter = useMemo(
     () => new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }),
@@ -286,9 +290,11 @@ const ClipboardInspector: React.FC = memo(() => {
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <h2 className="text-[13px] font-semibold text-foreground truncate">
-                {isOtp ? t('item.verification') : typeLabel(item.type)}
+                {item.title || (isOtp ? t('item.verification') : typeLabel(item.type))}
               </h2>
-              {(item.html || item.rtf) && <Badge variant="accent">{t('item.richBadge')}</Badge>}
+              {(item.html || item.hasHtml || item.rtf || item.hasRtf) && (
+                <Badge variant="accent">{t('item.richBadge')}</Badge>
+              )}
             </div>
             <p className="text-[11px] text-muted-foreground truncate">
               {[item.sourceApplication || item.workspace, relativeTime].filter(Boolean).join(' · ')}
@@ -307,18 +313,24 @@ const ClipboardInspector: React.FC = memo(() => {
               <Wand2 className="h-3.5 w-3.5 text-primary" />
             </Button>
           </ActionTooltip>
-          {item.type !== 'image' && (
-            <ActionTooltip label={tx('脱敏对比', 'Redact Diff')}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => setRedactorModalItemId(item.id)}
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-success" />
-              </Button>
-            </ActionTooltip>
-          )}
+          <ActionTooltip
+            label={
+              item.type === 'image' ? tx('截图打码', 'Redact Image') : tx('脱敏对比', 'Redact Diff')
+            }
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() =>
+                item.type === 'image'
+                  ? setImageRedactorItemId(item.id)
+                  : setRedactorModalItemId(item.id)
+              }
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-success" />
+            </Button>
+          </ActionTooltip>
           {item.type !== 'image' && item.type !== 'file-list' && (
             <ActionTooltip label={t('inspector.editContent')}>
               <Button
@@ -532,19 +544,30 @@ const ClipboardInspector: React.FC = memo(() => {
                   <span />
                 )}
                 {item.imagePath && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => {
-                      void clipmasterAPI.saveImageAs(item.imagePath!).then((ok) => {
-                        if (ok) notify(tx('图片已保存', 'Image saved'), 'success')
-                      })
-                    }}
-                  >
-                    <Download className="h-3 w-3" />
-                    <span>{t('item.saveImage')}</span>
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => setImageRedactorItemId(item.id)}
+                    >
+                      <ShieldCheck className="h-3 w-3 text-success" />
+                      <span>{tx('局部打码', 'Redact')}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        void clipmasterAPI.saveImageAs(item.imagePath!).then((ok) => {
+                          if (ok) notify(tx('图片已保存', 'Image saved'), 'success')
+                        })
+                      }}
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>{t('item.saveImage')}</span>
+                    </Button>
+                  </div>
                 )}
               </div>
 
@@ -795,6 +818,44 @@ const ClipboardInspector: React.FC = memo(() => {
 
         <Separator />
 
+        {/* Custom Title / Alias */}
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            {tx('自定义标题', 'Title / Alias')}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Input
+              value={titleInput}
+              onChange={(e) => setTitleInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  void updateItemTitle(item.id, titleInput)
+                  notify(t('toast.saved'), 'success')
+                }
+              }}
+              placeholder={tx(
+                '为长代码/模板/图片起个简短标题...',
+                'Short alias for quick search...',
+              )}
+              className="h-7 text-[12px]"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={titleInput.trim() === (item.title ?? '')}
+              onClick={() => {
+                void updateItemTitle(item.id, titleInput)
+                notify(t('toast.saved'), 'success')
+              }}
+            >
+              {tx('保存', 'Save')}
+            </Button>
+          </div>
+        </div>
+
+        <Separator />
+
         {/* Tags */}
         <div className="space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -907,7 +968,11 @@ const ClipboardInspector: React.FC = memo(() => {
           <span>{isCopied ? t('item.copied') : t('item.copy')}</span>
         </Button>
 
-        {(item.html || item.rtf || (item.type !== 'image' && item.type !== 'file-list')) && (
+        {(item.html ||
+          item.hasHtml ||
+          item.rtf ||
+          item.hasRtf ||
+          (item.type !== 'image' && item.type !== 'file-list')) && (
           <Button
             type="button"
             variant="outline"

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
   HardDrive,
   Info,
   Keyboard,
+  Lock,
   Palette,
   Plus,
   RefreshCw,
@@ -25,7 +26,17 @@ import {
 import { useClipboardStore } from '@/store/clipboardStore'
 import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
 import { useI18n } from '@/i18n'
-import type { AccentSetting, IdePathMode, LanguageSetting, Settings } from '@/types/clipboard'
+import type {
+  AccentSetting,
+  FolderSyncScope,
+  FolderSyncStatus,
+  IdePathMode,
+  LanguageSetting,
+  QuickPastePosition,
+  Settings,
+} from '@/types/clipboard'
+import HotkeyRecorder from '@/components/HotkeyRecorder'
+const EncryptedBackupModal = lazy(() => import('@/components/EncryptedBackupModal'))
 import { cn } from '@/lib/cn'
 import { useTx } from '@/lib/text'
 import { accentPalettes, themeList } from '@/lib/theme'
@@ -116,8 +127,22 @@ const SettingsPanel: React.FC = () => {
   const [section, setSection] = useState<Section>('general')
   const [newBlockedApp, setNewBlockedApp] = useState('')
   const [newIgnoredRegex, setNewIgnoredRegex] = useState('')
+  const [newRuleName, setNewRuleName] = useState('')
+  const [newRulePattern, setNewRulePattern] = useState('')
+  const [newRuleReplacement, setNewRuleReplacement] = useState('[REDACTED]')
   const [confirmClearDialog, setConfirmClearDialog] = useState(false)
+  const [encryptedBackupMode, setEncryptedBackupMode] = useState<'export' | 'import' | null>(null)
   const [logDir, setLogDir] = useState<string | null>(null)
+  const [syncStatus, setSyncStatus] = useState<FolderSyncStatus | null>(null)
+  const [syncDir, setSyncDir] = useState(settings.folderSync?.syncDir || '')
+  const [syncPassphrase, setSyncPassphrase] = useState('')
+  const [syncScope, setSyncScope] = useState<FolderSyncScope>(
+    settings.folderSync?.scope || 'favorites-and-templates',
+  )
+  const [syncInterval, setSyncInterval] = useState(
+    String(settings.folderSync?.intervalMinutes || 5),
+  )
+  const [syncBusy, setSyncBusy] = useState(false)
 
   // Resolve the log directory once on mount so we can display the path. Only
   // available in the desktop runtime; the browser dev shell just shows a hint.
@@ -128,6 +153,104 @@ const SettingsPanel: React.FC = () => {
       .then(setLogDir)
       .catch(() => setLogDir(null))
   }, [])
+
+  useEffect(() => {
+    if (section !== 'storage' || !isTauriRuntime()) return
+    void clipmasterAPI
+      .getSyncStatus()
+      .then((st) => {
+        setSyncStatus(st)
+        setSyncDir(st.syncDir)
+        setSyncScope(st.scope)
+        setSyncInterval(String(st.intervalMinutes))
+      })
+      .catch(() => {})
+  }, [section])
+
+  const handleSaveFolderSync = async () => {
+    if (!isTauriRuntime()) {
+      notify(tx('仅在桌面端运行时可用', 'Available in desktop app only'), 'warning')
+      return
+    }
+    const dir = syncDir.trim()
+    if (!dir) {
+      notify(tx('请先选择同步目录', 'Please choose a sync directory first'), 'warning')
+      return
+    }
+    const trimmedPass = syncPassphrase.trim()
+    if (!trimmedPass && !syncStatus?.hasPassphrase) {
+      notify(tx('首次启用需设置同步口令', 'Passphrase is required for initial setup'), 'warning')
+      return
+    }
+    if (trimmedPass && [...trimmedPass].length < 6) {
+      notify(
+        tx('同步口令至少需要 6 个字符', 'Sync passphrase must be at least 6 characters'),
+        'warning',
+      )
+      return
+    }
+    setSyncBusy(true)
+    try {
+      const next = await clipmasterAPI.configureFolderSync({
+        syncDir: dir,
+        passphrase: trimmedPass || undefined,
+        scope: syncScope,
+        intervalMinutes: Number(syncInterval) || 5,
+      })
+      setSyncStatus(next)
+      setSyncPassphrase('')
+      notify(
+        tx('加密文件夹同步已启用并完成首次同步', 'Encrypted folder sync enabled and synced'),
+        'success',
+      )
+    } catch (err) {
+      notify(`${tx('同步配置失败', 'Sync setup failed')}: ${String(err)}`, 'danger')
+      void clipmasterAPI
+        .getSyncStatus()
+        .then(setSyncStatus)
+        .catch(() => {})
+    } finally {
+      setSyncBusy(false)
+    }
+  }
+
+  const handleRunFolderSync = async () => {
+    if (!isTauriRuntime()) return
+    setSyncBusy(true)
+    try {
+      const next = await clipmasterAPI.runFolderSync()
+      setSyncStatus(next)
+      notify(
+        tx(
+          `同步完成：已同步 ${next.syncedItems} 条，发现 ${next.remoteDevices} 台远端设备`,
+          `Synced ${next.syncedItems} item(s) across ${next.remoteDevices} remote device(s)`,
+        ),
+        'success',
+      )
+    } catch (err) {
+      notify(`${tx('同步失败', 'Sync failed')}: ${String(err)}`, 'danger')
+      void clipmasterAPI
+        .getSyncStatus()
+        .then(setSyncStatus)
+        .catch(() => {})
+    } finally {
+      setSyncBusy(false)
+    }
+  }
+
+  const handleDisableFolderSync = async () => {
+    if (!isTauriRuntime()) return
+    setSyncBusy(true)
+    try {
+      const next = await clipmasterAPI.disableFolderSync(false)
+      setSyncStatus(next)
+      notify(tx('已暂停文件夹同步', 'Folder sync disabled'), 'neutral')
+    } catch (err) {
+      notify(`${tx('停用失败', 'Disable failed')}: ${String(err)}`, 'danger')
+    } finally {
+      setSyncBusy(false)
+    }
+  }
 
   const patch = (p: Partial<Settings>) => {
     void updateSettings(p).catch((err) =>
@@ -197,19 +320,76 @@ const SettingsPanel: React.FC = () => {
     setNewBlockedApp('')
   }
 
-  const addIgnoredRegex = () => {
+  const validatePattern = async (pattern: string): Promise<string | null> => {
+    if ([...pattern].length > 240) {
+      return tx('正则表达式最长 240 个字符', 'Pattern exceeds 240 character limit')
+    }
+    if (isTauriRuntime()) {
+      try {
+        await clipmasterAPI.validateRegex(pattern)
+        return null
+      } catch (err) {
+        return String(err)
+      }
+    }
+    try {
+      new RegExp(pattern)
+    } catch (err) {
+      return String(err)
+    }
+    if (/\(\?[=!<]|\\[1-9]/.test(pattern)) {
+      return tx(
+        'Rust regex 不支持环视断言或反向引用',
+        'Lookaround and backreferences are not supported by Rust regex',
+      )
+    }
+    return null
+  }
+
+  const addIgnoredRegex = async () => {
     const clean = newIgnoredRegex.trim()
     if (!clean) return
-    try {
-      new RegExp(clean)
-    } catch {
-      notify(tx('正则表达式语法无效', 'Invalid regular expression'), 'warning')
+    const err = await validatePattern(clean)
+    if (err) {
+      notify(`${tx('正则表达式语法无效', 'Invalid regular expression')}: ${err}`, 'warning')
       return
     }
     if (!settings.ignoredPatterns.includes(clean)) {
       patch({ ignoredPatterns: [...settings.ignoredPatterns, clean] })
     }
     setNewIgnoredRegex('')
+  }
+
+  const addCustomRedactorRule = async () => {
+    const name = newRuleName.trim()
+    const pattern = newRulePattern.trim()
+    const replacement = newRuleReplacement.trim() || '[REDACTED]'
+    if (!name || !pattern) return
+    const existing = settings.redactorRules.customRules ?? []
+    if (existing.length >= 32) {
+      notify(tx('自定义脱敏规则最多 32 条', 'Maximum 32 custom redactor rules'), 'warning')
+      return
+    }
+    const err = await validatePattern(pattern)
+    if (err) {
+      notify(
+        `${tx('自定义脱敏规则正则无效', 'Invalid redactor regular expression')}: ${err}`,
+        'warning',
+      )
+      return
+    }
+    patch({
+      redactorRules: {
+        ...settings.redactorRules,
+        customRules: [
+          ...existing,
+          { id: `${Date.now()}`, name, pattern, replacement, enabled: true },
+        ],
+      },
+    })
+    setNewRuleName('')
+    setNewRulePattern('')
+    setNewRuleReplacement('[REDACTED]')
   }
 
   return (
@@ -276,6 +456,35 @@ const SettingsPanel: React.FC = () => {
                   checked={settings.quickPaste}
                   onCheckedChange={(v) => patch({ quickPaste: v })}
                 />
+              </SettingRow>
+
+              <SettingRow
+                title={tx('快速粘贴窗口弹出位置', 'Quick Paste window position')}
+                description={tx(
+                  '多显示器或带鱼屏推荐跟随鼠标所在屏或输入光标附近弹出',
+                  'Position Quick Paste near the active caret, cursor monitor, or saved location',
+                )}
+              >
+                <Select
+                  value={settings.quickPastePosition}
+                  onValueChange={(v) => patch({ quickPastePosition: v as QuickPastePosition })}
+                >
+                  <SelectTrigger className="w-44">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="cursor-monitor">
+                      {tx('鼠标所在屏幕居中', 'Cursor monitor center')}
+                    </SelectItem>
+                    <SelectItem value="caret-or-cursor">
+                      {tx('跟随输入光标/鼠标', 'Follow caret / cursor')}
+                    </SelectItem>
+                    <SelectItem value="remember-last">
+                      {tx('记住上次位置', 'Remember last position')}
+                    </SelectItem>
+                    <SelectItem value="center">{tx('主屏幕居中', 'Primary center')}</SelectItem>
+                  </SelectContent>
+                </Select>
               </SettingRow>
 
               <SettingRow
@@ -923,37 +1132,63 @@ const SettingsPanel: React.FC = () => {
               </button>
             </div>
 
-            <SectionBlock title={tx('当前绑定状态', 'Active Bindings')}>
+            <SectionBlock
+              title={tx(
+                '当前绑定状态（点击任意项录制自定义快捷键）',
+                'Active Bindings (click to record)',
+              )}
+            >
               {[
                 {
+                  key: 'hotkey' as const,
                   label: tx('唤起快速粘贴', 'Toggle Quick Paste'),
                   val: settings.hotkey,
                   ok: hotkeyStatus?.hotkeyActive ?? true,
+                  allowClear: false,
                 },
                 {
+                  key: 'searchHotkey' as const,
                   label: tx('打开并聚焦搜索', 'Open & Focus Search'),
                   val: settings.searchHotkey,
                   ok: hotkeyStatus?.searchHotkeyActive ?? true,
+                  allowClear: false,
                 },
                 {
+                  key: 'redactHotkey' as const,
                   label: tx('全局一键脱敏粘贴', 'Global Redact & Paste'),
                   val: settings.redactHotkey,
                   ok: hotkeyStatus?.redactHotkeyActive ?? true,
+                  allowClear: true,
                 },
                 {
+                  key: 'plainPasteHotkey' as const,
+                  label: tx('全局纯文本粘贴', 'Global Plain Text Paste'),
+                  val: settings.plainPasteHotkey,
+                  ok: hotkeyStatus?.plainPasteHotkeyActive ?? false,
+                  allowClear: true,
+                },
+                {
+                  key: 'pauseToggleHotkey' as const,
+                  label: tx('一键暂停/恢复监控', 'Toggle Pause Monitoring'),
+                  val: settings.pauseToggleHotkey,
+                  ok: hotkeyStatus?.pauseToggleHotkeyActive ?? false,
+                  allowClear: true,
+                },
+                {
+                  key: 'clearHotkey' as const,
                   label: tx('清理未保护历史', 'Clear Unprotected History'),
                   val: settings.clearHotkey,
                   ok: hotkeyStatus?.clearHotkeyActive ?? true,
+                  allowClear: true,
                 },
               ].map((row) => (
-                <SettingRow key={row.label} title={row.label}>
-                  <kbd className="kbd-key">{row.val.replace('CommandOrControl', 'Ctrl')}</kbd>
-                  <Badge
-                    variant={row.ok ? 'subtle' : 'outline'}
-                    className={row.ok ? 'text-success' : 'text-warning border-warning/40'}
-                  >
-                    {row.ok ? tx('已生效', 'Active') : tx('冲突', 'Conflict')}
-                  </Badge>
+                <SettingRow key={row.key} title={row.label}>
+                  <HotkeyRecorder
+                    value={row.val}
+                    active={row.ok}
+                    allowClear={row.allowClear}
+                    onChange={(next) => patch({ [row.key]: next } as Partial<Settings>)}
+                  />
                 </SettingRow>
               ))}
             </SectionBlock>
@@ -1081,14 +1316,21 @@ const SettingsPanel: React.FC = () => {
                   <Input
                     value={newIgnoredRegex}
                     onChange={(e) => setNewIgnoredRegex(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && addIgnoredRegex()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void addIgnoredRegex()
+                    }}
                     placeholder={tx(
                       '输入正则表达式，例如 ^INTERNAL_SECRET_',
                       'Regex pattern, e.g. ^INTERNAL_SECRET_',
                     )}
                     className="flex-1 font-mono"
                   />
-                  <Button type="button" variant="secondary" size="sm" onClick={addIgnoredRegex}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void addIgnoredRegex()}
+                  >
                     <Plus className="h-3.5 w-3.5" />
                     <span>{tx('添加', 'Add')}</span>
                   </Button>
@@ -1108,6 +1350,95 @@ const SettingsPanel: React.FC = () => {
                           onClick={() =>
                             patch({
                               ignoredPatterns: settings.ignoredPatterns.filter((p) => p !== pat),
+                            })
+                          }
+                        >
+                          <X className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="p-4 space-y-3">
+                <div>
+                  <div className="text-[13px] font-medium text-foreground">
+                    {tx('自定义脱敏规则（正则替换）', 'Custom redaction rules')}
+                  </div>
+                  <div className="text-[11.5px] text-muted-foreground">
+                    {tx(
+                      '如公司内网域名、工号或订单号；会在一键脱敏和截图 OCR 检测中生效',
+                      'Redact custom IDs, internal domains, or order numbers in text and screenshots',
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <Input
+                    value={newRuleName}
+                    onChange={(e) => setNewRuleName(e.target.value)}
+                    placeholder={tx('规则名（如：工号）', 'Name (e.g. Employee ID)')}
+                  />
+                  <Input
+                    value={newRulePattern}
+                    onChange={(e) => setNewRulePattern(e.target.value)}
+                    placeholder={tx('正则（如：EMP-\\d{5}）', 'Regex (e.g. EMP-\\d{5})')}
+                    className="font-mono"
+                  />
+                  <div className="flex gap-1.5">
+                    <Input
+                      value={newRuleReplacement}
+                      onChange={(e) => setNewRuleReplacement(e.target.value)}
+                      placeholder="[REDACTED]"
+                      className="font-mono flex-1"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void addCustomRedactorRule()}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+                {(settings.redactorRules.customRules?.length ?? 0) > 0 && (
+                  <div className="space-y-1.5">
+                    {(settings.redactorRules.customRules ?? []).map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-center justify-between gap-2 rounded-md border border-border bg-foreground/[0.02] px-3 py-1.5 text-[11.5px]"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Switch
+                            checked={rule.enabled}
+                            onCheckedChange={(v) =>
+                              patch({
+                                redactorRules: {
+                                  ...settings.redactorRules,
+                                  customRules: (settings.redactorRules.customRules ?? []).map(
+                                    (r) => (r.id === rule.id ? { ...r, enabled: v } : r),
+                                  ),
+                                },
+                              })
+                            }
+                          />
+                          <span className="font-medium text-foreground shrink-0">{rule.name}</span>
+                          <span className="truncate font-mono text-muted-foreground">
+                            {rule.pattern} → {rule.replacement}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() =>
+                            patch({
+                              redactorRules: {
+                                ...settings.redactorRules,
+                                customRules: (settings.redactorRules.customRules ?? []).filter(
+                                  (r) => r.id !== rule.id,
+                                ),
+                              },
                             })
                           }
                         >
@@ -1239,6 +1570,11 @@ const SettingsPanel: React.FC = () => {
                       <span>
                         {tx('独立加密数据库 (SQLite WAL + DPAPI)', 'Encrypted SQLite WAL + DPAPI')}
                       </span>
+                      {storageHealth.portableMode && (
+                        <Badge variant="accent" className="text-[10px]">
+                          {tx('便携模式', 'Portable')}
+                        </Badge>
+                      )}
                     </span>
                     <Badge
                       variant="subtle"
@@ -1317,6 +1653,194 @@ const SettingsPanel: React.FC = () => {
                   <span>{tx('清理图片缓存', 'Clean cache')}</span>
                 </Button>
               </SettingRow>
+
+              <SettingRow
+                title={tx('口令加密完整备份 (.cmbackup)', 'Encrypted full backup (.cmbackup)')}
+                description={tx(
+                  'PBKDF2-HMAC-SHA256 + AES-256-GCM，支持连同图片、标题、模板跨设备安全迁移',
+                  'PBKDF2 + AES-256-GCM archive including images, titles, and templates',
+                )}
+              >
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  onClick={() => setEncryptedBackupMode('export')}
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>{tx('加密导出', 'Export')}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setEncryptedBackupMode('import')}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{tx('加密恢复', 'Restore')}</span>
+                </Button>
+              </SettingRow>
+            </SectionBlock>
+
+            <SectionBlock
+              title={tx('端到端加密文件夹同步（零云端）', 'Encrypted Folder Sync (Zero-Cloud)')}
+            >
+              <div className="space-y-3 p-4 text-[12px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11.5px] leading-relaxed text-muted-foreground">
+                    {tx(
+                      '将每台设备的加密快照写入本地同步文件夹（如 OneDrive、Syncthing、Dropbox 或 NAS），不开放任何端口。',
+                      'Writes per-device AES-256-GCM snapshots into any local synced folder (OneDrive, Syncthing, Dropbox, NAS) with zero open ports.',
+                    )}
+                  </div>
+                  <Badge variant={syncStatus?.enabled ? 'accent' : 'secondary'}>
+                    {syncStatus?.enabled ? tx('已启用', 'Enabled') : tx('未启用', 'Disabled')}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5">
+                  <div className="flex gap-2">
+                    <Input
+                      value={syncDir}
+                      onChange={(e) => setSyncDir(e.target.value)}
+                      placeholder={tx(
+                        '同步文件夹路径（例如 D:\\OneDrive\\ClipMasterSync）',
+                        'Sync folder path (e.g. D:\\OneDrive\\ClipMasterSync)',
+                      )}
+                      className="flex-1 font-mono text-[11.5px]"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={syncBusy}
+                      onClick={() => {
+                        if (!isTauriRuntime()) return
+                        void clipmasterAPI.pickDirectory().then((dir) => {
+                          if (dir) setSyncDir(dir)
+                        })
+                      }}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>{tx('浏览', 'Browse')}</span>
+                    </Button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <Input
+                      type="password"
+                      value={syncPassphrase}
+                      onChange={(e) => setSyncPassphrase(e.target.value)}
+                      placeholder={
+                        syncStatus?.hasPassphrase
+                          ? tx('留空保持当前口令', 'Leave blank to keep passphrase')
+                          : tx('设置多端共用同步口令', 'Shared sync passphrase')
+                      }
+                      className="sm:col-span-1"
+                    />
+                    <Select
+                      value={syncScope}
+                      onValueChange={(v) => setSyncScope(v as FolderSyncScope)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="favorites-and-templates">
+                          {tx('仅置顶、收藏与模板', 'Pinned, favorites & templates')}
+                        </SelectItem>
+                        <SelectItem value="all-text">
+                          {tx('全部文本历史（不含图片/文件）', 'All text (no images/files)')}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Select value={syncInterval} onValueChange={setSyncInterval}>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="1">{tx('每 1 分钟', 'Every 1 min')}</SelectItem>
+                        <SelectItem value="5">{tx('每 5 分钟', 'Every 5 min')}</SelectItem>
+                        <SelectItem value="15">{tx('每 15 分钟', 'Every 15 min')}</SelectItem>
+                        <SelectItem value="30">{tx('每 30 分钟', 'Every 30 min')}</SelectItem>
+                        <SelectItem value="60">{tx('每 60 分钟', 'Every 60 min')}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    disabled={syncBusy}
+                    onClick={() => void handleSaveFolderSync()}
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>
+                      {syncStatus?.enabled
+                        ? tx('保存配置并同步', 'Save & sync')
+                        : tx('启用并首次同步', 'Enable & sync')}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={syncBusy || !syncStatus?.enabled}
+                    onClick={() => void handleRunFolderSync()}
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', syncBusy && 'animate-spin')} />
+                    <span>{tx('立即同步', 'Sync now')}</span>
+                  </Button>
+                  {syncStatus?.enabled && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={syncBusy}
+                      onClick={() => void handleDisableFolderSync()}
+                    >
+                      <span>{tx('停用', 'Disable')}</span>
+                    </Button>
+                  )}
+                </div>
+
+                {syncStatus &&
+                  (syncStatus.deviceId || syncStatus.lastSyncAt || syncStatus.lastError) && (
+                    <div className="space-y-1 rounded-lg border border-border bg-surface/60 px-3 py-2 text-[11px] text-muted-foreground">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                        {syncStatus.deviceId && (
+                          <span>
+                            {tx('本机 ID：', 'Device: ')}
+                            <code className="font-mono text-foreground">{syncStatus.deviceId}</code>
+                          </span>
+                        )}
+                        <span>
+                          {tx('远端设备：', 'Remote devices: ')}
+                          {syncStatus.remoteDevices}
+                        </span>
+                        <span>
+                          {tx('已同步条目：', 'Synced items: ')}
+                          {syncStatus.syncedItems}
+                        </span>
+                        {syncStatus.lastSyncAt && (
+                          <span>
+                            {tx('上次同步：', 'Last sync: ')}
+                            {new Date(syncStatus.lastSyncAt).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+                      {syncStatus.lastError && (
+                        <div className="flex items-start gap-1.5 text-destructive">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span className="break-all">{syncStatus.lastError}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+              </div>
             </SectionBlock>
 
             <SectionBlock title={tx('诊断与日志', 'Diagnostics & Logs')}>
@@ -1537,33 +2061,44 @@ const SettingsPanel: React.FC = () => {
                           {updateResult.path}
                         </div>
                         <div className="flex flex-wrap gap-2">
+                          {!updateInfo.isPortableAsset && (
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              disabled={!updateResult.verified}
+                              onClick={() => void launchInstaller()}
+                            >
+                              <DownloadCloud className="h-3.5 w-3.5" />
+                              <span>{tx('运行安装程序', 'Run installer')}</span>
+                            </Button>
+                          )}
                           <Button
                             type="button"
-                            variant="primary"
-                            size="sm"
-                            disabled={!updateResult.verified}
-                            onClick={() => void launchInstaller()}
-                          >
-                            <DownloadCloud className="h-3.5 w-3.5" />
-                            <span>{tx('运行安装程序', 'Run installer')}</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
+                            variant={updateInfo.isPortableAsset ? 'primary' : 'outline'}
                             size="sm"
                             onClick={() =>
                               void clipmasterAPI.showFileInFolder(updateResult.path).catch(() => {})
                             }
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
-                            <span>{tx('打开所在文件夹', 'Show in folder')}</span>
+                            <span>
+                              {updateInfo.isPortableAsset
+                                ? tx('打开目录替换便携版', 'Open folder to replace')
+                                : tx('打开所在文件夹', 'Show in folder')}
+                            </span>
                           </Button>
                         </div>
                         <div className="text-[11px] text-muted-foreground">
-                          {tx(
-                            '不会静默安装：运行后请按安装向导完成。',
-                            'No silent install — follow the setup wizard.',
-                          )}
+                          {updateInfo.isPortableAsset
+                            ? tx(
+                                '当前为便携模式：已下载便携版可执行文件，退出后替换即可完成升级。',
+                                'Portable mode: replace the executable after quitting to finish upgrading.',
+                              )
+                            : tx(
+                                '不会静默安装：运行后请按安装向导完成。',
+                                'No silent install — follow the setup wizard.',
+                              )}
                         </div>
                       </div>
                     ) : (
@@ -1676,6 +2211,13 @@ const SettingsPanel: React.FC = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <Suspense fallback={null}>
+        <EncryptedBackupModal
+          mode={encryptedBackupMode}
+          onClose={() => setEncryptedBackupMode(null)}
+        />
+      </Suspense>
     </div>
   )
 }

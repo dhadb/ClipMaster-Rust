@@ -10,14 +10,19 @@ import type {
   CopyOptions,
   CreateItemResult,
   DeleteItemsResult,
+  FolderSyncScope,
+  FolderSyncStatus,
   ForegroundTarget,
   HotkeyStatus,
   ImageCacheCleanupResult,
   ImageInfoPayload,
+  ImageMaskRegion,
+  ImageRedactionResult,
   ImportHistoryResult,
   LegacyImportOptions,
   LegacyImportResult,
   LegacyInspectResult,
+  OcrSensitiveRegion,
   OcrStatus,
   PasteQueueState,
   PrivacyState,
@@ -41,6 +46,7 @@ export function isTauriRuntime(): boolean {
 
 export const clipmasterAPI = {
   getHistory: () => invoke<ClipboardItem[]>('get_history'),
+  getItemDetail: (id: string) => invoke<ClipboardItem | null>('get_item_detail', { id }),
   getSettings: () => invoke<Settings>('get_settings'),
   getPrivacyState: () => invoke<PrivacyState>('get_privacy_state'),
   getAppVersion: () => invoke<string>('get_app_version'),
@@ -76,6 +82,46 @@ export const clipmasterAPI = {
   exportBackupJson: () => invoke<string>('export_backup_json'),
   importHistory: (payload: unknown, mode: 'merge' | 'replace' = 'merge') =>
     invoke<ImportHistoryResult>('import_history', { payload, mode }),
+  exportEncryptedBackup: (destPath: string, passphrase: string, includeImages = true) =>
+    invoke<number>('export_encrypted_backup', { destPath, passphrase, includeImages }),
+  importEncryptedBackup: (
+    srcPath: string,
+    passphrase: string,
+    mode: 'merge' | 'replace' = 'merge',
+  ) => invoke<ImportHistoryResult>('import_encrypted_backup', { srcPath, passphrase, mode }),
+  getSyncStatus: () => invoke<FolderSyncStatus>('get_sync_status'),
+  configureFolderSync: (opts: {
+    syncDir: string
+    passphrase?: string
+    scope?: FolderSyncScope
+    intervalMinutes?: number
+  }) =>
+    invoke<FolderSyncStatus>('configure_folder_sync', {
+      syncDir: opts.syncDir,
+      passphrase: opts.passphrase ?? null,
+      scope: opts.scope ?? null,
+      intervalMinutes: opts.intervalMinutes ?? null,
+    }),
+  runFolderSync: () => invoke<FolderSyncStatus>('run_folder_sync'),
+  disableFolderSync: (clearPassphrase = false) =>
+    invoke<FolderSyncStatus>('disable_folder_sync', { clearPassphrase }),
+  detectImageSensitiveRegions: (itemId: string, rules?: RedactorRules) =>
+    invoke<OcrSensitiveRegion[]>('detect_image_sensitive_regions', {
+      itemId,
+      rules: rules ?? null,
+    }),
+  applyImageRedaction: (opts: {
+    itemId: string
+    regions: ImageMaskRegion[]
+    saveAsNew?: boolean
+    pasteAfter?: boolean
+  }) =>
+    invoke<ImageRedactionResult>('apply_image_redaction', {
+      itemId: opts.itemId,
+      regions: opts.regions,
+      saveAsNew: opts.saveAsNew ?? false,
+      pasteAfter: opts.pasteAfter ?? false,
+    }),
 
   pauseMonitoring: (mode: 'timed' | 'until-resume' | 'current-application', minutes?: number) =>
     invoke<PrivacyState>('pause_monitoring', { mode, minutes: minutes ?? null }),
@@ -105,6 +151,7 @@ export const clipmasterAPI = {
   // Diagnostics: log directory (tauri-plugin-log writes here)
   getLogDir: () => invoke<string>('get_log_dir'),
   openLogDir: () => invoke<boolean>('open_log_dir'),
+  validateRegex: (pattern: string) => invoke<boolean>('validate_regex', { pattern }),
   // Export a redacted diagnostics bundle (version, OS, log tail, settings, DB stats)
   exportDiagnostics: () => invoke<string>('export_diagnostics'),
 
@@ -118,6 +165,22 @@ export const clipmasterAPI = {
     const selected = await openDialog({
       multiple: false,
       filters: [{ name: 'ClipMaster Backup JSON', extensions: ['json'] }],
+    })
+    return typeof selected === 'string' ? selected : null
+  },
+
+  pickSaveCmbackup: async (): Promise<string | null> => {
+    const dest = await saveDialog({
+      defaultPath: `clipmaster-backup-${new Date().toISOString().slice(0, 10)}.cmbackup`,
+      filters: [{ name: 'ClipMaster Encrypted Backup', extensions: ['cmbackup'] }],
+    })
+    return typeof dest === 'string' ? dest : null
+  },
+
+  pickOpenCmbackup: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      multiple: false,
+      filters: [{ name: 'ClipMaster Encrypted Backup', extensions: ['cmbackup'] }],
     })
     return typeof selected === 'string' ? selected : null
   },
@@ -174,8 +237,11 @@ export const clipmasterAPI = {
     }),
 
   // Feature 5: Dynamic Templates & Auto-Advance Paste Queue
-  renderTemplatePreview: (template: string) =>
-    invoke<TemplateRenderResult>('render_template_preview', { template }),
+  renderTemplatePreview: (template: string, templateInputs?: Record<string, string>) =>
+    invoke<TemplateRenderResult>('render_template_preview', {
+      template,
+      templateInputs: templateInputs ?? null,
+    }),
   getPasteQueueState: () => invoke<PasteQueueState>('get_paste_queue_state'),
   startPasteQueue: (ids: string[], autoAdvance = true, hideWindow = false) =>
     invoke<PasteQueueState>('start_paste_queue', { ids, autoAdvance, hideWindow }),
@@ -206,6 +272,7 @@ export const clipmasterAPI = {
     listen<void>('paste-queue-finished', () => cb()),
   onRedactorPasted: (cb: (res: RedactionResult) => void): Promise<UnlistenFn> =>
     listen<RedactionResult>('redactor-pasted', (e) => cb(e.payload)),
+  onPlainPasted: (cb: () => void): Promise<UnlistenFn> => listen<void>('plain-pasted', () => cb()),
   onContextPasteApplied: (cb: (notice: ContextPasteNotice) => void): Promise<UnlistenFn> =>
     listen<ContextPasteNotice>('context-paste-applied', (e) => cb(e.payload)),
 

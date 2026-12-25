@@ -202,6 +202,10 @@ export function seedDemoData() {
     clearHotkeyActive: true,
     redactHotkey: 'CommandOrControl+Shift+R',
     redactHotkeyActive: true,
+    plainPasteHotkey: '',
+    plainPasteHotkeyActive: false,
+    pauseToggleHotkey: '',
+    pauseToggleHotkeyActive: false,
     isCoexistenceMode: true,
     conflictMessage: null,
   })

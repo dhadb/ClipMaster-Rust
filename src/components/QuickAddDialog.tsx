@@ -19,6 +19,8 @@ import { Textarea } from '@/components/ui/textarea'
 const TEMPLATE_VARS = [
   { token: '{{clipboard}}', zh: '当前剪贴板', en: 'Clipboard' },
   { token: '{{clipboard_redacted}}', zh: '脱敏剪贴板', en: 'Redacted' },
+  { token: '{{input:主题}}', zh: '粘贴前弹窗输入', en: 'Prompt input' },
+  { token: '{{choice:语言|中文|英文}}', zh: '粘贴前下拉/选项选择', en: 'Prompt choice' },
   { token: '{{date}}', zh: '日期', en: 'Date' },
   { token: '{{datetime}}', zh: '日期时间', en: 'DateTime' },
   { token: '{{uuid}}', zh: 'UUID', en: 'UUID' },
@@ -56,6 +58,7 @@ const QuickAddDialog: React.FC = () => {
   const { t } = useI18n()
   const tx = useTx()
 
+  const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [tagsRaw, setTagsRaw] = useState('')
   const [pinned, setPinned] = useState(false)
@@ -70,7 +73,18 @@ const QuickAddDialog: React.FC = () => {
         .split(/[,，\s]+/)
         .map((s) => s.trim())
         .filter(Boolean)
-      await addItem({ content, tags, pinned, favorited })
+      const res = await addItem({
+        title: title.trim() || undefined,
+        content,
+        tags,
+        pinned,
+        favorited,
+      })
+      if (!res.itemId) {
+        notify(tx('仅在桌面端运行时可保存片段', 'Available in desktop app only'), 'warning')
+        return
+      }
+      setTitle('')
       setContent('')
       setTagsRaw('')
       notify(t('toast.saved'), 'success')
@@ -118,6 +132,15 @@ const QuickAddDialog: React.FC = () => {
               </button>
             ))}
           </div>
+
+          <Input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={tx(
+              '可选标题 / 别名（方便搜索和识别模板）',
+              'Optional title / alias (for quick lookup)',
+            )}
+          />
 
           <Textarea
             value={content}

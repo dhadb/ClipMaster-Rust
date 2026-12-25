@@ -3,7 +3,7 @@ import { MotionConfig } from 'framer-motion'
 import { Loader2 } from 'lucide-react'
 import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
 import { useClipboardStore } from '@/store/clipboardStore'
-import { useI18n } from '@/i18n'
+import { resolveLanguage, useI18n } from '@/i18n'
 import { applyAccent, resolveTheme } from '@/lib/theme'
 import { seedDemoData } from '@/demo/seed'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -29,6 +29,8 @@ import { LegacyMigrationBanner, LegacyMigrationModal } from '@/components/Legacy
 const StatsPanel = lazy(() => import('@/components/StatsPanel'))
 const SettingsPanel = lazy(() => import('@/components/SettingsPanel'))
 const CollectionsPanel = lazy(() => import('@/components/CollectionsPanel'))
+const TemplatePromptModal = lazy(() => import('@/components/TemplatePromptModal'))
+const ImageRedactorModal = lazy(() => import('@/components/ImageRedactorModal'))
 
 function PanelFallback() {
   return (
@@ -99,7 +101,7 @@ function App() {
         return
       }
       try {
-        const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15] =
+        const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15, u16] =
           await Promise.all([
             clipmasterAPI.onHistoryUpdated((h) => mounted && setHistory(h)),
             clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
@@ -121,17 +123,36 @@ function App() {
             clipmasterAPI.onActiveTargetChanged((target) => mounted && setActiveTarget(target)),
             clipmasterAPI.onPasteQueueUpdated((q) => mounted && setPasteQueue(q)),
             clipmasterAPI.onPasteQueueFinished(() => {
-              if (mounted) notify('连填队列已全部粘贴完成，自动退出监听', 'success')
+              if (!mounted) return
+              const isEn =
+                resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+              notify(
+                isEn
+                  ? 'Paste queue finished; stopped listening automatically'
+                  : '连填队列已全部粘贴完成，自动退出监听',
+                'success',
+              )
             }),
             clipmasterAPI.onRedactorPasted((res) => {
-              if (mounted) {
-                notify(
-                  res.totalRedactions > 0
-                    ? `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`
+              if (!mounted) return
+              const isEn =
+                resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+              notify(
+                res.totalRedactions > 0
+                  ? isEn
+                    ? `Redacted ${res.totalRedactions} sensitive item(s) & pasted`
+                    : `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`
+                  : isEn
+                    ? 'No sensitive data found; pasted directly'
                     : '未发现敏感信息，已直接粘贴',
-                  'success',
-                )
-              }
+                'success',
+              )
+            }),
+            clipmasterAPI.onPlainPasted(() => {
+              if (!mounted) return
+              const isEn =
+                resolveLanguage(useClipboardStore.getState().settings.language) === 'en-US'
+              notify(isEn ? 'Pasted plain text' : '已纯文本粘贴', 'neutral')
             }),
             clipmasterAPI.onContextPasteApplied((notice) => {
               if (mounted && notice.ruleLabel) notify(notice.ruleLabel, 'neutral')
@@ -143,7 +164,7 @@ function App() {
               if (mounted) setUpdateProgress(progress)
             }),
           ])
-        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15)
+        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15, u16)
 
         const [hist, cfg, priv, health, hk, ver, target, pq, ocr] = await Promise.all([
           clipmasterAPI.getHistory(),
@@ -215,8 +236,12 @@ function App() {
         const st = useClipboardStore.getState()
         if (st.smartActionItemId) {
           st.setSmartActionItemId(null)
+        } else if (st.imageRedactorItemId) {
+          st.setImageRedactorItemId(null)
         } else if (st.redactorModalItemId) {
           st.setRedactorModalItemId(null)
+        } else if (st.pendingTemplatePrompt) {
+          st.setPendingTemplatePrompt(null)
         } else if (st.quickLookId) {
           st.setQuickLookId(null)
         } else if (st.quickAddOpen) {
@@ -295,6 +320,10 @@ function App() {
           <QuickLookModal />
           <SmartActionMenu />
           <RedactorDiffModal />
+          <Suspense fallback={null}>
+            <TemplatePromptModal />
+            <ImageRedactorModal />
+          </Suspense>
           <LegacyMigrationModal />
           <ToastCenter />
         </div>

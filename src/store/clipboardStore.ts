@@ -3,6 +3,7 @@ import { clipmasterAPI, isTauriRuntime } from '../api/bridge'
 import {
   computeContextRelevance,
   createClipboardSearchIndex,
+  extractInteractiveTemplateFields,
   normalizeTags,
   searchClipboardIndex,
   type ClipboardSearchIndex,
@@ -45,6 +46,11 @@ export const defaultSettings: Settings = {
   searchHotkey: 'Alt+Shift+F',
   clearHotkey: 'Alt+Shift+Delete',
   redactHotkey: 'CommandOrControl+Shift+R',
+  plainPasteHotkey: '',
+  pauseToggleHotkey: '',
+  quickPastePosition: 'cursor-monitor',
+  lastQuickX: null,
+  lastQuickY: null,
   autoStart: false,
   minimizeToTray: true,
   theme: 'graphite',
@@ -88,6 +94,7 @@ export const defaultSettings: Settings = {
     idNumbers: true,
     ipAddresses: true,
     userPaths: true,
+    customRules: [],
   },
   contextPaste: {
     enabled: true,
@@ -101,6 +108,13 @@ export const defaultSettings: Settings = {
   },
   autoCleanUrls: false,
   legacyBannerDismissed: false,
+  folderSync: {
+    enabled: false,
+    syncDir: '',
+    deviceId: '',
+    scope: 'favorites-and-templates',
+    intervalMinutes: 5,
+  },
 }
 
 export function filterHistory(
@@ -174,6 +188,8 @@ interface ClipboardStore {
   quickAddOpen: boolean
   smartActionItemId: string | null
   redactorModalItemId: string | null
+  imageRedactorItemId: string | null
+  pendingTemplatePrompt: { itemId: string; options?: CopyOptions } | null
   activeTarget: ForegroundTarget | null
   contextBypassOnce: boolean
   ocrStatus: OcrStatus | null
@@ -214,6 +230,8 @@ interface ClipboardStore {
   setQuickAddOpen: (open: boolean) => void
   setSmartActionItemId: (id: string | null) => void
   setRedactorModalItemId: (id: string | null) => void
+  setImageRedactorItemId: (id: string | null) => void
+  setPendingTemplatePrompt: (prompt: { itemId: string; options?: CopyOptions } | null) => void
   setActiveTarget: (target: ForegroundTarget | null) => void
   setContextBypassOnce: (bypass: boolean) => void
   setOcrStatus: (status: OcrStatus | null) => void
@@ -249,6 +267,7 @@ interface ClipboardStore {
   copyRawText: (text: string, options?: CopyOptions) => Promise<boolean>
   addItem: (draft: ClipboardItemDraft) => Promise<{ itemId: string | null; created: boolean }>
   updateItem: (id: string, content: string, tags: string[]) => Promise<void>
+  updateItemTitle: (id: string, title: string) => Promise<void>
   updateItemTags: (id: string, tags: string[]) => Promise<void>
   updateItemWorkspace: (id: string, workspace: string) => Promise<void>
   togglePin: (id: string) => Promise<void>
@@ -274,6 +293,17 @@ interface ClipboardStore {
   launchInstaller: () => Promise<void>
 }
 
+function mergeSettings(base: Settings, incoming: Partial<Settings>): Settings {
+  return {
+    ...defaultSettings,
+    ...incoming,
+    redactorRules: { ...defaultSettings.redactorRules, ...(incoming.redactorRules || {}) },
+    contextPaste: { ...defaultSettings.contextPaste, ...(incoming.contextPaste || {}) },
+    folderSync: { ...defaultSettings.folderSync, ...(incoming.folderSync || {}) },
+    legacyBannerDismissed: base.legacyBannerDismissed || Boolean(incoming.legacyBannerDismissed),
+  }
+}
+
 export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   history: [],
   filteredHistory: [],
@@ -290,6 +320,8 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   quickAddOpen: false,
   smartActionItemId: null,
   redactorModalItemId: null,
+  imageRedactorItemId: null,
+  pendingTemplatePrompt: null,
   activeTarget: null,
   contextBypassOnce: false,
   ocrStatus: null,
@@ -383,16 +415,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setSelectedId: (selectedId) => set({ selectedId }),
   setSettings: (settings) =>
     set((state) => ({
-      settings: {
-        ...defaultSettings,
-        ...settings,
-        redactorRules: { ...defaultSettings.redactorRules, ...(settings.redactorRules || {}) },
-        contextPaste: { ...defaultSettings.contextPaste, ...(settings.contextPaste || {}) },
-        // Never re-show the legacy import prompt because of a stale settings
-        // event (e.g. the import command emitting the pre-dismissal snapshot).
-        legacyBannerDismissed:
-          state.settings.legacyBannerDismissed || settings.legacyBannerDismissed,
-      },
+      settings: mergeSettings(state.settings, settings),
     })),
   setPrivacy: (privacy) => set({ privacy }),
   setStorageHealth: (storageHealth) => set({ storageHealth }),
@@ -409,6 +432,8 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setQuickAddOpen: (quickAddOpen) => set({ quickAddOpen }),
   setSmartActionItemId: (smartActionItemId) => set({ smartActionItemId }),
   setRedactorModalItemId: (redactorModalItemId) => set({ redactorModalItemId }),
+  setImageRedactorItemId: (imageRedactorItemId) => set({ imageRedactorItemId }),
+  setPendingTemplatePrompt: (pendingTemplatePrompt) => set({ pendingTemplatePrompt }),
   setContextBypassOnce: (contextBypassOnce) => set({ contextBypassOnce }),
   setOcrStatus: (ocrStatus) => set({ ocrStatus }),
   setPasteQueue: (pasteQueue) => set({ pasteQueue }),
@@ -648,7 +673,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return optimistic
     try {
       const applied = await clipmasterAPI.updateSettings(patch)
-      set({ settings: { ...defaultSettings, ...applied } })
+      set((state) => ({ settings: mergeSettings(state.settings, applied) }))
       return applied
     } catch (err) {
       set({ settings: prev })
@@ -659,13 +684,24 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   applyHotkeyPreset: async (preset) => {
     if (!isTauriRuntime()) return null
     const [settings, status] = await clipmasterAPI.applyHotkeyPreset(preset)
-    set({ settings: { ...defaultSettings, ...settings }, hotkeyStatus: status })
+    set((state) => ({ settings: mergeSettings(state.settings, settings), hotkeyStatus: status }))
     return status
   },
 
   copyItem: async (id, options) => {
-    const { _copiedTimer, settings, contextBypassOnce } = get()
+    const { _copiedTimer, settings, contextBypassOnce, history } = get()
     if (!isTauriRuntime()) return false
+    if (!options?.rawTemplate && !options?.templateInputs) {
+      const targetItem = history.find((i) => i.id === id)
+      if (
+        targetItem &&
+        targetItem.type !== 'image' &&
+        extractInteractiveTemplateFields(targetItem.content).length > 0
+      ) {
+        set({ pendingTemplatePrompt: { itemId: id, options } })
+        return false
+      }
+    }
     try {
       if (_copiedTimer) clearTimeout(_copiedTimer)
       const effectiveOptions: CopyOptions | undefined =
@@ -718,6 +754,12 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   updateItem: async (id, content, tags) => {
     if (!isTauriRuntime()) return
     const updated = await clipmasterAPI.updateItem(id, { content, tags: normalizeTags(tags) })
+    get().setHistory(updated)
+  },
+
+  updateItemTitle: async (id, title) => {
+    if (!isTauriRuntime()) return
+    const updated = await clipmasterAPI.updateItem(id, { title })
     get().setHistory(updated)
   },
 

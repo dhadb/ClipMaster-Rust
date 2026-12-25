@@ -1,11 +1,60 @@
 import { match as matchPinyin } from 'pinyin-pro'
-import type { ClipboardItem, ForegroundTarget } from '../types/clipboard'
+import type { ClipboardItem, ForegroundTarget, TemplatePromptField } from '../types/clipboard'
 
 const TEMPLATE_VAR_RE =
-  /\{\{\s*(clipboard_redacted|clipboard|date(?::[^}]+)?|time|datetime|uuid|weekday|app)\s*\}\}/
+  /\{\{\s*(clipboard_redacted|clipboard|date(?::[^}]+)?|time|datetime|uuid|weekday|app|input:[^}]+|choice:[^}]+)\s*\}\}/
+
+const TEMPLATE_VAR_GLOBAL_RE =
+  /\{\{\s*(clipboard_redacted|clipboard|date(?::[^}]+)?|time|datetime|uuid|weekday|app|input:[^}]+|choice:[^}]+)\s*\}\}/g
 
 export function hasTemplateVariables(text: string): boolean {
   return text.includes('{{') && TEMPLATE_VAR_RE.test(text)
+}
+
+export function extractInteractiveTemplateFields(template: string): TemplatePromptField[] {
+  if (!template.includes('{{')) return []
+  const seen = new Set<string>()
+  const out: TemplatePromptField[] = []
+  TEMPLATE_VAR_GLOBAL_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = TEMPLATE_VAR_GLOBAL_RE.exec(template)) !== null) {
+    const token = (match[1] || '').trim()
+    if (token.startsWith('input:')) {
+      const rest = token.slice(6)
+      const sep = rest.indexOf('|')
+      const label = (sep >= 0 ? rest.slice(0, sep) : rest).trim()
+      const defVal = sep >= 0 ? rest.slice(sep + 1).trim() : ''
+      if (!label) continue
+      const key = `input:${label}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        key,
+        kind: 'input',
+        label,
+        defaultValue: defVal || undefined,
+      })
+    } else if (token.startsWith('choice:')) {
+      const parts = token
+        .slice(7)
+        .split('|')
+        .map((s) => s.trim())
+      const label = parts[0] || ''
+      const options = parts.slice(1).filter(Boolean)
+      if (!label || options.length === 0) continue
+      const key = `choice:${label}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        key,
+        kind: 'choice',
+        label,
+        defaultValue: options[0],
+        options,
+      })
+    }
+  }
+  return out
 }
 
 export const MAX_TAGS = 8
@@ -30,6 +79,7 @@ export function normalizeTags(input: unknown): string[] {
 
 interface SearchDocument {
   item: ClipboardItem
+  title: string
   content: string
   ocrText: string
   tags: string[]
@@ -69,6 +119,7 @@ function matchesFuzzy(text: string, token: string): boolean {
 }
 
 function buildDoc(item: ClipboardItem): SearchDocument {
+  const title = item.title?.toLowerCase() || ''
   const content = item.content.toLowerCase()
   const ocrText = item.ocrText?.toLowerCase() || ''
   const tags = normalizeTags(item.tags).map((t) => t.toLowerCase())
@@ -76,21 +127,27 @@ function buildDoc(item: ClipboardItem): SearchDocument {
   const sourceApplication = item.sourceApplication?.toLowerCase() || ''
   return {
     item,
+    title,
     content,
     ocrText,
     tags,
     workspace,
     sourceApplication,
-    searchable: `${content}\n${ocrText}\n${tags.join('\n')}\n${workspace}\n${sourceApplication}`,
+    searchable: `${title}\n${content}\n${ocrText}\n${tags.join('\n')}\n${workspace}\n${sourceApplication}`,
   }
 }
 
 function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
-  const { item, content, ocrText, tags, workspace, sourceApplication, searchable } = doc
+  const { item, title, content, ocrText, tags, workspace, sourceApplication, searchable } = doc
   return tokens.every((token) => {
     if (token.startsWith('#') && token.length > 1) {
       const q = token.slice(1)
-      return content.includes(token) || ocrText.includes(token) || tags.some((t) => t.includes(q))
+      return (
+        title.includes(token) ||
+        content.includes(token) ||
+        ocrText.includes(token) ||
+        tags.some((t) => t.includes(q))
+      )
     }
     if (token.startsWith('type:') && token.length > 5)
       return item.type.toLowerCase() === token.slice(5)
@@ -100,13 +157,14 @@ function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
       return matchesFuzzy(sourceApplication, token.slice(4))
     if (token === 'is:pinned') return item.pinned
     if (token === 'is:favorite' || token === 'is:favorited') return item.favorited
+    if (token === 'has:title') return Boolean(item.title?.trim())
     if (token === 'has:image') return Boolean(item.imagePath)
     if (token === 'has:ocr') return Boolean(item.ocrText?.trim())
     if (token === 'has:template') return hasTemplateVariables(item.content)
     if (token === 'has:files') return Boolean(item.files?.length)
-    if (token === 'has:html') return Boolean(item.html)
-    if (token === 'has:rtf') return Boolean(item.rtf)
-    if (token === 'has:rich') return Boolean(item.html || item.rtf)
+    if (token === 'has:html') return Boolean(item.html || item.hasHtml)
+    if (token === 'has:rtf') return Boolean(item.rtf || item.hasRtf)
+    if (token === 'has:rich') return Boolean(item.html || item.hasHtml || item.rtf || item.hasRtf)
     return matchesFuzzy(searchable, token)
   })
 }

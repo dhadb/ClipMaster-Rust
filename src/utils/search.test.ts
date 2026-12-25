@@ -3,6 +3,7 @@ import {
   cleanTrackingUrl,
   computeContextRelevance,
   createClipboardSearchIndex,
+  extractInteractiveTemplateFields,
   getHighlightIndexes,
   hasTemplateVariables,
   isVerificationCodeText,
@@ -52,6 +53,7 @@ const sampleItems: ClipboardItem[] = [
   },
   {
     id: '4',
+    title: 'Code Review Prompt',
     content: '请帮我审查下面代码：\n\n{{clipboard_redacted}}',
     type: 'text',
     timestamp: Date.now() - 3000,
@@ -156,5 +158,64 @@ describe('search & helpers', () => {
     expect(computeContextRelevance(linkItem, chromeTarget, now)).toBeGreaterThan(
       computeContextRelevance(codeItem, chromeTarget, now),
     )
+  })
+
+  it('indexes custom titles with has:title and extracts interactive template fields', () => {
+    const idx = createClipboardSearchIndex(sampleItems)
+    expect(searchClipboardIndex(idx, 'has:title').has('4')).toBe(true)
+    expect(searchClipboardIndex(idx, 'has:title').has('1')).toBe(false)
+    expect(searchClipboardIndex(idx, 'Review Prompt').has('4')).toBe(true)
+
+    const tpl =
+      'Use {{choice:Language|Chinese|English}} about {{input:Topic|Summary}} and {{input:Focus}}'
+    expect(hasTemplateVariables(tpl)).toBe(true)
+    const fields = extractInteractiveTemplateFields(tpl)
+    expect(fields).toEqual([
+      {
+        key: 'choice:Language',
+        kind: 'choice',
+        label: 'Language',
+        defaultValue: 'Chinese',
+        options: ['Chinese', 'English'],
+      },
+      {
+        key: 'input:Topic',
+        kind: 'input',
+        label: 'Topic',
+        defaultValue: 'Summary',
+      },
+      {
+        key: 'input:Focus',
+        kind: 'input',
+        label: 'Focus',
+        defaultValue: undefined,
+      },
+    ])
+  })
+
+  it('matches has:html, has:rtf, and has:rich from summary flags', () => {
+    const richSummaryItems: ClipboardItem[] = [
+      {
+        ...sampleItems[0],
+        id: 'rich-html',
+        html: undefined,
+        rtf: undefined,
+        hasHtml: true,
+        hasRtf: false,
+      },
+      {
+        ...sampleItems[1],
+        id: 'rich-rtf',
+        html: undefined,
+        rtf: undefined,
+        hasHtml: false,
+        hasRtf: true,
+      },
+    ]
+    const idx = createClipboardSearchIndex(richSummaryItems)
+    expect(searchClipboardIndex(idx, 'has:html').has('rich-html')).toBe(true)
+    expect(searchClipboardIndex(idx, 'has:html').has('rich-rtf')).toBe(false)
+    expect(searchClipboardIndex(idx, 'has:rtf').has('rich-rtf')).toBe(true)
+    expect(searchClipboardIndex(idx, 'has:rich').size).toBe(2)
   })
 })

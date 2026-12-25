@@ -16,7 +16,12 @@ import { formatDistanceToNow } from 'date-fns'
 import { enUS, zhCN } from 'date-fns/locale'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { useNowTick } from '@/lib/useNowTick'
-import { getHighlightIndexes, isVerificationCodeText, parseColorFormats } from '@/utils/search'
+import {
+  getHighlightIndexes,
+  hasTemplateVariables,
+  isVerificationCodeText,
+  parseColorFormats,
+} from '@/utils/search'
 import { useI18n } from '@/i18n'
 import type { ClipboardItem } from '@/types/clipboard'
 import { useTx } from '@/lib/text'
@@ -96,6 +101,7 @@ const ClipboardItemCard: React.FC<Props> = memo(
     const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
     const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
     const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
+    const setImageRedactorItemId = useClipboardStore((s) => s.setImageRedactorItemId)
     const listDensity = useClipboardStore((s) => s.settings.listDensity)
     const copyOnSelect = useClipboardStore((s) => s.settings.copyOnSelect)
     const notify = useClipboardStore((s) => s.notify)
@@ -108,11 +114,7 @@ const ClipboardItemCard: React.FC<Props> = memo(
     // URL parsing and regex work on each keystroke when the item itself is static.
     const isOtp = useMemo(() => isVerificationCodeText(item.content), [item.content])
     const isTemplate = useMemo(
-      () =>
-        item.type !== 'image' &&
-        /\{\{\s*(clipboard|clipboard_redacted|date(?::[^}]+)?|time|datetime|uuid|weekday|app)\s*\}\}/i.test(
-          item.content,
-        ),
+      () => item.type !== 'image' && hasTemplateVariables(item.content),
       [item.type, item.content],
     )
     const colorInfo = useMemo(
@@ -265,9 +267,15 @@ const ClipboardItemCard: React.FC<Props> = memo(
 
           {/* Center Content */}
           <div className="flex-1 min-w-0">
+            {item.title && (
+              <div className="mb-0.5 truncate text-[12.5px] font-semibold text-foreground">
+                {renderHighlighted(item.title, searchQuery)}
+              </div>
+            )}
             <div
               className={cn(
-                'break-all text-foreground',
+                'break-all',
+                item.title ? 'text-muted-foreground' : 'text-foreground',
                 listDensity === 'compact' ? 'line-clamp-1' : 'line-clamp-2',
                 isMono ? 'font-mono text-[12px] leading-[1.45]' : 'text-[13px] leading-[1.42]',
               )}
@@ -308,7 +316,7 @@ const ClipboardItemCard: React.FC<Props> = memo(
                 </span>
               )}
 
-              {(item.html || item.rtf) && (
+              {(item.html || item.hasHtml || item.rtf || item.hasRtf) && (
                 <span className="rounded bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary shrink-0">
                   {t('item.richBadge')}
                 </span>
@@ -380,21 +388,26 @@ const ClipboardItemCard: React.FC<Props> = memo(
             </Button>
           </ActionTooltip>
 
-          {item.type !== 'image' && (
-            <ActionTooltip label={tx('脱敏复制', 'Redact & Copy')}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  setRedactorModalItemId(item.id)
-                }}
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-success" />
-              </Button>
-            </ActionTooltip>
-          )}
+          <ActionTooltip
+            label={
+              item.type === 'image'
+                ? tx('截图打码', 'Redact Image')
+                : tx('脱敏复制', 'Redact & Copy')
+            }
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={(e) => {
+                e.stopPropagation()
+                if (item.type === 'image') setImageRedactorItemId(item.id)
+                else setRedactorModalItemId(item.id)
+              }}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-success" />
+            </Button>
+          </ActionTooltip>
 
           <ActionTooltip label={item.pinned ? t('item.unpin') : t('item.pin')}>
             <Button
