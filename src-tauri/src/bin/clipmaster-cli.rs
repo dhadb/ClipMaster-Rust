@@ -1,22 +1,33 @@
-//! Local developer CLI reusing `clipmaster_rust_lib` directly (zero extra deps).
+//! Local developer CLI & offline stdio MCP server reusing `clipmaster_rust_lib`.
 //!
 //! Subcommands:
 //!   redact [--file <path>]
 //!   template render [<template> | --file <path>] [--var key=val ...]
 //!   list [--limit N] [--json]
 //!   search <query> [--limit N] [--json]
+//!   get <id> [--redact] [--json]
 //!   copy [--redact] [--stdin | <text>]
+//!   paste [--redact]
+//!   watch [--json] [--redact] [--interval-ms N]
+//!   mcp
+//!   completions powershell
 //!   --help | --version
 
+use clipmaster_rust_lib::core::mcp::{
+    find_public_item_by_id_or_prefix, handle_mcp_request, McpBackend,
+};
 use clipmaster_rust_lib::core::redactor::redact_text;
 use clipmaster_rust_lib::core::state::resolve_data_dir;
 use clipmaster_rust_lib::core::template::render_template_with_inputs;
-use clipmaster_rust_lib::models::Settings;
+use clipmaster_rust_lib::models::{ClipboardItem, RedactorRules, Settings};
 use clipmaster_rust_lib::storage::crypto::AppCipher;
 use clipmaster_rust_lib::storage::db::Database;
-use clipmaster_rust_lib::win32::clipboard_monitor::write_clipboard_text;
+use clipmaster_rust_lib::win32::clipboard_monitor::{
+    current_sequence_number, read_clipboard_snapshot, write_clipboard_text,
+};
 use std::collections::HashMap;
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read, Write};
+use std::time::Duration;
 
 fn open_db_and_settings() -> Result<(Database, Settings), String> {
     let (data_dir, _) = resolve_data_dir();
@@ -46,13 +57,18 @@ fn read_stdin_utf8() -> Result<String, String> {
 fn print_help() {
     println!(
         "clipmaster-cli {}\n\
-         Local privacy clipboard CLI (reuses ClipMaster offline redactor & template engine)\n\n\
+         Local privacy clipboard CLI & offline stdio MCP server\n\n\
          USAGE:\n\
          \tclipmaster-cli redact [--file <path>]\n\
          \tclipmaster-cli template render [<template> | --file <path>] [--var key=val ...]\n\
          \tclipmaster-cli list [--limit N] [--json]\n\
          \tclipmaster-cli search <query> [--limit N] [--json]\n\
+         \tclipmaster-cli get <id> [--redact] [--json]\n\
          \tclipmaster-cli copy [--redact] [--stdin | <text>]\n\
+         \tclipmaster-cli paste [--redact]\n\
+         \tclipmaster-cli watch [--json] [--redact] [--interval-ms N]\n\
+         \tclipmaster-cli mcp\n\
+         \tclipmaster-cli completions powershell\n\
          \tclipmaster-cli --help | --version",
         env!("CARGO_PKG_VERSION")
     );
@@ -66,6 +82,34 @@ fn ensure_unlocked_for_read(settings: &Settings) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+struct LiveMcpBackend;
+
+impl McpBackend for LiveMcpBackend {
+    fn load_public_items_and_settings(&self) -> Result<(Vec<ClipboardItem>, Settings), String> {
+        let (db, settings) = open_db_and_settings()?;
+        ensure_unlocked_for_read(&settings)?;
+        let items = db.load_public_items()?;
+        Ok((items, settings))
+    }
+
+    fn load_settings_best_effort(&self) -> Settings {
+        load_settings_best_effort()
+    }
+
+    fn read_live_clipboard_redacted(&self, rules: &RedactorRules) -> String {
+        match read_clipboard_snapshot(false) {
+            Ok(snap) if !snap.excluded_from_history && !snap.text.is_empty() => {
+                redact_text(&snap.text, rules).redacted
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn write_clipboard(&self, text: &str) -> Result<(), String> {
+        write_clipboard_text(text, None, None).map(|_| ())
+    }
 }
 
 fn main() {
@@ -84,7 +128,12 @@ fn main() {
         "template" => cmd_template(&args[1..]),
         "list" => cmd_list(&args[1..]),
         "search" => cmd_search(&args[1..]),
+        "get" => cmd_get(&args[1..]),
         "copy" => cmd_copy(&args[1..]),
+        "paste" => cmd_paste(&args[1..]),
+        "watch" => cmd_watch(&args[1..]),
+        "mcp" => cmd_mcp(),
+        "completions" => cmd_completions(&args[1..]),
         other => Err(format!(
             "Unknown subcommand '{other}'. Run --help for usage."
         )),
@@ -119,7 +168,10 @@ fn cmd_redact(args: &[String]) -> Result<(), String> {
 
 fn cmd_template(args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) != Some("render") {
-        return Err("Usage: clipmaster-cli template render [<template> | --file <path>] [--var key=val ...]".to_string());
+        return Err(
+            "Usage: clipmaster-cli template render [<template> | --file <path>] [--var key=val ...]"
+                .to_string(),
+        );
     }
     let mut file_path: Option<&str> = None;
     let mut inline_tpl: Option<String> = None;
@@ -189,9 +241,8 @@ fn cmd_list(args: &[String]) -> Result<(), String> {
     let (db, settings) = open_db_and_settings()?;
     ensure_unlocked_for_read(&settings)?;
     let items: Vec<_> = db
-        .load_all_items()?
+        .load_public_items()?
         .into_iter()
-        .filter(|it| !it.vault)
         .take(limit)
         .map(|it| it.to_summary())
         .collect();
@@ -250,19 +301,22 @@ fn cmd_search(args: &[String]) -> Result<(), String> {
     let (db, settings) = open_db_and_settings()?;
     ensure_unlocked_for_read(&settings)?;
     let items: Vec<_> = db
-        .load_all_items()?
+        .load_public_items()?
         .into_iter()
         .filter(|it| {
-            !it.vault
-                && (it.content.to_lowercase().contains(&q)
-                    || it
-                        .title
-                        .as_deref()
-                        .is_some_and(|t| t.to_lowercase().contains(&q))
-                    || it
-                        .ocr_text
-                        .as_deref()
-                        .is_some_and(|o| o.to_lowercase().contains(&q)))
+            it.content.to_lowercase().contains(&q)
+                || it
+                    .title
+                    .as_deref()
+                    .is_some_and(|t| t.to_lowercase().contains(&q))
+                || it
+                    .ocr_text
+                    .as_deref()
+                    .is_some_and(|o| o.to_lowercase().contains(&q))
+                || it
+                    .source_url
+                    .as_deref()
+                    .is_some_and(|u| u.to_lowercase().contains(&q))
         })
         .take(limit)
         .map(|it| it.to_summary())
@@ -287,6 +341,50 @@ fn cmd_search(args: &[String]) -> Result<(), String> {
                 preview
             );
         }
+    }
+    Ok(())
+}
+
+fn cmd_get(args: &[String]) -> Result<(), String> {
+    let mut id_query: Option<String> = None;
+    let mut use_redact = false;
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--redact" => use_redact = true,
+            "--json" => as_json = true,
+            val if !val.starts_with("--") && id_query.is_none() => {
+                id_query = Some(val.to_string());
+            }
+            other => return Err(format!("Unexpected argument: {other}")),
+        }
+    }
+    let id_q =
+        id_query.ok_or_else(|| "Usage: clipmaster-cli get <id> [--redact] [--json]".to_string())?;
+    let (db, settings) = open_db_and_settings()?;
+    ensure_unlocked_for_read(&settings)?;
+    let items = db.load_public_items()?;
+    let mut item = find_public_item_by_id_or_prefix(&items, &id_q)?.clone();
+    if item.rich_lazy {
+        if let Ok((h, r)) = db.load_item_rich_fields(&item.id, None) {
+            item.html = h;
+            item.rtf = r;
+            item.rich_lazy = false;
+        }
+    }
+    if use_redact {
+        item.content = redact_text(&item.content, &settings.redactor_rules).redacted;
+        if let Some(ref o) = item.ocr_text {
+            item.ocr_text = Some(redact_text(o, &settings.redactor_rules).redacted);
+        }
+    }
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&item).map_err(|e| e.to_string())?
+        );
+    } else {
+        print!("{}", item.content);
     }
     Ok(())
 }
@@ -317,5 +415,153 @@ fn cmd_copy(args: &[String]) -> Result<(), String> {
         raw
     };
     write_clipboard_text(&final_text, None, None)?;
+    Ok(())
+}
+
+fn cmd_paste(args: &[String]) -> Result<(), String> {
+    let mut use_redact = false;
+    for arg in args {
+        match arg.as_str() {
+            "--redact" => use_redact = true,
+            other => return Err(format!("Unexpected argument: {other}")),
+        }
+    }
+    let snap = read_clipboard_snapshot(false)?;
+    if snap.excluded_from_history {
+        return Err("Clipboard content is marked private/excluded by source app".to_string());
+    }
+    if snap.text.is_empty() {
+        return Err("Clipboard does not contain text".to_string());
+    }
+    let out = if use_redact {
+        let settings = load_settings_best_effort();
+        redact_text(&snap.text, &settings.redactor_rules).redacted
+    } else {
+        snap.text
+    };
+    print!("{out}");
+    Ok(())
+}
+
+fn cmd_watch(args: &[String]) -> Result<(), String> {
+    let mut as_json = false;
+    let mut use_redact = false;
+    let mut interval_ms: u64 = 250;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            "--redact" => {
+                use_redact = true;
+                i += 1;
+            }
+            "--interval-ms" if i + 1 < args.len() => {
+                interval_ms = args[i + 1]
+                    .parse::<u64>()
+                    .map_err(|_| "Invalid --interval-ms value".to_string())?
+                    .clamp(50, 5000);
+                i += 2;
+            }
+            other => return Err(format!("Unexpected argument: {other}")),
+        }
+    }
+    let rules = if use_redact {
+        load_settings_best_effort().redactor_rules
+    } else {
+        RedactorRules::default()
+    };
+    let mut last_seq = current_sequence_number();
+    let stdout = io::stdout();
+    loop {
+        std::thread::sleep(Duration::from_millis(interval_ms));
+        let seq = current_sequence_number();
+        if seq == 0 || seq == last_seq {
+            continue;
+        }
+        last_seq = seq;
+        let Ok(snap) = read_clipboard_snapshot(false) else {
+            continue;
+        };
+        if snap.excluded_from_history || snap.text.is_empty() {
+            continue;
+        }
+        let text = if use_redact {
+            redact_text(&snap.text, &rules).redacted
+        } else {
+            snap.text
+        };
+        let mut handle = stdout.lock();
+        let write_res = if as_json {
+            let line = serde_json::json!({
+                "sequence": seq,
+                "timestamp": chrono::Utc::now().timestamp_millis(),
+                "sourceUrl": snap.source_url,
+                "text": text,
+            })
+            .to_string();
+            writeln!(handle, "{line}")
+        } else {
+            writeln!(handle, "{text}")
+        };
+        if write_res.is_err() || handle.flush().is_err() {
+            // Broken pipe — exit cleanly.
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_mcp() -> Result<(), String> {
+    let backend = LiveMcpBackend;
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    for line_res in stdin.lock().lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("mcp stdin error: {e}");
+                break;
+            }
+        };
+        if let Some(resp) = handle_mcp_request(&line, &backend) {
+            let mut out = stdout.lock();
+            if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_completions(args: &[String]) -> Result<(), String> {
+    if args.first().map(String::as_str) != Some("powershell") {
+        return Err("Usage: clipmaster-cli completions powershell".to_string());
+    }
+    print!(
+        r#"Register-ArgumentCompleter -Native -CommandName @('clipmaster-cli', 'clipmaster-cli.exe') -ScriptBlock {{
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $elements = $commandAst.CommandElements
+    $sub = if ($elements.Count -ge 2) {{ $elements[1].Value }} else {{ '' }}
+    $choices = switch ($sub) {{
+        'redact'      {{ @('--file') }}
+        'template'    {{ @('render', '--file', '--var') }}
+        'list'        {{ @('--limit', '--json') }}
+        'search'      {{ @('--limit', '--json') }}
+        'get'         {{ @('--redact', '--json') }}
+        'copy'        {{ @('--redact', '--stdin') }}
+        'paste'       {{ @('--redact') }}
+        'watch'       {{ @('--json', '--redact', '--interval-ms') }}
+        'completions' {{ @('powershell') }}
+        default       {{ @('redact', 'template', 'list', 'search', 'get', 'copy', 'paste', 'watch', 'mcp', 'completions', '--help', '--version') }}
+    }}
+    $choices | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
+        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+    }}
+}}
+"#
+    );
     Ok(())
 }

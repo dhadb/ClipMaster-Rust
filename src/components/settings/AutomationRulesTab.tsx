@@ -618,16 +618,68 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
         </div>
       </SectionBlock>
 
-      <SectionBlock title={tx('终端 CLI 工具 (clipmaster-cli)', 'Local Developer CLI')}>
-        <div className="p-4 space-y-2 text-[11.5px] font-mono text-muted-foreground">
-          <div>cat log.txt | clipmaster-cli redact</div>
-          <div>clipmaster-cli template render &quot;Hi {'{{input:name}}'}&quot; --var name=Dev</div>
-          <div>clipmaster-cli search &quot;token&quot; --limit 10 --json</div>
-          <div>echo &quot;secret&quot; | clipmaster-cli copy --redact --stdin</div>
-          <p className="pt-1 font-sans text-[11px]">
+      <SectionBlock
+        title={tx('本地 MCP Server & CLI 工具 (clipmaster-cli)', 'Local MCP Server & CLI')}
+      >
+        <div className="p-4 space-y-3 text-[11.5px]">
+          <div className="space-y-1.5 font-mono text-muted-foreground">
+            <div>cat log.txt | clipmaster-cli redact</div>
+            <div>clipmaster-cli get &lt;id&gt; --redact --json</div>
+            <div>clipmaster-cli paste --redact</div>
+            <div>clipmaster-cli watch --json --redact</div>
+          </div>
+          <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {tx('Claude Code / Cursor stdio MCP 配置', 'Claude Code / Cursor stdio MCP config')}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  const snippet = JSON.stringify(
+                    {
+                      mcpServers: {
+                        clipmaster: { command: 'clipmaster-cli', args: ['mcp'] },
+                      },
+                    },
+                    null,
+                    2,
+                  )
+                  void navigator.clipboard?.writeText(snippet)
+                  notify(tx('已复制 MCP JSON 配置', 'Copied MCP JSON config'), 'success')
+                }}
+              >
+                {tx('复制配置', 'Copy JSON')}
+              </Button>
+            </div>
+            <pre className="overflow-x-auto font-mono text-[10.5px] text-muted-foreground">
+              {`{ "mcpServers": { "clipmaster": { "command": "clipmaster-cli", "args": ["mcp"] } } }`}
+            </pre>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-foreground/[0.02] px-3 py-2">
+            <code className="truncate font-mono text-[10.5px] text-muted-foreground">
+              clipmaster-cli completions powershell | Out-String | Invoke-Expression
+            </code>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              onClick={() => {
+                void navigator.clipboard?.writeText(
+                  'clipmaster-cli completions powershell | Out-String | Invoke-Expression',
+                )
+                notify(tx('已复制 PowerShell 补全命令', 'Copied PowerShell completion'), 'success')
+              }}
+            >
+              {tx('复制命令', 'Copy')}
+            </Button>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
             {tx(
-              '自动复用本地脱敏规则与模板引擎；当启用整应用锁时自动拒绝读取历史，且始终跳过隐私保险箱条目。',
-              'Reuses local redactor rules and templates; respects full-app lock and always excludes Vault items.',
+              'MCP 与 CLI 默认强制脱敏读取，启用整应用锁时自动拒绝读历史，且绝不接触隐私保险箱条目。',
+              'MCP & CLI always redact read output, refuse access when full-app lock is active, and never access Vault items.',
             )}
           </p>
         </div>
