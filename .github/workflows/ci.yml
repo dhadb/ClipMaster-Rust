@@ -79,11 +79,19 @@ jobs:
         continue-on-error: true
         run: pnpm audit --audit-level=high || true
 
+      - name: Lint (ESLint)
+        run: pnpm run lint
+
+      - name: Format check (Prettier)
+        run: pnpm run format:check
+
       - name: Typecheck
         run: pnpm run typecheck
 
-      - name: Unit tests
-        run: pnpm test
+      # `test:coverage` runs the same suite as `pnpm test` and enforces the
+      # coverage thresholds declared in vitest.config.ts.
+      - name: Unit tests (with coverage thresholds)
+        run: pnpm run test:coverage
 
       # jsdom smoke flow that mounts the real App with the Tauri IPC layer
       # shimmed (no native window/clipboard needed). See e2e/app.smoke.test.tsx.
@@ -92,6 +100,11 @@ jobs:
 
       - name: Build
         run: pnpm run build
+
+      # Enforces the bundle budget against dist/ (entry <= 200 kB, recharts kept
+      # in a separate charts chunk). Must run after Build.
+      - name: Bundle budget
+        run: pnpm run check:bundle
 
   rust:
     name: Rust (fmt, clippy, test)
