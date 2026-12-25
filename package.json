@@ -1,6 +1,6 @@
 {
   "name": "clipmaster-rust",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "description": "Lightweight Rust + Tauri v2 Windows local-first privacy clipboard manager with legacy Electron data migration.",

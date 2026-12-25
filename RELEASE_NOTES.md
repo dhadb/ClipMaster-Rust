@@ -1,57 +1,47 @@
-# ClipMaster Rust 2.2.0
+# ClipMaster Rust 2.3.0
 
 ## 下载与校验 / Downloads & Verification
 
-- 安装版 / Windows Installer: `ClipMaster_2.2.0_x64-setup.exe`
-- 便携版 / Portable: `ClipMaster_2.2.0_x64-portable.exe`
+- 安装版 / Windows Installer: `ClipMaster_2.3.0_x64-setup.exe`
+- 便携版 / Portable: `ClipMaster_2.3.0_x64-portable.exe`
 - 校验 / Checksums: `checksums.sha256`（`sha256sum -c checksums.sha256` 或 PowerShell `Get-FileHash -Algorithm SHA256`）
 
 ## 中文
 
-本版本带来隐私剪贴板防护、OCR 截图脱敏、加密备份与便携模式、虚拟化长列表、零云端加密文件夹同步，以及 Windows 签名与分发自动化能力。
+本版本是 ClipMaster Rust 下一代架构与体验升级，覆盖全局生产力增强、隐私锁与保险箱、`.cmsync` 二期、开发工作流自动化，以及全链路安全加固。
 
-### 隐私与安全
-- **剪贴板隐私标记拦截**：在读取正文前识别 `ExcludeClipboardContentFromMonitorProcessing`、`Clipboard Viewer Ignore` 与 `CanIncludeInClipboardHistory=0`，避免密码管理器等敏感内容进入应用内存。
-- **文件定位白名单与 `CF_HDROP`**：收紧打开所在文件夹的白名单并校验目标存在；支持以 `CF_HDROP` 写回真实文件列表并保留纯文本回退。
-- **自定义脱敏规则**：支持用户配置脱敏正则规则，由 Rust `regex` 引擎校验并限制规则长度与数量上限。
+### 日常生产力与效率引擎
+- **全局文本扩展（Text Expander）**：复用共享 `WH_KEYBOARD_LL` 钩子，为片段/动态模板配置触发词（如 `;email`、`;sig`），在任意应用中自动退格并展开渲染结果；暂停、黑名单应用、提权窗口及锁定状态下自动静默禁用。
+- **多选合并复制 / 双条 LCS Diff / 原生拖拽直出**：多选支持按换行 / 空行 / 逗号 / Markdown 列表一键拼接复制；选中 2 条即可进行行级 LCS 差异对比；通过 Win32 COM `DoDragDrop` 直接把文本、图片或文件列表拖入目标应用。
+- **UIPI 提权检测与按进程粘贴规则**：粘贴前检测目标提权状态并给出轻提示，支持按进程名自定义 `Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` / `Type-as-Keys` 及自定义 Context Paste 规则。
+- **OCR 语言选择 / 区域截屏 / 二维码互转**：设置页支持切换 Windows 已安装 OCR 语言包；全局热键区域框选截图支持 OCR 识字、扫码与打码；检查器支持离线生成二维码 SVG 与识别图中二维码。
 
-### 效率与体验
-- **快捷粘贴多屏定位**：新增 4 种定位模式并适配多显示器混合 DPI，支持离线显示器回退。
-- **快捷键录制与扩展热键**：新增可视化快捷键录制器，以及可选的纯文本粘贴、暂停/恢复监控全局热键。
-- **自定义标题与交互模板**：支持给条目添加自定义标题并用 `has:title` 搜索；动态模板支持 `{{input:...}}` 与 `{{choice:...}}` 交互式填写弹窗。
-- **后端与事件国际化**：补全后端提示与事件文案的中英文双语支持。
+### 隐私防线与零云端同步二期
+- **敏感剪贴板定时清空 & 阅后即焚**：OTP / 脱敏结果复制后定时清空（未被覆盖时执行），提供一键 30s 阅后即焚复制与状态栏倒计时立即清空。
+- **Windows Hello / PIN 应用锁与隐私保险箱（Vault）**：接入 `UserConsentVerifier` 与 PBKDF2-HMAC-SHA256 PIN（带失败冷却），支持 `WTS_SESSION_LOCK`（`Win+L`）与闲置自动锁，支持「整应用锁定」与「仅锁定保险箱」双模式并全面隔离 IPC、图片路径白名单、连填队列、备份、同步与事件。
+- **`.cmsync` 零云端同步二期**：支持已同步设备列表与离线快照清理、可选收藏小图自包含加密 blob 增量同步，以及 `ReadDirectoryChangesW` 文件监听（500ms 防抖）。
 
-### 截图脱敏、加密备份与便携模式
-- **OCR 截图敏感区域脱敏**：检测截图中的敏感文字并支持马赛克、模糊、纯色遮挡三种非破坏式打码方式。
-- **`.cmbackup` 加密备份**：基于 PBKDF2-HMAC-SHA256 与 AES-256-GCM 的口令加密导出/导入，保留本机专属热键与同步配置。
-- **真便携模式**：支持通过 `--portable` 参数或 `portable.flag` / `clipmaster-portable.flag` 启用便携模式，数据、日志与 WebView2 目录均隔离在 `portable-data/` 中。
-
-### 性能、同步与发布工程
-- **IPC 瘦身与虚拟化列表**：列表接口仅返回轻量摘要并按需加载详情；自研零依赖虚拟化列表移除 300 条展示上限。
-- **零云端加密文件夹同步（`.cmsync`）**：支持基于共享文件夹与 DPAPI 密钥的多端加密同步，具备置顶/收藏/墓碑 LWW 收敛与稳态免重写机制。
-- **签名与分发自动化**：发布流水线新增可选 Authenticode 签名（含证书清理）、Scoop/Winget 清单生成、正式发布后的 Winget 提交任务以及分发文档。
+### 开发者工作流、架构与可靠性
+- **Copy-Time 自动规则、自定义转换链与本地脚本**：复制瞬间按应用/类型/正则自动打标签、分工作区、置顶/收藏/入保险箱、定时清空或运行安全内置转换；`Tab` 菜单支持自定义转换链及默认关闭、需二次确认、无 Shell、超时清理进程树的本地脚本动作。
+- **`clipmaster-cli` 开发者 CLI**：复用本地脱敏规则与模板引擎，尊重全应用锁并排除保险箱条目。
+- **模块拆分、增量 IPC 与便携版原子自更新**：拆分 `state`/`commands`/`transforms`/`SettingsPanel`，改为增量 `history-delta` + 摘要截断（2 KB / 1 KB）+ 后端搜索，并开放 SHA-256 校验后的便携版「立即替换并重启」。
 
 ## English
 
-This release introduces privacy clipboard protection, OCR screenshot redaction, passphrase-encrypted backups, true portable mode, a virtualized history list, zero-cloud encrypted folder sync, and Windows signing/package automation.
+This release delivers ClipMaster Rust's next-generation productivity suite, Windows Hello/PIN app lock with an isolated Privacy Vault, `.cmsync` phase 2, developer workflow automation, and comprehensive security hardening.
 
-### Privacy & Security
-- **Privacy clipboard marker guard**: checks `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, and `CanIncludeInClipboardHistory=0` before reading payload bytes so password-manager secrets stay out of app memory.
-- **Reveal allowlist & `CF_HDROP` copy**: tightens the reveal-path allowlist with an existence check, and writes local file lists via `CF_HDROP` with a plain-text fallback.
-- **Custom redaction rules**: supports user-defined regex redaction rules validated by Rust `regex` with length and rule-count caps.
+### Productivity & Native Engines
+- **Global Text Expander**: Reuses the shared `WH_KEYBOARD_LL` hook to expand trigger keywords (e.g. `;email`, `;sig`) into rendered templates in any app, staying silent while paused, locked, or in blocked/elevated windows.
+- **Bulk Merge Copy / 2-Item LCS Diff / Native Drag-Out**: Merge selected items by newline, blank line, comma, or Markdown list; diff exactly 2 items line-by-line via LCS; drag text, images, or file lists out via Win32 COM `DoDragDrop`.
+- **UIPI Elevation Detection & Per-App Paste Rules**: Detects elevated targets before pasting with clear user feedback, and configures per-process paste methods (`Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert`, `Type-as-Keys`) and custom Context Paste rules.
+- **OCR Language Picker, Region Screen Capture & QR Tools**: Select any installed Windows OCR language pack; capture desktop regions via hotkey for OCR, QR decoding, or redaction; generate offline QR SVGs and decode QR codes inside screenshots.
 
-### Workflow & UX
-- **Multi-monitor quick-paste positioning**: adds 4 positioning modes with mixed-DPI awareness and disconnected-monitor fallback.
-- **Hotkey recorder & extra hotkeys**: adds an interactive hotkey recorder plus optional plain-paste and pause-toggle global hotkeys.
-- **Custom titles & interactive templates**: adds custom item titles searchable via `has:title`, and interactive prompt modals for `{{input:...}}` and `{{choice:...}}` templates.
-- **Backend & event i18n**: completes bilingual English/Chinese backend messages and events.
+### Privacy Moat & Zero-Cloud Sync Phase 2
+- **Sensitive Clipboard Auto-Clear & Burn-After-Read**: Clears untouched OTP/redacted clipboard content after a timeout, plus one-click 30s burn-after-read copy and a status-bar countdown pill.
+- **Windows Hello / PIN App Lock & Privacy Vault**: Combines WinRT `UserConsentVerifier` and PBKDF2-HMAC-SHA256 PIN fallback (with exponential cooldown), `WTS_SESSION_LOCK` (`Win+L`) / idle auto-lock, and full-app vs vault-only modes strictly enforced across IPC commands, canonical image allowlists, paste queue, backups, sync, and emitted events.
+- **`.cmsync` Phase 2**: Adds synced device listing/cleanup, opt-in favorite small-image self-contained encrypted blobs, and `ReadDirectoryChangesW` folder watching (500ms debounce).
 
-### OCR Redaction, Encrypted Backup & Portable Mode
-- **Screenshot OCR redaction**: detects sensitive text regions in screenshots with non-destructive mosaic, blur, and solid masking modes.
-- **`.cmbackup` encrypted backup**: exports and restores backups protected with PBKDF2-HMAC-SHA256 and AES-256-GCM while preserving machine-local hotkeys and sync settings.
-- **True portable mode**: enabled via `--portable`, `portable.flag`, or `clipmaster-portable.flag`, isolating app data, logs, and WebView2 data under `portable-data/`.
-
-### Performance, Sync & Release Automation
-- **IPC slimming & virtualized list**: slims list summaries with on-demand detail loading, and replaces the 300-item cap with a zero-dependency virtualized clipboard list.
-- **Zero-cloud encrypted folder sync (`.cmsync`)**: syncs across devices through a shared folder with DPAPI key storage, LWW pin/favorite/tombstone convergence, and steady-state rewrite skipping.
-- **Signing & distribution automation**: adds optional Authenticode signing (with guaranteed PFX cleanup), Scoop/Winget manifest generation, a published-release Winget submission job, and distribution documentation.
+### Developer Workflow, Architecture & Reliability
+- **Copy-Time Rules, Custom Chains & Opt-In Local Scripts**: Automatically tag, assign workspace, pin/favorite, vault, auto-clear, or apply safe built-in transforms on copy; mount custom transform chains and off-by-default confirmed local scripts (no shell, timeout process-tree kill, 2 MiB output cap) in the `Tab` menu.
+- **`clipmaster-cli` Developer CLI**: Reuses local redaction rules and templates while respecting full-app lock and excluding Vault items.
+- **Monolith Split, Incremental IPC & Portable Atomic Self-Update**: Splits `state`, `commands`, `transforms`, and `SettingsPanel`; introduces incremental `history-delta` with 2 KB / 1 KB summary truncation and backend search; enables SHA-256-verified in-place replace-and-restart for portable builds.
