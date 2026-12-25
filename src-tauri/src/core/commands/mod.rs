@@ -28,7 +28,10 @@ mod tests {
         std::fs::write(&installer, b"exe").unwrap();
         std::fs::write(&outside, b"secret").unwrap();
 
-        let images = ImagePipeline::new(images_dir, AppCipher::from_raw_key([9u8; 32])).unwrap();
+        let images =
+            ImagePipeline::new(images_dir.clone(), AppCipher::from_raw_key([9u8; 32])).unwrap();
+        let unreferenced_img = images_dir.join("vault-only.png");
+        std::fs::write(&unreferenced_img, b"enc").unwrap();
         let history = vec![ClipboardItem {
             id: "1".to_string(),
             title: None,
@@ -81,6 +84,12 @@ mod tests {
         ));
         assert!(!is_allowed_reveal_path(
             r"C:\Windows\nonexistent-clipmaster-99999.txt",
+            &history,
+            &images,
+            &updates_dir
+        ));
+        assert!(!is_allowed_reveal_path(
+            &unreferenced_img.to_string_lossy(),
             &history,
             &images,
             &updates_dir

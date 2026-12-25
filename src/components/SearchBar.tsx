@@ -56,6 +56,7 @@ const SearchBar: React.FC = () => {
   const setSearchQuery = useClipboardStore((s) => s.setSearchQuery)
   const rememberSearch = useClipboardStore((s) => s.rememberSearch)
   const historyLen = useClipboardStore((s) => s.history.length)
+  const vaultLen = useClipboardStore((s) => s.vaultItems.length)
   const filteredHistory = useClipboardStore((s) => s.filteredHistory)
   const selectedId = useClipboardStore((s) => s.selectedId)
   const setSelectedId = useClipboardStore((s) => s.setSelectedId)
@@ -259,8 +260,11 @@ const SearchBar: React.FC = () => {
 
         <Badge variant="subtle" className="shrink-0">
           {hasActiveFilter
-            ? t('search.filteredCount', { filtered: filteredHistory.length, total: historyLen })
-            : t('search.totalCount', { count: historyLen })}
+            ? t('search.filteredCount', {
+                filtered: filteredHistory.length,
+                total: activeTab === 'vault' ? vaultLen : historyLen,
+              })
+            : t('search.totalCount', { count: activeTab === 'vault' ? vaultLen : historyLen })}
         </Badge>
 
         {/* Radix Popover for Filters & Sort */}

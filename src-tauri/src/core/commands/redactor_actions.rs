@@ -40,18 +40,18 @@ pub fn copy_redacted(
     if state.is_full_app_locked() {
         return Err("App is locked".to_string());
     }
+    state.touch_activity();
     let source = if let Some(raw) = raw_text {
         raw
     } else if let Some(ref id) = item_id {
-        let item = state.get_item_detail(id);
-        item.map(|i| {
-            if i.item_type == "image" {
-                i.ocr_text.unwrap_or_default()
-            } else {
-                i.content
-            }
-        })
-        .unwrap_or_default()
+        let item = state
+            .get_item_detail(id)
+            .ok_or_else(|| "Item not found or locked".to_string())?;
+        if item.item_type == "image" {
+            item.ocr_text.unwrap_or_default()
+        } else {
+            item.content
+        }
     } else {
         state.read_live_clipboard_text(None)
     };
@@ -110,6 +110,7 @@ pub fn get_smart_actions(
     if state.is_full_app_locked() {
         return Vec::new();
     }
+    state.touch_activity();
     let settings = state.get_settings();
     let item = item_id.as_deref().and_then(|id| state.get_item_detail(id));
     let content =
@@ -180,7 +181,7 @@ pub fn get_smart_actions(
 }
 
 #[tauri::command]
-pub fn run_smart_action(
+pub async fn run_smart_action(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     item_id: Option<String>,
@@ -191,8 +192,21 @@ pub fn run_smart_action(
     if state.is_full_app_locked() {
         return Err("App is locked".to_string());
     }
+    state.touch_activity();
     let settings = state.get_settings();
-    let item = item_id.as_deref().and_then(|id| state.get_item_detail(id));
+    let item = if raw_text.is_none() {
+        if let Some(ref id) = item_id {
+            Some(
+                state
+                    .get_item_detail(id)
+                    .ok_or_else(|| "Item not found or locked".to_string())?,
+            )
+        } else {
+            None
+        }
+    } else {
+        item_id.as_deref().and_then(|id| state.get_item_detail(id))
+    };
     let content =
         raw_text.unwrap_or_else(|| item.as_ref().map(|i| i.content.clone()).unwrap_or_default());
     let live_clip = state.read_live_clipboard_text(Some(&content));
@@ -201,37 +215,47 @@ pub fn run_smart_action(
         .peek_quick_paste_target()
         .map(|t| t.workspace);
 
-    let (title, output) = if let Some(chain_id) = action_id.strip_prefix("chain:") {
-        let chain = settings
-            .custom_transform_chains
-            .iter()
-            .find(|c| c.enabled && c.id == chain_id)
-            .ok_or_else(|| "Custom transform chain not found or disabled".to_string())?;
-        let out = run_custom_chain(&content, chain, &settings.redactor_rules)?;
-        (chain.name.clone(), out)
-    } else if let Some(script_id) = action_id.strip_prefix("script:") {
-        if !settings.custom_scripts_enabled {
-            return Err("Custom local scripts are disabled in Settings".to_string());
+    let settings_bg = settings.clone();
+    let action_id_bg = action_id.clone();
+    let content_bg = content.clone();
+    let (title, output) = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(chain_id) = action_id_bg.strip_prefix("chain:") {
+            let chain = settings_bg
+                .custom_transform_chains
+                .iter()
+                .find(|c| c.enabled && c.id == chain_id)
+                .ok_or_else(|| "Custom transform chain not found or disabled".to_string())?;
+            let out = run_custom_chain(&content_bg, chain, &settings_bg.redactor_rules)?;
+            Ok::<(String, String), String>((chain.name.clone(), out))
+        } else if let Some(script_id) = action_id_bg.strip_prefix("script:") {
+            if !settings_bg.custom_scripts_enabled {
+                return Err("Custom local scripts are disabled in Settings".to_string());
+            }
+            let script = settings_bg
+                .local_script_actions
+                .iter()
+                .find(|s| s.enabled && s.id == script_id)
+                .ok_or_else(|| "Local script action not found or disabled".to_string())?;
+            let out = run_local_script(script, &content_bg)?;
+            Ok((script.name.clone(), out))
+        } else {
+            execute_smart_action(
+                item.as_ref(),
+                &content_bg,
+                &action_id_bg,
+                &settings_bg.redactor_rules,
+                &live_clip,
+                active_app.as_deref(),
+                is_english_language(&settings_bg.language),
+            )
         }
-        let script = settings
-            .local_script_actions
-            .iter()
-            .find(|s| s.enabled && s.id == script_id)
-            .ok_or_else(|| "Local script action not found or disabled".to_string())?;
-        let out = run_local_script(script, &content)?;
-        (script.name.clone(), out)
-    } else {
-        execute_smart_action(
-            item.as_ref(),
-            &content,
-            &action_id,
-            &settings.redactor_rules,
-            &live_clip,
-            active_app.as_deref(),
-            is_english_language(&settings.language),
-        )?
-    };
+    })
+    .await
+    .map_err(|e| format!("Smart action task failed: {e}"))??;
 
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     state.write_raw_text_silent(&output)?;
 
     let do_paste = paste_after.unwrap_or(false) && settings.quick_paste;

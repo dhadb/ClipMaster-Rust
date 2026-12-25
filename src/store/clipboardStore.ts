@@ -203,6 +203,7 @@ export function filterHistory(
 }
 
 let searchIndex = createClipboardSearchIndex([])
+let vaultSearchIndex = createClipboardSearchIndex([])
 
 interface ClipboardStore {
   history: ClipboardItem[]
@@ -353,25 +354,30 @@ function getActiveSource(state: Pick<ClipboardStore, 'activeTab' | 'history' | '
   const isVault = state.activeTab === 'vault'
   return {
     source: isVault ? state.vaultItems : state.history,
-    index: isVault ? undefined : searchIndex,
+    index: isVault ? vaultSearchIndex : searchIndex,
   }
 }
 
-const LOCKED_MODAL_RESET = {
+const VAULT_LOCK_RESET = {
+  vaultItems: [] as ClipboardItem[],
+  qrModalText: null,
+  diffItemIds: null,
   quickLookId: null,
-  quickAddOpen: false,
   smartActionItemId: null,
   redactorModalItemId: null,
   imageRedactorItemId: null,
-  diffItemIds: null,
-  qrModalText: null,
   pendingTemplatePrompt: null,
-  legacyWizardOpen: false,
   lastDeleted: [] as ClipboardItem[],
+  itemDetails: {} as Record<string, ClipboardItem>,
+}
+
+const LOCKED_MODAL_RESET = {
+  ...VAULT_LOCK_RESET,
+  quickAddOpen: false,
+  legacyWizardOpen: false,
   selectedIds: [] as string[],
   selectionMode: false,
-  itemDetails: {} as Record<string, ClipboardItem>,
-  vaultItems: [] as ClipboardItem[],
+  pasteQueue: { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] },
 }
 
 function mergeSettings(base: Settings, incoming: Partial<Settings>): Settings {
@@ -678,15 +684,17 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setQrModalText: (qrModalText) => set({ qrModalText }),
   setAppLockStatus: (appLockStatus) => {
     if (appLockStatus?.locked) {
+      vaultSearchIndex = createClipboardSearchIndex([])
       set({ appLockStatus, ...LOCKED_MODAL_RESET })
       get().setHistory([])
       return
     }
     if (appLockStatus && !appLockStatus.vaultUnlocked) {
+      vaultSearchIndex = createClipboardSearchIndex([])
       const isVaultTab = get().activeTab === 'vault'
       set({
         appLockStatus,
-        vaultItems: [],
+        ...VAULT_LOCK_RESET,
         ...(isVaultTab ? { filteredHistory: [], selectedIds: [], selectionMode: false } : {}),
       })
       return
@@ -698,9 +706,23 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return
     try {
       const items = await clipmasterAPI.getVaultItems()
-      const { activeTab, searchQuery, filterType, workspaceFilter, sortMode, timeFilter } = get()
+      vaultSearchIndex = createClipboardSearchIndex(items)
+      const {
+        activeTab,
+        vaultItems: prevVault,
+        itemDetails,
+        searchQuery,
+        filterType,
+        workspaceFilter,
+        sortMode,
+        timeFilter,
+      } = get()
+      const nextDetails = { ...itemDetails }
+      for (const prev of prevVault) delete nextDetails[prev.id]
+      for (const cur of items) delete nextDetails[cur.id]
       set({
         vaultItems: items,
+        itemDetails: nextDetails,
         ...(activeTab === 'vault'
           ? {
               filteredHistory: filterHistory(
@@ -711,11 +733,13 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
                 workspaceFilter,
                 sortMode,
                 timeFilter,
+                vaultSearchIndex,
               ),
             }
           : {}),
       })
     } catch {
+      vaultSearchIndex = createClipboardSearchIndex([])
       const { activeTab } = get()
       set({
         vaultItems: [],
@@ -727,14 +751,16 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return
     const status = await clipmasterAPI.lockAppNow()
     if (status.locked) {
+      vaultSearchIndex = createClipboardSearchIndex([])
       set({ appLockStatus: status, ...LOCKED_MODAL_RESET })
       get().setHistory([])
       return
     }
+    vaultSearchIndex = createClipboardSearchIndex([])
     const isVaultTab = get().activeTab === 'vault'
     set({
       appLockStatus: status,
-      vaultItems: [],
+      ...VAULT_LOCK_RESET,
       ...(isVaultTab ? { filteredHistory: [], selectedIds: [], selectionMode: false } : {}),
     })
   },
@@ -1227,6 +1253,9 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return 0
     const res = await clipmasterAPI.importHistory(payload, mode)
     get().applyHistoryDelta(res.delta)
+    if (get().appLockStatus?.vaultUnlocked ?? true) {
+      await get().loadVaultItems()
+    }
     return res.imported
   },
 

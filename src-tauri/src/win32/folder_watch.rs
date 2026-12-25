@@ -125,7 +125,7 @@ impl FolderWatcherHandle {
                             )
                         };
                         if let Err(err) = issue {
-                            if err.code().0 as u32 != ERROR_IO_PENDING.0 {
+                            if err.code() != ERROR_IO_PENDING.to_hresult() {
                                 break;
                             }
                         }

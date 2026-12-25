@@ -70,7 +70,7 @@ function main() {
   const scoopManifest = {
     version,
     description:
-      'Local-first Windows privacy clipboard manager with offline OCR, redaction, text expander, Windows Hello vault, zero-cloud sync, and CLI (Rust + Tauri v2)',
+      'Local-first Windows privacy clipboard manager with offline OCR, redaction, text expander, Windows Hello vault, and zero-cloud sync (Rust + Tauri v2)',
     homepage: `https://github.com/${REPO}`,
     license: 'MIT',
     architecture: {
@@ -137,7 +137,7 @@ function main() {
     `PackageUrl: https://github.com/${REPO}`,
     'License: MIT',
     `LicenseUrl: https://github.com/${REPO}/blob/main/LICENSE`,
-    'ShortDescription: Local-first privacy clipboard manager for Windows with offline OCR, redaction, text expander, vault, zero-cloud sync, and CLI.',
+    'ShortDescription: Local-first privacy clipboard manager for Windows with offline OCR, redaction, text expander, vault, and zero-cloud sync.',
     'Tags:',
     '  - clipboard',
     '  - privacy',
@@ -162,7 +162,7 @@ function main() {
     `PackageUrl: https://github.com/${REPO}`,
     'License: MIT',
     `LicenseUrl: https://github.com/${REPO}/blob/main/LICENSE`,
-    'ShortDescription: 轻量级 Windows 本地隐私剪贴板管理器（离线 OCR/打码、全局文本扩展、Windows Hello 保险箱、零云端同步与 CLI）。',
+    'ShortDescription: 轻量级 Windows 本地隐私剪贴板管理器（离线 OCR/打码、全局文本扩展、Windows Hello 保险箱与零云端同步）。',
     'ManifestType: locale',
     'ManifestVersion: 1.6.0',
     '',

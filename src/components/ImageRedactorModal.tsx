@@ -27,6 +27,7 @@ const ImageRedactorModal: React.FC = () => {
   const history = useClipboardStore((s) => s.history)
   const vaultItems = useClipboardStore((s) => s.vaultItems)
   const applyHistoryDelta = useClipboardStore((s) => s.applyHistoryDelta)
+  const loadVaultItems = useClipboardStore((s) => s.loadVaultItems)
   const viewMode = useClipboardStore((s) => s.viewMode)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
@@ -244,6 +245,9 @@ const ImageRedactorModal: React.FC = () => {
       })
       if (res.newItemId) {
         applyHistoryDelta(res.delta)
+        if (item.vault) {
+          void loadVaultItems()
+        }
       }
       setItemId(null)
       notify(

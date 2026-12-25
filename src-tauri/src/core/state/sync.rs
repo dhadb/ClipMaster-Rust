@@ -348,9 +348,9 @@ impl AppState {
                 &final_tombstones,
                 &final_flags,
             )?;
-            let filtered = crate::storage::folder_sync::filter_items_for_sync(
+            let filtered = crate::storage::folder_sync::filter_outbound_items_for_sync(
+                &cycle_cfg,
                 &latest_history,
-                cycle_cfg.scope,
             );
             let fp = crate::storage::folder_sync::compute_snapshot_fingerprint(
                 &filtered,
@@ -362,14 +362,14 @@ impl AppState {
             (outcome.synced_items, outcome.outbound_fingerprint)
         };
 
-        let remote_mtime = latest_remote_mtime(sync_path, &candidate.folder_sync.device_id);
+        let remote_sig = remote_sync_state_fingerprint(sync_path, &candidate.folder_sync.device_id);
         {
             let mut rt = self.sync_runtime.lock();
             rt.last_sync_at = Some(now_ms);
             rt.last_error = None;
             rt.remote_devices = outcome.remote_devices;
             rt.synced_items = synced_items;
-            rt.last_remote_mtime = remote_mtime;
+            rt.last_remote_state_sig = Some(remote_sig);
             rt.last_check_at = Some(std::time::Instant::now());
             rt.last_written_fingerprint = Some(final_fp);
         }
@@ -392,7 +392,7 @@ impl AppState {
         {
             let mut rt = self.sync_runtime.lock();
             rt.last_error = None;
-            rt.last_remote_mtime = None;
+            rt.last_remote_state_sig = None;
             rt.last_written_fingerprint = None;
         }
         Ok(self.get_sync_status())
@@ -520,9 +520,9 @@ impl AppState {
                 &final_tombstones,
                 &final_flags,
             )?;
-            let filtered = crate::storage::folder_sync::filter_items_for_sync(
+            let filtered = crate::storage::folder_sync::filter_outbound_items_for_sync(
+                &cycle_cfg,
                 &latest_history,
-                cycle_cfg.scope,
             );
             let fp = crate::storage::folder_sync::compute_snapshot_fingerprint(
                 &filtered,
@@ -534,14 +534,14 @@ impl AppState {
             (outcome.synced_items, outcome.outbound_fingerprint)
         };
 
-        let remote_mtime = latest_remote_mtime(sync_path, &cfg.device_id);
+        let remote_sig = remote_sync_state_fingerprint(sync_path, &cfg.device_id);
         {
             let mut rt = self.sync_runtime.lock();
             rt.last_sync_at = Some(now_ms);
             rt.last_error = None;
             rt.remote_devices = outcome.remote_devices;
             rt.synced_items = synced_items;
-            rt.last_remote_mtime = remote_mtime;
+            rt.last_remote_state_sig = Some(remote_sig);
             rt.last_check_at = Some(std::time::Instant::now());
             rt.last_written_fingerprint = Some(final_fp);
         }
@@ -558,13 +558,13 @@ impl AppState {
         {
             return None;
         }
-        let remote_mtime = latest_remote_mtime(Path::new(&cfg.sync_dir), &cfg.device_id);
+        let remote_sig = remote_sync_state_fingerprint(Path::new(&cfg.sync_dir), &cfg.device_id);
         let due = {
             let rt = self.sync_runtime.lock();
             match rt.last_check_at {
                 None => true,
                 Some(last) => {
-                    remote_mtime != rt.last_remote_mtime
+                    rt.last_remote_state_sig.as_deref() != Some(remote_sig.as_str())
                         || last.elapsed()
                             >= std::time::Duration::from_secs(
                                 (cfg.interval_minutes.max(1) as u64) * 60,

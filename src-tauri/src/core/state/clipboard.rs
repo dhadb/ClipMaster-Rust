@@ -40,6 +40,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return Err("App is locked".to_string());
         }
+        self.touch_activity();
         let image_path = {
             let guard = self.history.read();
             let item = guard
@@ -259,6 +260,12 @@ impl AppState {
         // Check ignored patterns & sensitive content rules. Only build the joined
         // scan string when the content actually differs from the last processed
         // snapshot, so duplicate copies skip the allocation + regex scan entirely.
+        let url_cleaned_candidate =
+            if auto_clean_urls && files.is_empty() && !text.trim().is_empty() {
+                clean_tracking_url(&text)
+            } else {
+                None
+            };
         let mut pre_eval_outcome: Option<crate::core::rules::CopyRuleOutcome> = None;
         if *self.last_format_hash.lock() != fmt_hash {
             let scan_text = [
@@ -294,10 +301,11 @@ impl AppState {
                             .iter()
                             .any(|r| r.enabled && (r.transform_id == "redact" || r.move_to_vault));
                         if has_sensitive_handler {
-                            let init_type = classify_content(&text);
+                            let rule_input = url_cleaned_candidate.as_deref().unwrap_or(&text);
+                            let init_type = classify_content(rule_input);
                             let outcome = crate::core::rules::evaluate_copy_rules(
                                 init_type,
-                                &text,
+                                rule_input,
                                 source_app.as_deref(),
                                 &copy_rules,
                                 &redactor_rules,
@@ -334,13 +342,11 @@ impl AppState {
             let mut html = html;
             let mut rtf = rtf;
             let mut text_rewritten = false;
-            if auto_clean_urls && files.is_empty() {
-                if let Some(cleaned_url) = clean_tracking_url(&text) {
-                    text = cleaned_url;
-                    html = None;
-                    rtf = None;
-                    text_rewritten = true;
-                }
+            if let Some(cleaned_url) = url_cleaned_candidate {
+                text = cleaned_url;
+                html = None;
+                rtf = None;
+                text_rewritten = true;
             }
 
             let rule_outcome = if files.is_empty() {
@@ -375,9 +381,11 @@ impl AppState {
                 text_rewritten = true;
             }
 
+            let mut active_seq = seq;
             if text_rewritten {
                 if let Ok(new_seq) = write_clipboard_text(&text, None, None) {
                     self.last_self_seq.store(new_seq, Ordering::SeqCst);
+                    active_seq = new_seq;
                 }
             }
 
@@ -394,11 +402,7 @@ impl AppState {
                 } else {
                     "rule"
                 };
-                self.schedule_clipboard_clear(
-                    self.last_self_seq.load(Ordering::SeqCst).max(seq),
-                    clear_secs,
-                    clear_reason,
-                );
+                self.schedule_clipboard_clear(active_seq, clear_secs, clear_reason);
             }
 
             *self.last_format_hash.lock() = format_hash(&text, html.as_deref(), rtf.as_deref());
@@ -504,7 +508,7 @@ impl AppState {
                     let content_label = format!("[图片] {}", saved.hash);
                     let mut list = self.history.read().clone();
                     let existing_idx = list.iter().position(|item| {
-                        item.item_type == "image" && item.content == content_label
+                        item.item_type == "image" && !item.vault && item.content == content_label
                     });
 
                     let (changed_id, ocr_job_id): (String, Option<String>) =

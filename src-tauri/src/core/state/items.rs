@@ -8,6 +8,7 @@ impl AppState {
         if draft.vault && !self.is_vault_accessible() {
             return Err("Vault is locked".to_string());
         }
+        self.touch_activity();
         if draft.content.trim().is_empty() {
             let total = self.history.read().iter().filter(|i| !i.vault).count();
             return Ok(CreateItemResult {
@@ -93,6 +94,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return Err("App is locked".to_string());
         }
+        self.touch_activity();
         let mut list = self.history.read().clone();
         let mut moved_to_vault = false;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
@@ -158,6 +160,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return Err("App is locked".to_string());
         }
+        self.touch_activity();
         let mut list = self.history.read().clone();
         let Some(item) = list.iter_mut().find(|i| i.id == id) else {
             return Err("Item not found".to_string());
@@ -182,6 +185,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
         }
+        self.touch_activity();
         let mut list = self.history.read().clone();
         let mut changed_item = None;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
@@ -205,6 +209,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
         }
+        self.touch_activity();
         let mut list = self.history.read().clone();
         let mut changed_item = None;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
@@ -228,6 +233,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
         }
+        self.touch_activity();
         let vault_ok = self.is_vault_accessible();
         let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
         let extra_tags = patch
@@ -287,6 +293,7 @@ impl AppState {
                 deleted: Vec::new(),
             };
         }
+        self.touch_activity();
         let vault_ok = self.is_vault_accessible();
         let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
         let current = self.history.read().clone();
@@ -314,6 +321,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
         }
+        self.touch_activity();
         if !self.is_vault_accessible() {
             items.retain(|i| !i.vault);
         }
@@ -364,6 +372,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return Err("App is locked".to_string());
         }
+        self.touch_activity();
         let old = self.settings.read().clone();
         let mut merged_val = serde_json::to_value(&old).map_err(|e| e.to_string())?;
         if let (Some(dst), Some(src)) = (merged_val.as_object_mut(), patch.as_object()) {
@@ -430,6 +439,7 @@ impl AppState {
         if self.is_full_app_locked() {
             return Err("App is locked".to_string());
         }
+        self.touch_activity();
         let (image_path, orig_title, is_en, source_is_vault) = {
             let guard = self.history.read();
             let item = guard

@@ -8,7 +8,7 @@ use crate::win32::quick_paste::{send_backspaces, send_targeted_paste_with_method
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 const MAX_BUFFER_CHARS: usize = 64;
 
@@ -206,10 +206,8 @@ pub fn set_text_expander_enabled(enabled: bool, state: Arc<AppState>, app: AppHa
 
                     let is_en = is_english_language(&settings.language);
                     if !extract_template_fields(&item.content).is_empty() {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
+                        let _ = send_backspaces(matched_trig.chars().count());
+                        crate::show_main_window(&app, &state, "quick");
                         let _ = app.emit("expander-prompt-template", item.id);
                         continue;
                     }

@@ -12,6 +12,7 @@ pub struct PasteQueueEntry {
     pub item_type: String,
     pub image_path: Option<String>,
     pub files: Option<Vec<String>>,
+    pub vault: bool,
 }
 
 struct QueueInner {
@@ -87,6 +88,10 @@ impl PasteQueueManager {
         }
     }
 
+    pub fn contains_vault_entries(&self) -> bool {
+        self.inner.lock().entries.iter().any(|e| e.vault)
+    }
+
     pub fn current_entry(&self) -> Option<PasteQueueEntry> {
         let g = self.inner.lock();
         if !g.active {
@@ -114,6 +119,7 @@ impl PasteQueueManager {
                 item_type: i.item_type,
                 image_path: i.image_path,
                 files: i.files,
+                vault: i.vault,
             })
             .collect();
 

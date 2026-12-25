@@ -208,7 +208,9 @@ function App() {
           }),
           clipmasterAPI.onExpanderPromptTemplate((itemId) => {
             if (!mounted) return
-            useClipboardStore.getState().setPendingTemplatePrompt({ itemId })
+            useClipboardStore
+              .getState()
+              .setPendingTemplatePrompt({ itemId, options: { pasteAfterCopy: true } })
           }),
           clipmasterAPI.onScreenCaptureResult((res) => {
             if (!mounted) return
