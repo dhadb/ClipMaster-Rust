@@ -65,6 +65,19 @@ windows = { version = "0.58", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The native E2E test (tests/windows_native_e2e.rs) drives the real Win32
+# clipboard through an external writer/reader so the app's helpers are verified
+# against genuine OS clipboard state, not just a round-trip through app code.
+# Same crate/version as the runtime dependency above — Cargo unifies the
+# feature sets, so this adds no extra compilation of the `windows` crate.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+] }
+
 [profile.release]
 panic = "abort"
 codegen-units = 1

@@ -134,6 +134,14 @@ jobs:
       - name: Unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
+      # Windows-native integration tests: real Win32 clipboard (external
+      # writer -> app read helper, app write helper -> external reader) and a
+      # DPAPI protect/unprotect round-trip. See
+      # src-tauri/tests/windows_native_e2e.rs. Clipboard cases self-skip (loudly)
+      # if the runner cannot open the clipboard; DPAPI cases always run.
+      - name: Windows-native integration tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --test windows_native_e2e -- --nocapture
+
   coverage:
     name: Rust coverage
     runs-on: windows-latest
