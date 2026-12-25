@@ -290,9 +290,14 @@ pub fn start_native_drag(state: State<'_, Arc<AppState>>, item_id: String) -> Re
             .image_path
             .as_deref()
             .ok_or_else(|| "Image path missing".to_string())?;
+        let vc = if item.vault {
+            state.current_vault_cipher()
+        } else {
+            None
+        };
         let png = state
             .images
-            .read_image_bytes(img_path)
+            .read_image_bytes_for_vault(img_path, vc.as_ref())
             .ok_or_else(|| "Failed to read cached image".to_string())?;
         let dir = drag_temp_dir();
         std::fs::create_dir_all(&dir)

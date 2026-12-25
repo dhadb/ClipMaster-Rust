@@ -3,6 +3,7 @@
 //! metadata actions (tags, workspace, pin/favorite, vault, auto-clear) and
 //! optional built-in transforms.
 
+use crate::core::privacy::domain_matches_pattern;
 use crate::core::redactor::redact_text;
 use crate::core::transforms::{
     clean_pdf_and_web_text, clean_tracking_url, pangu_spacing, strip_blank_lines,
@@ -63,6 +64,26 @@ pub fn evaluate_copy_rules(
     rules: &[CopyRule],
     redactor_rules: &RedactorRules,
 ) -> CopyRuleOutcome {
+    evaluate_copy_rules_with_context(
+        item_type,
+        content,
+        source_app,
+        None,
+        None,
+        rules,
+        redactor_rules,
+    )
+}
+
+pub fn evaluate_copy_rules_with_context(
+    item_type: &str,
+    content: &str,
+    source_app: Option<&str>,
+    source_url: Option<&str>,
+    window_title: Option<&str>,
+    rules: &[CopyRule],
+    redactor_rules: &RedactorRules,
+) -> CopyRuleOutcome {
     let mut outcome = CopyRuleOutcome::default();
     if rules.is_empty() {
         return outcome;
@@ -73,6 +94,7 @@ pub fn evaluate_copy_rules(
         .to_ascii_lowercase()
         .trim_end_matches(".exe")
         .to_string();
+    let title_l = window_title.unwrap_or("").to_lowercase();
     let mut current_text = content.to_string();
     let mut text_changed = false;
     let mut collected_tags = Vec::new();
@@ -83,6 +105,14 @@ pub fn evaluate_copy_rules(
         }
         let app_pat = rule.app_pattern.trim().to_ascii_lowercase();
         if !app_pat.is_empty() && !app_l.contains(&app_pat) {
+            continue;
+        }
+        let dom_pat = rule.domain_pattern.trim();
+        if !dom_pat.is_empty() && !source_url.is_some_and(|u| domain_matches_pattern(u, dom_pat)) {
+            continue;
+        }
+        let title_pat = rule.window_title_pattern.trim().to_lowercase();
+        if !title_pat.is_empty() && !title_l.contains(&title_pat) {
             continue;
         }
         if !rule.item_type.trim().is_empty() && !rule.item_type.eq_ignore_ascii_case(item_type) {
@@ -137,6 +167,8 @@ mod tests {
             name: "Clean links from browser".to_string(),
             enabled: true,
             app_pattern: "chrome".to_string(),
+            domain_pattern: String::new(),
+            window_title_pattern: String::new(),
             item_type: "link".to_string(),
             content_regex: "utm_source".to_string(),
             add_tags: vec!["clean".to_string(), "web".to_string()],
@@ -173,5 +205,49 @@ mod tests {
         assert!(no_match.transformed_text.is_none());
         assert!(no_match.add_tags.is_empty());
         assert!(!no_match.auto_favorite);
+    }
+
+    #[test]
+    fn copy_rules_match_domain_and_window_title() {
+        let rules = vec![CopyRule {
+            id: "r2".to_string(),
+            name: "Bank to vault".to_string(),
+            enabled: true,
+            app_pattern: String::new(),
+            domain_pattern: "github.com".to_string(),
+            window_title_pattern: "tokens".to_string(),
+            item_type: String::new(),
+            content_regex: String::new(),
+            add_tags: vec!["secret".to_string()],
+            set_workspace: String::new(),
+            auto_pin: false,
+            auto_favorite: false,
+            move_to_vault: true,
+            auto_clear_seconds: 30,
+            transform_id: String::new(),
+        }];
+        let hit = evaluate_copy_rules_with_context(
+            "text",
+            "ghp_exampletoken",
+            Some("chrome"),
+            Some("https://github.com/settings/tokens"),
+            Some("Personal Access Tokens - Chrome"),
+            &rules,
+            &RedactorRules::default(),
+        );
+        assert!(hit.move_to_vault);
+        assert_eq!(hit.add_tags, vec!["secret"]);
+        assert_eq!(hit.auto_clear_seconds, 30);
+
+        let wrong_domain = evaluate_copy_rules_with_context(
+            "text",
+            "ghp_exampletoken",
+            Some("chrome"),
+            Some("https://notgithub.com/settings/tokens"),
+            Some("Personal Access Tokens"),
+            &rules,
+            &RedactorRules::default(),
+        );
+        assert!(!wrong_domain.move_to_vault);
     }
 }

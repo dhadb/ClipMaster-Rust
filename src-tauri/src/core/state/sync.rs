@@ -256,7 +256,7 @@ impl AppState {
         let _guard = SyncInProgressGuard(&self.sync_in_progress);
         self.restored_during_sync.lock().clear();
 
-        let local_history = self.history.read().clone();
+        let local_history = self.get_public_history_hydrated();
         let local_tombstones = self.load_sync_tombstones();
         let local_flags = self.load_sync_flag_updates();
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -307,7 +307,7 @@ impl AppState {
 
         if outcome.changed {
             let mut combined = outcome.merged_history;
-            combined.extend(self.history.read().clone());
+            combined.extend(self.get_history());
             let mut final_list: Vec<ClipboardItem> = dedupe_history(combined)
                 .into_iter()
                 .filter(|item| {
@@ -337,11 +337,11 @@ impl AppState {
                     .then_with(|| b.favorited.cmp(&a.favorited))
                     .then_with(|| b.timestamp.cmp(&a.timestamp))
             });
-            self.apply_retention_and_sync(final_list);
+            self.apply_retention_and_sync(final_list.into_iter().map(Arc::new).collect());
         }
 
         let (synced_items, final_fp) = if had_concurrent_restore {
-            let latest_history = self.history.read().clone();
+            let latest_history = self.get_public_history_hydrated();
             let count = write_local_device_snapshot(
                 &cycle_cfg,
                 &latest_history,
@@ -419,7 +419,7 @@ impl AppState {
         let prev_fp = self.sync_runtime.lock().last_written_fingerprint.clone();
 
         // Snapshot state before doing filesystem I/O or PBKDF2 so no locks are held across I/O.
-        let local_history = self.history.read().clone();
+        let local_history = self.get_public_history_hydrated();
         let local_tombstones = self.load_sync_tombstones();
         let local_flags = self.load_sync_flag_updates();
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -477,7 +477,7 @@ impl AppState {
 
         if outcome.changed {
             let mut combined = outcome.merged_history;
-            combined.extend(self.history.read().clone());
+            combined.extend(self.get_history());
             let mut final_list: Vec<ClipboardItem> = dedupe_history(combined)
                 .into_iter()
                 .filter(|item| {
@@ -507,13 +507,13 @@ impl AppState {
                     .then_with(|| b.favorited.cmp(&a.favorited))
                     .then_with(|| b.timestamp.cmp(&a.timestamp))
             });
-            self.apply_retention_and_sync(final_list);
+            self.apply_retention_and_sync(final_list.into_iter().map(Arc::new).collect());
         }
 
         // Immediately rewrite own snapshot when a concurrent Undo happened so peers
         // never ingest the stale tombstone written before Undo finished.
         let (synced_items, final_fp) = if had_concurrent_restore {
-            let latest_history = self.history.read().clone();
+            let latest_history = self.get_public_history_hydrated();
             let count = write_local_device_snapshot(
                 &cycle_cfg,
                 &latest_history,

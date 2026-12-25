@@ -4,12 +4,13 @@ mod items;
 mod privacy;
 mod sync;
 
-use crate::core::classifier::{classify_content, is_verification_code, retain_history_items};
+use crate::core::classifier::{classify_content, is_verification_code, retain_history_arcs};
 use crate::core::context_paste::transform_for_target;
 use crate::core::image_pipeline::{apply_image_masks, ImagePipeline};
 use crate::core::paste_queue::{PasteQueueEntry, PasteQueueManager};
 use crate::core::privacy::{
     compile_ignored_regexes, is_sensitive_content, local_date_key, matches_blocked_application,
+    matches_blocked_domain, matches_blocked_window_title,
 };
 use crate::core::template::{has_template_variables, render_template, render_template_with_inputs};
 use crate::core::transforms::clean_tracking_url;
@@ -35,6 +36,10 @@ use crate::storage::folder_sync::{
     SyncCycleConfig, SyncFlagState,
 };
 use crate::storage::legacy_migrator::{default_legacy_dir, inspect_legacy_dir, migrate_legacy_dir};
+use crate::storage::vault_crypto::{
+    generate_vault_dek, unwrap_dek_with_dpapi, unwrap_dek_with_pin, wrap_dek_with_dpapi,
+    wrap_dek_with_pin, VaultCipher,
+};
 use crate::win32::auth::{
     check_windows_hello_available, hash_pin, verify_pin, verify_windows_hello,
 };
@@ -119,11 +124,113 @@ impl Drop for SyncInProgressGuard<'_> {
     }
 }
 
+pub fn summarize_history_arcs(items: &[Arc<ClipboardItem>]) -> Vec<ClipboardItem> {
+    items
+        .iter()
+        .filter(|i| !i.vault)
+        .map(|i| i.to_summary())
+        .collect()
+}
+
 pub fn summarize_history(items: &[ClipboardItem]) -> Vec<ClipboardItem> {
     items
         .iter()
         .filter(|i| !i.vault)
         .map(ClipboardItem::to_summary)
+        .collect()
+}
+
+/// Pre-lowercased in-memory search record so `search_history_ids` never calls
+/// `.to_lowercase()` across the full history on every keystroke.
+#[derive(Debug, Clone)]
+pub struct PreNormalizedItem {
+    pub id: String,
+    pub content: String,
+    pub title: String,
+    pub ocr_text: String,
+    pub workspace: String,
+    pub source_application: String,
+    pub source_url: String,
+    pub source_window_title: String,
+    pub tags: Vec<String>,
+    pub tags_joined: String,
+    pub trigger_keyword: String,
+    pub item_type: String,
+    pub timestamp: i64,
+    pub pinned: bool,
+    pub favorited: bool,
+    pub vault: bool,
+    pub has_image: bool,
+    pub has_ocr: bool,
+    pub has_html: bool,
+    pub has_rtf: bool,
+    pub has_files: bool,
+    pub has_template: bool,
+}
+
+impl PreNormalizedItem {
+    pub fn from_item(item: &ClipboardItem) -> Self {
+        let tags: Vec<String> = item.tags.iter().map(|t| t.to_lowercase()).collect();
+        let tags_joined = tags.join(" ");
+        Self {
+            id: item.id.clone(),
+            content: item.content.to_lowercase(),
+            title: item
+                .title
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default(),
+            ocr_text: item
+                .ocr_text
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default(),
+            workspace: item
+                .workspace
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default(),
+            source_application: item
+                .source_application
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default(),
+            source_url: item
+                .source_url
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default(),
+            source_window_title: item
+                .source_window_title
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default(),
+            tags,
+            tags_joined,
+            trigger_keyword: item
+                .trigger_keyword
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default(),
+            item_type: item.item_type.to_lowercase(),
+            timestamp: item.timestamp,
+            pinned: item.pinned,
+            favorited: item.favorited,
+            vault: item.vault,
+            has_image: item.image_path.is_some(),
+            has_ocr: item.ocr_text.as_ref().is_some_and(|s| !s.trim().is_empty()),
+            has_html: item.has_html || item.html.as_ref().is_some_and(|s| !s.is_empty()),
+            has_rtf: item.has_rtf || item.rtf.as_ref().is_some_and(|s| !s.is_empty()),
+            has_files: item.files.as_ref().is_some_and(|f| !f.is_empty()),
+            has_template: has_template_variables(&item.content),
+        }
+    }
+}
+
+pub fn build_search_index(items: &[Arc<ClipboardItem>]) -> HashMap<String, PreNormalizedItem> {
+    items
+        .iter()
+        .map(|it| (it.id.clone(), PreNormalizedItem::from_item(it)))
         .collect()
 }
 
@@ -184,7 +291,9 @@ pub struct AppState {
     pub foreground: ForegroundTracker,
     pub paste_queue: PasteQueueManager,
     pub ocr_worker: RwLock<Option<OcrWorker>>,
-    pub history: RwLock<Vec<ClipboardItem>>,
+    pub history: RwLock<Vec<Arc<ClipboardItem>>>,
+    pub search_index: RwLock<HashMap<String, PreNormalizedItem>>,
+    pub vault_cipher: RwLock<Option<VaultCipher>>,
     pub settings: RwLock<Settings>,
     pub ignored_regexes: RwLock<Vec<Regex>>,
     pub privacy: RwLock<PrivacyRuntime>,
@@ -320,6 +429,12 @@ pub fn dedupe_history(items: Vec<ClipboardItem>) -> Vec<ClipboardItem> {
             if existing.source_application.is_none() && item.source_application.is_some() {
                 existing.source_application = item.source_application;
             }
+            if existing.source_url.is_none() && item.source_url.is_some() {
+                existing.source_url = item.source_url;
+            }
+            if existing.source_window_title.is_none() && item.source_window_title.is_some() {
+                existing.source_window_title = item.source_window_title;
+            }
         } else {
             map.insert(key, item);
         }
@@ -352,15 +467,27 @@ impl AppState {
 
         let settings = db.load_settings();
         let ignored_regexes = compile_ignored_regexes(&settings.ignored_patterns);
-        let raw_history = db.load_all_items().unwrap_or_default();
+        let has_vault_wrap = db
+            .get_meta("vault_dek_pin_wrap")
+            .is_some_and(|s| !s.is_empty());
+        let raw_history = if has_vault_wrap {
+            db.load_public_items().unwrap_or_default()
+        } else {
+            db.load_all_items().unwrap_or_default()
+        };
         let now = chrono::Utc::now().timestamp_millis();
-        let (history, startup_removed) = retain_history_items(
-            dedupe_history(raw_history),
+        let wrapped_raw: Vec<Arc<ClipboardItem>> = dedupe_history(raw_history)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let (history, startup_removed) = retain_history_arcs(
+            wrapped_raw,
             settings.max_history,
             settings.auto_delete_days,
             settings.verification_code_ttl_minutes,
             now,
         );
+        let search_index = build_search_index(&history);
         // Retention may drop rows at startup (expired / over-limit). Incremental
         // hot-path persistence only deletes rows that retention drops *during* a
         // run, so without this purge those rows would linger encrypted in the DB
@@ -451,6 +578,8 @@ impl AppState {
             paste_queue: PasteQueueManager::new(),
             ocr_worker: RwLock::new(None),
             history: RwLock::new(history),
+            search_index: RwLock::new(search_index),
+            vault_cipher: RwLock::new(None),
             settings: RwLock::new(settings),
             ignored_regexes: RwLock::new(ignored_regexes),
             privacy: RwLock::new(PrivacyRuntime {
@@ -506,8 +635,47 @@ impl AppState {
         !self.settings.read().app_lock_enabled || self.lock_runtime.read().vault_unlocked
     }
 
+    pub fn has_vault_crypto(&self) -> bool {
+        self.db
+            .lock()
+            .get_meta("vault_dek_pin_wrap")
+            .is_some_and(|s| !s.is_empty())
+    }
+
+    pub fn current_vault_cipher(&self) -> Option<VaultCipher> {
+        self.vault_cipher.read().clone()
+    }
+
+    pub fn hydrate_item_if_lazy(&self, item: &mut ClipboardItem) {
+        if !item.rich_lazy {
+            return;
+        }
+        let vc = if item.vault {
+            self.current_vault_cipher()
+        } else {
+            None
+        };
+        if let Ok((html, rtf)) = self.db.lock().load_item_rich_fields(&item.id, vc.as_ref()) {
+            item.html = html;
+            item.rtf = rtf;
+            item.has_html = item.has_html || item.html.as_ref().is_some_and(|h| !h.is_empty());
+            item.has_rtf = item.has_rtf || item.rtf.as_ref().is_some_and(|r| !r.is_empty());
+            item.rich_lazy = false;
+        }
+    }
+
     pub fn get_history(&self) -> Vec<ClipboardItem> {
-        self.history.read().clone()
+        self.history.read().iter().map(|a| (**a).clone()).collect()
+    }
+
+    pub fn get_history_hydrated(&self) -> Vec<ClipboardItem> {
+        let items: Vec<ClipboardItem> = self.history.read().iter().map(|a| (**a).clone()).collect();
+        let mut out = Vec::with_capacity(items.len());
+        for mut item in items {
+            self.hydrate_item_if_lazy(&mut item);
+            out.push(item);
+        }
+        out
     }
 
     pub fn get_public_history(&self) -> Vec<ClipboardItem> {
@@ -518,8 +686,27 @@ impl AppState {
             .read()
             .iter()
             .filter(|i| !i.vault)
-            .cloned()
+            .map(|a| (**a).clone())
             .collect()
+    }
+
+    pub fn get_public_history_hydrated(&self) -> Vec<ClipboardItem> {
+        if self.is_full_app_locked() {
+            return Vec::new();
+        }
+        let items: Vec<ClipboardItem> = self
+            .history
+            .read()
+            .iter()
+            .filter(|i| !i.vault)
+            .map(|a| (**a).clone())
+            .collect();
+        let mut out = Vec::with_capacity(items.len());
+        for mut item in items {
+            self.hydrate_item_if_lazy(&mut item);
+            out.push(item);
+        }
+        out
     }
 
     pub fn get_history_summaries(&self) -> Vec<ClipboardItem> {
@@ -530,7 +717,7 @@ impl AppState {
             .read()
             .iter()
             .filter(|i| !i.vault)
-            .map(ClipboardItem::to_summary)
+            .map(|i| i.to_summary())
             .collect()
     }
 
@@ -544,7 +731,7 @@ impl AppState {
             .read()
             .iter()
             .filter(|i| i.vault)
-            .map(ClipboardItem::to_summary)
+            .map(|i| i.to_summary())
             .collect())
     }
 
@@ -552,10 +739,16 @@ impl AppState {
         if self.is_full_app_locked() {
             return None;
         }
-        let item = self.history.read().iter().find(|i| i.id == id).cloned()?;
+        let mut item = self
+            .history
+            .read()
+            .iter()
+            .find(|i| i.id == id)
+            .map(|a| (**a).clone())?;
         if item.vault && !self.is_vault_accessible() {
             return None;
         }
+        self.hydrate_item_if_lazy(&mut item);
         self.touch_activity();
         Some(item)
     }
@@ -587,46 +780,25 @@ impl AppState {
         }
         let max_results = limit.unwrap_or(500).clamp(1, 5000);
         let guard = self.history.read();
+        let idx = self.search_index.read();
         let mut out = Vec::new();
         for item in guard.iter() {
             if item.vault {
                 continue;
             }
-            let content_l = item.content.to_lowercase();
-            let title_l = item
-                .title
-                .as_deref()
-                .map(str::to_lowercase)
-                .unwrap_or_default();
-            let ocr_l = item
-                .ocr_text
-                .as_deref()
-                .map(str::to_lowercase)
-                .unwrap_or_default();
-            let ws_l = item
-                .workspace
-                .as_deref()
-                .map(str::to_lowercase)
-                .unwrap_or_default();
-            let app_l = item
-                .source_application
-                .as_deref()
-                .map(str::to_lowercase)
-                .unwrap_or_default();
-            let tags_l = item.tags.join(" ").to_lowercase();
-            let trig_l = item
-                .trigger_keyword
-                .as_deref()
-                .map(str::to_lowercase)
-                .unwrap_or_default();
+            let Some(doc) = idx.get(&item.id) else {
+                continue;
+            };
             let all_match = tokens.iter().all(|tok| {
-                content_l.contains(tok)
-                    || title_l.contains(tok)
-                    || ocr_l.contains(tok)
-                    || ws_l.contains(tok)
-                    || app_l.contains(tok)
-                    || tags_l.contains(tok)
-                    || trig_l.contains(tok)
+                doc.content.contains(tok)
+                    || doc.title.contains(tok)
+                    || doc.ocr_text.contains(tok)
+                    || doc.workspace.contains(tok)
+                    || doc.source_application.contains(tok)
+                    || doc.source_url.contains(tok)
+                    || doc.source_window_title.contains(tok)
+                    || doc.tags_joined.contains(tok)
+                    || doc.trigger_keyword.contains(tok)
             });
             if all_match {
                 out.push(item.id.clone());
@@ -640,8 +812,8 @@ impl AppState {
 
     fn apply_retention_and_sync(
         &self,
-        next_items: Vec<ClipboardItem>,
-    ) -> (Vec<ClipboardItem>, HistoryDelta) {
+        next_items: Vec<Arc<ClipboardItem>>,
+    ) -> (Vec<Arc<ClipboardItem>>, HistoryDelta) {
         self.apply_retention_impl(next_items, None, &[])
     }
 
@@ -652,15 +824,15 @@ impl AppState {
     /// pass `None` and emit a `reset` delta with the safe full-rewrite behaviour.
     fn apply_retention_impl(
         &self,
-        next_items: Vec<ClipboardItem>,
+        next_items: Vec<Arc<ClipboardItem>>,
         changed: Option<&[String]>,
         explicit_deleted: &[String],
-    ) -> (Vec<ClipboardItem>, HistoryDelta) {
+    ) -> (Vec<Arc<ClipboardItem>>, HistoryDelta) {
         let before_ids: HashSet<String> =
             self.history.read().iter().map(|i| i.id.clone()).collect();
         let settings = self.settings.read().clone();
         let now = chrono::Utc::now().timestamp_millis();
-        let (retained, removed) = retain_history_items(
+        let (retained, removed) = retain_history_arcs(
             next_items,
             settings.max_history,
             settings.auto_delete_days,
@@ -675,13 +847,13 @@ impl AppState {
         let mut all_deleted_ids: Vec<String> = Vec::new();
         let mut seen_deleted: HashSet<String> = HashSet::new();
         for item in removed {
-            if let Some(p) = item.image_path {
-                if !active_images.contains(&p) {
-                    self.images.schedule_delete(Some(&p), 0);
+            if let Some(ref p) = item.image_path {
+                if !active_images.contains(p) {
+                    self.images.schedule_delete(Some(p), 0);
                 }
             }
             if seen_deleted.insert(item.id.clone()) {
-                all_deleted_ids.push(item.id);
+                all_deleted_ids.push(item.id.clone());
             }
         }
         for id in explicit_deleted {
@@ -696,6 +868,14 @@ impl AppState {
             }
         }
 
+        let vc = self.current_vault_cipher();
+        let include_vault_in_full_replace = vc.is_some()
+            || self
+                .db
+                .lock()
+                .get_meta("vault_dek_pin_wrap")
+                .is_none_or(|s| s.is_empty());
+
         // Hold the DB lock across the flag decision, the write, and the flag update
         // so a concurrent writer cannot flip `persist_dirty` between them (TOCTOU).
         let mut guard = self.db.lock();
@@ -706,18 +886,22 @@ impl AppState {
                 let upserts: Vec<&ClipboardItem> = retained
                     .iter()
                     .filter(|i| ids.iter().any(|id| id == &i.id))
+                    .map(|a| a.as_ref())
                     .collect();
                 let delete_refs: Vec<&str> = all_deleted_ids.iter().map(String::as_str).collect();
-                guard.sync_changes(&upserts, &delete_refs)
+                guard.sync_changes_with_vault(&upserts, &delete_refs, vc.as_ref())
             }
-            _ => guard.replace_all_items(&retained),
+            _ => {
+                let owned: Vec<ClipboardItem> = retained.iter().map(|a| (**a).clone()).collect();
+                guard.replace_all_items_with_vault(
+                    &owned,
+                    vc.as_ref(),
+                    include_vault_in_full_replace,
+                )
+            }
         };
         let emit_incremental = match persist {
             Ok(()) => {
-                // Only a full rewrite proves the whole table is consistent. A plain
-                // incremental success must NOT clear the flag: a concurrent write
-                // could have just failed and set it, and clearing here would drop
-                // the signal that the DB still needs a full rewrite.
                 if !was_incremental {
                     self.persist_dirty.store(false, Ordering::Relaxed);
                     if self.last_error.read().is_some() {
@@ -727,17 +911,21 @@ impl AppState {
                 was_incremental
             }
             Err(err) => {
-                // The incremental sync failed (disk full / lock timeout). Fall back to
-                // a full rewrite so the DB converges now instead of staying divergent.
-                let recovered = was_incremental && guard.replace_all_items(&retained).is_ok();
+                let owned: Vec<ClipboardItem> = retained.iter().map(|a| (**a).clone()).collect();
+                let recovered = was_incremental
+                    && guard
+                        .replace_all_items_with_vault(
+                            &owned,
+                            vc.as_ref(),
+                            include_vault_in_full_replace,
+                        )
+                        .is_ok();
                 if recovered {
                     self.persist_dirty.store(false, Ordering::Relaxed);
                     if self.last_error.read().is_some() {
                         *self.last_error.write() = None;
                     }
                 } else {
-                    // Still divergent: mark dirty so the next write retries a full
-                    // rewrite, and surface the error.
                     self.persist_dirty.store(true, Ordering::Relaxed);
                     *self.last_error.write() = Some(err);
                 }
@@ -753,19 +941,37 @@ impl AppState {
             let upserted: Vec<ClipboardItem> = retained
                 .iter()
                 .filter(|i| !i.vault && ids.iter().any(|id| id == &i.id))
-                .map(ClipboardItem::to_summary)
+                .map(|i| i.to_summary())
                 .collect();
             if upserted.is_empty() && !all_deleted_ids.is_empty() {
-                HistoryDelta::remove(all_deleted_ids, public_count)
+                HistoryDelta::remove(all_deleted_ids.clone(), public_count)
             } else {
-                HistoryDelta::upsert(upserted, all_deleted_ids, public_count)
+                HistoryDelta::upsert(upserted, all_deleted_ids.clone(), public_count)
             }
         } else {
-            let public_items: Vec<ClipboardItem> =
-                retained.iter().filter(|i| !i.vault).cloned().collect();
+            let public_items: Vec<ClipboardItem> = retained
+                .iter()
+                .filter(|i| !i.vault)
+                .map(|i| (**i).clone())
+                .collect();
             HistoryDelta::reset(&public_items)
         };
         *self.history.write() = retained.clone();
+        {
+            let mut idx = self.search_index.write();
+            if let Some(ids) = changed {
+                for del_id in &all_deleted_ids {
+                    idx.remove(del_id);
+                }
+                for item in &retained {
+                    if ids.iter().any(|id| id == &item.id) {
+                        idx.insert(item.id.clone(), PreNormalizedItem::from_item(item));
+                    }
+                }
+            } else {
+                *idx = build_search_index(&retained);
+            }
+        }
         (retained, delta)
     }
 
@@ -840,6 +1046,7 @@ mod tests {
             ocr_truncated: false,
             has_template: false,
             has_interactive_template: false,
+            ..ClipboardItem::default()
         }
     }
 
@@ -987,6 +1194,8 @@ mod tests {
             paste_queue: crate::core::paste_queue::PasteQueueManager::new(),
             ocr_worker: parking_lot::RwLock::new(None),
             history: parking_lot::RwLock::new(Vec::new()),
+            search_index: parking_lot::RwLock::new(std::collections::HashMap::new()),
+            vault_cipher: parking_lot::RwLock::new(None),
             settings: parking_lot::RwLock::new(crate::models::Settings::default()),
             ignored_regexes: parking_lot::RwLock::new(Vec::new()),
             privacy: parking_lot::RwLock::new(super::PrivacyRuntime::default()),
@@ -1132,6 +1341,8 @@ mod tests {
             paste_queue: crate::core::paste_queue::PasteQueueManager::new(),
             ocr_worker: parking_lot::RwLock::new(None),
             history: parking_lot::RwLock::new(Vec::new()),
+            search_index: parking_lot::RwLock::new(std::collections::HashMap::new()),
+            vault_cipher: parking_lot::RwLock::new(None),
             settings: parking_lot::RwLock::new(crate::models::Settings::default()),
             ignored_regexes: parking_lot::RwLock::new(Vec::new()),
             privacy: parking_lot::RwLock::new(super::PrivacyRuntime::default()),
@@ -1208,18 +1419,24 @@ mod tests {
 
         // Enable PIN lock, verify update_settings cannot flip app_lock_enabled even when unlocked.
         state
-            .configure_app_lock(true, Some("1357".to_string()), false, 0, true, false)
+            .configure_app_lock(true, Some("1357".to_string()), false, 0, true, false, false)
             .unwrap();
         let (updated, _) = state
-            .update_settings(serde_json::json!({ "appLockEnabled": false }))
+            .update_settings(
+                serde_json::json!({ "appLockEnabled": false, "vaultAllowWindowsHello": true }),
+            )
             .unwrap();
         assert!(updated.app_lock_enabled);
+        assert!(!updated.vault_allow_windows_hello);
+        assert!(state.has_vault_crypto());
 
-        // Lock app; both configure_app_lock and update_settings must refuse.
+        // Lock app; both configure_app_lock and update_settings must refuse, Vault evicted from memory.
         state.lock_app_now();
         assert!(state.is_full_app_locked());
+        assert!(state.current_vault_cipher().is_none());
+        assert!(state.history.read().iter().all(|i| !i.vault));
         assert!(state
-            .configure_app_lock(false, None, false, 0, true, false)
+            .configure_app_lock(false, None, false, 0, true, false, false)
             .is_err());
         assert!(state
             .update_settings(serde_json::json!({ "theme": "light" }))
@@ -1231,6 +1448,7 @@ mod tests {
             "items": [{ "content": "injected", "type": "text" }],
             "settings": {
                 "appLockEnabled": false,
+                "vaultAllowWindowsHello": true,
                 "customScriptsEnabled": true,
                 "localScriptActions": [{ "id": "s1", "name": "evil", "command": "cmd.exe", "args": [], "timeoutMs": 1000, "enabled": true }],
                 "captureOcrHotkey": "Ctrl+Alt+X"
@@ -1238,15 +1456,56 @@ mod tests {
         });
         assert!(state.import_history_json(payload.clone(), "merge").is_err());
 
-        // Unlock and verify import preserves security-critical local settings.
+        // Unlock with PIN and verify Vault row is reloaded & import preserves security-critical local settings.
         state.unlock_app("pin", Some("1357".to_string())).unwrap();
+        assert!(state.current_vault_cipher().is_some());
+        assert_eq!(state.get_vault_items_summaries().unwrap().len(), 1);
         let res = state.import_history_json(payload, "merge").unwrap();
         assert_eq!(res.imported, 1);
         let after = state.get_settings();
         assert!(after.app_lock_enabled);
+        assert!(!after.vault_allow_windows_hello);
         assert!(!after.custom_scripts_enabled);
         assert!(after.local_script_actions.is_empty());
         assert_eq!(after.capture_ocr_hotkey, "");
+
+        // Opt-in Hello convenience toggle creates/deletes vault_dek_dpapi_wrap cleanly.
+        state
+            .configure_app_lock(true, None, true, 0, true, false, true)
+            .unwrap();
+        assert!(state.db.lock().get_meta("vault_dek_dpapi_wrap").is_some());
+        state
+            .configure_app_lock(true, None, true, 0, true, false, false)
+            .unwrap();
+        assert!(state.db.lock().get_meta("vault_dek_dpapi_wrap").is_none());
+
+        // Arc pointer stability check: toggling pin on one item keeps untouched item Arc identical.
+        let pub_id = state.get_public_history()[0].id.clone();
+        let before_ptr = state
+            .history
+            .read()
+            .iter()
+            .find(|i| i.vault)
+            .cloned()
+            .unwrap();
+        state.toggle_pin(&pub_id);
+        let after_ptr = state
+            .history
+            .read()
+            .iter()
+            .find(|i| i.vault)
+            .cloned()
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before_ptr, &after_ptr));
+
+        // Rotating PIN re-wraps DEK without losing Vault data.
+        state
+            .configure_app_lock(true, Some("9753".to_string()), false, 0, true, false, false)
+            .unwrap();
+        state.lock_app_now();
+        assert!(state.unlock_app("pin", Some("1357".to_string())).is_err());
+        state.unlock_app("pin", Some("9753".to_string())).unwrap();
+        assert_eq!(state.get_vault_items_summaries().unwrap().len(), 1);
 
         // dedupe_history partitions by (dedupe_hash, vault) so public and vault
         // duplicates never merge or leak, while identical vault copies collapse to 1.

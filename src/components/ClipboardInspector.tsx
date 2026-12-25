@@ -1175,6 +1175,64 @@ const ClipboardInspector: React.FC = memo(() => {
               </dd>
             </div>
           )}
+          {item.sourceWindowTitle && (
+            <div className="col-span-2">
+              <dt className="text-muted-foreground">{tx('来源窗口标题', 'Source Window')}</dt>
+              <dd
+                className="mt-0.5 font-medium text-foreground truncate"
+                title={item.sourceWindowTitle}
+              >
+                {item.sourceWindowTitle}
+              </dd>
+            </div>
+          )}
+          {item.sourceUrl && (
+            <div className="col-span-2 space-y-1.5 rounded-lg border border-border bg-foreground/[0.02] p-2.5">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <Globe className="h-3 w-3" />
+                <span>{tx('网页出处 (SourceURL)', 'Web Source')}</span>
+              </div>
+              <p className="break-all font-mono text-[11px] text-foreground/90 selectable-text">
+                {item.sourceUrl}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  className="flex-1"
+                  onClick={() =>
+                    isTauriRuntime() && void clipmasterAPI.openExternalUrl(item.sourceUrl!)
+                  }
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  <span>{tx('回跳原网页', 'Open source')}</span>
+                </Button>
+                {item.type !== 'image' && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="flex-1"
+                    onClick={() => {
+                      const label =
+                        item.sourceWindowTitle || extractDomain(item.sourceUrl!) || item.sourceUrl!
+                      const quoted = item.content
+                        .trim()
+                        .split(/\r?\n/)
+                        .map((line) => `> ${line}`)
+                        .join('\n')
+                      const md = `${quoted}\n\n— [${label}](${item.sourceUrl})`
+                      copyRawAndFlash(md, tx('已复制带出处 Markdown 引用', 'Copied Markdown quote'))
+                    }}
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>{tx('Markdown 引用', 'MD Quote')}</span>
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
           {item.type !== 'image' && (
             <div>
               <dt className="text-muted-foreground">{tx('字符 / 行数', 'Chars / Lines')}</dt>

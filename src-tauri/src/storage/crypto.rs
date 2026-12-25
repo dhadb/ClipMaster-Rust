@@ -9,6 +9,7 @@ use std::path::Path;
 use zeroize::Zeroizing;
 
 pub const RUST_MAGIC: &[u8; 5] = b"CMRS1";
+pub use crate::storage::vault_crypto::{VaultCipher, VAULT_MAGIC};
 pub const LEGACY_IMAGE_MAGIC: &[u8; 6] = b"CMENC1";
 pub const CHROMIUM_V10_PREFIX: &[u8; 3] = b"v10";
 pub const DPAPI_KEY_PREFIX: &[u8; 5] = b"DPAPI";

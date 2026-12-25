@@ -43,7 +43,7 @@ pub fn normalize_trigger_keyword(raw: Option<&str>) -> Option<String> {
     Some(trimmed.chars().take(MAX_TRIGGER_LENGTH).collect())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardItem {
     pub id: String,
@@ -81,6 +81,10 @@ pub struct ClipboardItem {
     pub workspace_manual: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_application: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_window_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +103,10 @@ pub struct ClipboardItem {
     pub has_template: bool,
     #[serde(default)]
     pub has_interactive_template: bool,
+    #[serde(skip)]
+    pub rich_lazy: bool,
+    #[serde(skip)]
+    pub cached_dedupe_hash: Option<String>,
 }
 
 pub const MAX_SUMMARY_RICH_BYTES: usize = 4096;
@@ -154,6 +162,16 @@ impl ClipboardItem {
             .is_some_and(|r| r.len() > MAX_SUMMARY_RICH_BYTES)
         {
             s.rtf = None;
+        }
+        if let Some(ref url) = s.source_url {
+            if url.len() > 2048 {
+                s.source_url = Some(truncate_utf8_prefix(url, 2048));
+            }
+        }
+        if let Some(ref title) = s.source_window_title {
+            if title.len() > 256 {
+                s.source_window_title = Some(truncate_utf8_prefix(title, 256));
+            }
         }
         s
     }
@@ -421,6 +439,10 @@ pub struct CopyRule {
     #[serde(default)]
     pub app_pattern: String,
     #[serde(default)]
+    pub domain_pattern: String,
+    #[serde(default)]
+    pub window_title_pattern: String,
+    #[serde(default)]
     pub item_type: String,
     #[serde(default)]
     pub content_regex: String,
@@ -564,6 +586,12 @@ pub struct AppLockStatus {
     pub vault_only: bool,
     pub idle_minutes: u32,
     pub lock_on_session_lock: bool,
+    #[serde(default)]
+    pub vault_crypto_active: bool,
+    #[serde(default)]
+    pub vault_allow_windows_hello: bool,
+    #[serde(default)]
+    pub vault_requires_pin_unlock: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -660,6 +688,10 @@ pub struct Settings {
     pub ignore_sensitive: bool,
     pub sensitive_rules: SensitiveContentRules,
     pub blocked_applications: Vec<String>,
+    #[serde(default)]
+    pub blocked_domains: Vec<String>,
+    #[serde(default)]
+    pub blocked_window_titles: Vec<String>,
     pub ignored_patterns: Vec<String>,
     pub hide_after_copy: bool,
     pub quick_paste: bool,
@@ -681,6 +713,8 @@ pub struct Settings {
     pub app_lock_on_session_lock: bool,
     #[serde(default)]
     pub app_lock_vault_only: bool,
+    #[serde(default)]
+    pub vault_allow_windows_hello: bool,
     pub auto_check_updates: bool,
     #[serde(default = "default_update_interval_hours")]
     pub update_check_interval_hours: u32,
@@ -745,6 +779,8 @@ impl Default for Settings {
             ignore_sensitive: true,
             sensitive_rules: SensitiveContentRules::default(),
             blocked_applications: Vec::new(),
+            blocked_domains: Vec::new(),
+            blocked_window_titles: Vec::new(),
             ignored_patterns: Vec::new(),
             hide_after_copy: false,
             quick_paste: true,
@@ -759,6 +795,7 @@ impl Default for Settings {
             app_lock_idle_minutes: 0,
             app_lock_on_session_lock: true,
             app_lock_vault_only: false,
+            vault_allow_windows_hello: false,
             auto_check_updates: false,
             update_check_interval_hours: default_update_interval_hours(),
             vibrancy_enabled: true,
@@ -912,6 +949,8 @@ impl Settings {
         self.recent_searches = sanitize_recent_searches(&self.recent_searches);
         self.saved_filters = sanitize_saved_filters(self.saved_filters);
         self.blocked_applications = normalize_blocked_apps(&self.blocked_applications);
+        self.blocked_domains = normalize_blocked_domains(&self.blocked_domains);
+        self.blocked_window_titles = normalize_blocked_window_titles(&self.blocked_window_titles);
         self.ignored_patterns = normalize_ignored_patterns(&self.ignored_patterns);
         self
     }
@@ -967,6 +1006,61 @@ pub fn sanitize_saved_filters(input: Vec<SavedFilter>) -> Vec<SavedFilter> {
         }
         out.push(f);
         if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
+pub fn normalize_blocked_domains(input: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in input {
+        let cleaned = raw
+            .trim()
+            .to_ascii_lowercase()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches("*.")
+            .trim_matches('.')
+            .chars()
+            .take(128)
+            .collect::<String>();
+        if cleaned.is_empty() || !seen.insert(cleaned.clone()) {
+            continue;
+        }
+        out.push(cleaned);
+        if out.len() >= 100 {
+            break;
+        }
+    }
+    out
+}
+
+pub fn normalize_blocked_window_titles(input: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in input {
+        let cleaned: String = raw
+            .chars()
+            .map(|c| if (c as u32) < 0x20 { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(120)
+            .collect();
+        let key = cleaned.to_lowercase();
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        out.push(cleaned);
+        if out.len() >= 100 {
             break;
         }
     }
@@ -1105,6 +1199,32 @@ pub fn sanitize_copy_rules(input: Vec<CopyRule>) -> Vec<CopyRule> {
             .chars()
             .take(64)
             .collect();
+        r.domain_pattern = r
+            .domain_pattern
+            .trim()
+            .to_ascii_lowercase()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches("*.")
+            .trim_matches('.')
+            .chars()
+            .take(128)
+            .collect();
+        r.window_title_pattern = r
+            .window_title_pattern
+            .chars()
+            .map(|c| if (c as u32) < 0x20 { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(120)
+            .collect();
         r.item_type = r.item_type.trim().to_lowercase();
         if !r.item_type.is_empty() && !CLIPBOARD_TYPES.contains(&r.item_type.as_str()) {
             r.item_type.clear();
@@ -1124,7 +1244,12 @@ pub fn sanitize_copy_rules(input: Vec<CopyRule>) -> Vec<CopyRule> {
         if r.name.is_empty() {
             continue;
         }
-        if r.app_pattern.is_empty() && r.item_type.is_empty() && r.content_regex.is_empty() {
+        if r.app_pattern.is_empty()
+            && r.domain_pattern.is_empty()
+            && r.window_title_pattern.is_empty()
+            && r.item_type.is_empty()
+            && r.content_regex.is_empty()
+        {
             continue;
         }
         out.push(r);

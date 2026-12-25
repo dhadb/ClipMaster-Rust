@@ -16,21 +16,24 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
-fn is_image_path_accessible(state: &AppState, image_path: &str) -> bool {
+fn resolve_accessible_image_vault(state: &AppState, image_path: &str) -> Option<bool> {
     if state.is_full_app_locked() {
-        return false;
+        return None;
     }
-    let Some(target) = state.images.resolve_safe_path(image_path) else {
-        return false;
-    };
+    let target = state.images.resolve_safe_path(image_path)?;
     let vault_ok = state.is_vault_accessible();
     let guard = state.history.read();
-    guard.iter().any(|i| {
-        (!i.vault || vault_ok)
+    guard.iter().find_map(|i| {
+        if (!i.vault || vault_ok)
             && i.image_path
                 .as_deref()
                 .and_then(|p| state.images.resolve_safe_path(p))
                 .is_some_and(|p| p == target)
+        {
+            Some(i.vault)
+        } else {
+            None
+        }
     })
 }
 
@@ -52,12 +55,17 @@ pub fn get_image_data_url(
     image_path: String,
     size: Option<String>,
 ) -> Option<String> {
-    if !is_image_path_accessible(&state, &image_path) {
-        return None;
-    }
-    state
-        .images
-        .get_data_url(&image_path, size.as_deref().unwrap_or("thumb"))
+    let is_vault = resolve_accessible_image_vault(&state, &image_path)?;
+    let vc = if is_vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
+    state.images.get_data_url_for_vault(
+        &image_path,
+        size.as_deref().unwrap_or("thumb"),
+        vc.as_ref(),
+    )
 }
 
 #[tauri::command]
@@ -65,10 +73,15 @@ pub fn get_image_info(
     state: State<'_, Arc<AppState>>,
     image_path: String,
 ) -> Option<ImageInfoPayload> {
-    if !is_image_path_accessible(&state, &image_path) {
-        return None;
-    }
-    state.images.get_image_info(&image_path)
+    let is_vault = resolve_accessible_image_vault(&state, &image_path)?;
+    let vc = if is_vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
+    state
+        .images
+        .get_image_info_for_vault(&image_path, vc.as_ref())
 }
 
 #[tauri::command]
@@ -80,12 +93,16 @@ pub fn save_image_as(
     if state.is_full_app_locked() {
         return Err("App is locked".to_string());
     }
-    if !is_image_path_accessible(&state, &image_path) {
-        return Err("Vault is locked".to_string());
-    }
+    let is_vault = resolve_accessible_image_vault(&state, &image_path)
+        .ok_or_else(|| "Vault is locked".to_string())?;
+    let vc = if is_vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
     let bytes = state
         .images
-        .read_image_bytes(&image_path)
+        .read_image_bytes_for_vault(&image_path, vc.as_ref())
         .ok_or_else(|| "Image file not found or unreadable".to_string())?;
     std::fs::write(&dest_path, bytes).map_err(|e| format!("Failed to save image: {e}"))?;
     Ok(true)
@@ -147,6 +164,11 @@ pub async fn detect_image_sensitive_regions(
     let image_path = item
         .image_path
         .ok_or_else(|| "Image item not found".to_string())?;
+    let vc = if item.vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
     let settings = state.get_settings();
     let (active_rules, is_en, ocr_lang) = (
         rules.unwrap_or(settings.redactor_rules),
@@ -155,7 +177,7 @@ pub async fn detect_image_sensitive_regions(
     );
     let png_bytes = state
         .images
-        .read_image_bytes(&image_path)
+        .read_image_bytes_for_vault(&image_path, vc.as_ref())
         .ok_or_else(|| "Failed to read cached image".to_string())?;
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -223,14 +245,21 @@ pub async fn decode_qr_from_item(
     if state.is_full_app_locked() {
         return Err("App is locked".to_string());
     }
-    let image_path = state
+    let item = state
         .get_item_detail(&item_id)
         .filter(|i| i.item_type == "image")
-        .and_then(|i| i.image_path)
         .ok_or_else(|| "Image item not found or locked".to_string())?;
+    let image_path = item
+        .image_path
+        .ok_or_else(|| "Image item not found or locked".to_string())?;
+    let vc = if item.vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
     let bytes = state
         .images
-        .read_image_bytes(&image_path)
+        .read_image_bytes_for_vault(&image_path, vc.as_ref())
         .ok_or_else(|| "Failed to read cached image".to_string())?;
     tauri::async_runtime::spawn_blocking(move || decode_qr_from_image_bytes(&bytes))
         .await

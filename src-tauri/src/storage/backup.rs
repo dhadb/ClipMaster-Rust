@@ -178,6 +178,15 @@ pub fn parse_import_payload(
                 .get("sourceApplication")
                 .and_then(|v| v.as_str())
                 .and_then(normalize_source_application),
+            source_url: obj
+                .get("sourceUrl")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| s.starts_with("http://") || s.starts_with("https://")),
+            source_window_title: obj
+                .get("sourceWindowTitle")
+                .and_then(|v| v.as_str())
+                .and_then(crate::win32::foreground::sanitize_window_title),
             image_path: None,
             files: None,
             tags,
@@ -194,6 +203,8 @@ pub fn parse_import_payload(
             ocr_truncated: false,
             has_template: false,
             has_interactive_template: false,
+            rich_lazy: false,
+            cached_dedupe_hash: None,
         });
     }
 

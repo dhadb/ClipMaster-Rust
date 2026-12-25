@@ -6,6 +6,7 @@ fn preserve_local_security_settings(current: &Settings, next: &mut Settings) {
     next.app_lock_idle_minutes = current.app_lock_idle_minutes;
     next.app_lock_on_session_lock = current.app_lock_on_session_lock;
     next.app_lock_vault_only = current.app_lock_vault_only;
+    next.vault_allow_windows_hello = current.vault_allow_windows_hello;
     next.custom_scripts_enabled = current.custom_scripts_enabled;
     next.local_script_actions = current.local_script_actions.clone();
     next.capture_ocr_hotkey = current.capture_ocr_hotkey.clone();
@@ -17,9 +18,9 @@ impl AppState {
             return Err("App is locked".to_string());
         }
         let history = if self.is_vault_accessible() {
-            self.get_history()
+            self.get_history_hydrated()
         } else {
-            self.get_public_history()
+            self.get_public_history_hydrated()
         };
         let settings = self.get_settings();
         let backup = create_text_metadata_backup(&history, &settings);
@@ -56,12 +57,18 @@ impl AppState {
         let merged = if mode == "replace" {
             let mut all = imported;
             if !vault_ok {
-                all.extend(self.history.read().iter().filter(|i| i.vault).cloned());
+                all.extend(
+                    self.history
+                        .read()
+                        .iter()
+                        .filter(|i| i.vault)
+                        .map(|a| (**a).clone()),
+                );
             }
             dedupe_history(all)
         } else {
             let mut all = imported;
-            all.extend(self.history.read().clone());
+            all.extend(self.get_history());
             dedupe_history(all)
         };
 
@@ -73,7 +80,7 @@ impl AppState {
             *self.settings.write() = next_settings;
         }
 
-        let (_, delta) = self.apply_retention_and_sync(merged);
+        let (_, delta) = self.apply_retention_and_sync(merged.into_iter().map(Arc::new).collect());
         Ok(ImportHistoryResult {
             delta,
             imported: count,
@@ -127,7 +134,7 @@ impl AppState {
         bump_items_past_tombstones(&mut payload.items, &tombstones, now_ms, false);
         self.clear_tombstones_for_items(&payload.items);
         let mut all = payload.items;
-        all.extend(self.history.read().clone());
+        all.extend(self.get_history());
         let deduped = dedupe_history(all);
 
         let final_settings = if let Some(mut patched) = payload.settings_patch {
@@ -140,7 +147,7 @@ impl AppState {
             current_settings
         };
 
-        let (_, delta) = self.apply_retention_and_sync(deduped);
+        let (_, delta) = self.apply_retention_and_sync(deduped.into_iter().map(Arc::new).collect());
         let migrated_at = chrono::Utc::now().timestamp_millis();
         let _ = self
             .db
@@ -167,9 +174,9 @@ impl AppState {
             return Err("App is locked".to_string());
         }
         let items = if self.is_vault_accessible() {
-            self.get_history()
+            self.get_history_hydrated()
         } else {
-            self.get_public_history()
+            self.get_public_history_hydrated()
         };
         let settings = self.get_settings();
         let blob = export_encrypted_backup_to_bytes(
@@ -226,12 +233,18 @@ impl AppState {
         let merged = if mode == "replace" {
             let mut all = decoded.items;
             if !vault_ok {
-                all.extend(self.history.read().iter().filter(|i| i.vault).cloned());
+                all.extend(
+                    self.history
+                        .read()
+                        .iter()
+                        .filter(|i| i.vault)
+                        .map(|a| (**a).clone()),
+                );
             }
             dedupe_history(all)
         } else {
             let mut all = decoded.items;
-            all.extend(self.history.read().clone());
+            all.extend(self.get_history());
             dedupe_history(all)
         };
 
@@ -240,7 +253,7 @@ impl AppState {
         *self.ignored_regexes.write() = compile_ignored_regexes(&decoded.settings.ignored_patterns);
         *self.settings.write() = decoded.settings;
 
-        let (_, delta) = self.apply_retention_and_sync(merged);
+        let (_, delta) = self.apply_retention_and_sync(merged.into_iter().map(Arc::new).collect());
         Ok(ImportHistoryResult { delta, imported })
     }
 }

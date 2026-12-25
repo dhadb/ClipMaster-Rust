@@ -99,6 +99,7 @@ export const clipmasterAPI = {
     idleMinutes: number
     lockOnSessionLock: boolean
     vaultOnly: boolean
+    vaultAllowWindowsHello?: boolean
   }) =>
     invoke<AppLockStatus>('configure_app_lock', {
       enabled: opts.enabled,
@@ -107,6 +108,7 @@ export const clipmasterAPI = {
       idleMinutes: opts.idleMinutes,
       lockOnSessionLock: opts.lockOnSessionLock,
       vaultOnly: opts.vaultOnly,
+      vaultAllowWindowsHello: opts.vaultAllowWindowsHello ?? false,
     }),
   lockAppNow: () => invoke<AppLockStatus>('lock_app_now'),
   unlockApp: (method: 'windows-hello' | 'pin', pin?: string) =>

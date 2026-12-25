@@ -45,6 +45,8 @@ export interface ClipboardItem {
   workspace?: string
   workspaceManual?: boolean
   sourceApplication?: string
+  sourceUrl?: string
+  sourceWindowTitle?: string
   imagePath?: string
   files?: string[]
   tags?: string[]
@@ -158,6 +160,8 @@ export interface CopyRule {
   name: string
   enabled: boolean
   appPattern: string
+  domainPattern?: string
+  windowTitlePattern?: string
   itemType: string
   contentRegex: string
   addTags: string[]
@@ -223,6 +227,9 @@ export interface AppLockStatus {
   vaultOnly: boolean
   idleMinutes: number
   lockOnSessionLock: boolean
+  vaultCryptoActive?: boolean
+  vaultAllowWindowsHello?: boolean
+  vaultRequiresPinUnlock?: boolean
 }
 
 export interface SyncDeviceInfo {
@@ -284,6 +291,8 @@ export interface Settings {
   ignoreSensitive: boolean
   sensitiveRules: SensitiveContentRules
   blockedApplications: string[]
+  blockedDomains?: string[]
+  blockedWindowTitles?: string[]
   ignoredPatterns: string[]
   hideAfterCopy: boolean
   quickPaste: boolean
@@ -298,6 +307,7 @@ export interface Settings {
   appLockIdleMinutes: number
   appLockOnSessionLock: boolean
   appLockVaultOnly: boolean
+  vaultAllowWindowsHello?: boolean
   autoCheckUpdates: boolean
   updateCheckIntervalHours: number
   vibrancyEnabled: boolean
@@ -486,6 +496,7 @@ export interface ForegroundTarget {
   workspace: string
   capturedAt: number
   isElevated?: boolean
+  windowTitle?: string
 }
 
 export interface OcrStatus {

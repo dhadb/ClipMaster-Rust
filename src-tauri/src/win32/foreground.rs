@@ -17,8 +17,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, TranslateMessage,
-    EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowTextW, GetWindowThreadProcessId,
+    TranslateMessage, EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +32,8 @@ pub struct ForegroundTarget {
     pub captured_at: i64,
     #[serde(default)]
     pub is_elevated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
 }
 
 fn friendly_workspace_name(app_key: &str, raw_name: &str) -> String {
@@ -173,6 +175,33 @@ fn query_process_info(pid: u32) -> Option<(String, bool)> {
     }
 }
 
+pub fn sanitize_window_title(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if (c as u32) < 0x20 { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+#[cfg(windows)]
+fn query_window_title(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let mut buf = [0u16; 512];
+        let len = GetWindowTextW(hwnd, &mut buf);
+        if len <= 0 {
+            return None;
+        }
+        let raw = String::from_utf16_lossy(&buf[..len as usize]);
+        sanitize_window_title(&raw)
+    }
+}
+
 #[cfg(windows)]
 pub fn sample_foreground_hwnd(hwnd: HWND) -> Option<ForegroundTarget> {
     if hwnd.0.is_null() {
@@ -186,6 +215,7 @@ pub fn sample_foreground_hwnd(hwnd: HWND) -> Option<ForegroundTarget> {
         return None;
     }
     let (process_name, is_elevated) = query_process_info(pid)?;
+    let window_title = query_window_title(hwnd);
     let application_key = process_name.to_lowercase();
     let workspace = friendly_workspace_name(&application_key, &process_name);
     let now = chrono::Utc::now().timestamp_millis();
@@ -197,6 +227,7 @@ pub fn sample_foreground_hwnd(hwnd: HWND) -> Option<ForegroundTarget> {
         workspace,
         captured_at: now,
         is_elevated,
+        window_title,
     })
 }
 

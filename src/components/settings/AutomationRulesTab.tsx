@@ -63,6 +63,8 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
   // Copy-time auto rule form
   const [ruleName, setRuleName] = useState('')
   const [ruleApp, setRuleApp] = useState('')
+  const [ruleDomain, setRuleDomain] = useState('')
+  const [ruleTitle, setRuleTitle] = useState('')
   const [ruleType, setRuleType] = useState('any')
   const [ruleRegex, setRuleRegex] = useState('')
   const [ruleTags, setRuleTags] = useState('')
@@ -113,9 +115,15 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
   const addCopyRule = async () => {
     const name = ruleName.trim()
     if (!name) return
-    if (!ruleApp.trim() && ruleType === 'any' && !ruleRegex.trim()) {
+    if (
+      !ruleApp.trim() &&
+      !ruleDomain.trim() &&
+      !ruleTitle.trim() &&
+      ruleType === 'any' &&
+      !ruleRegex.trim()
+    ) {
       notify(
-        tx('请至少填写应用匹配、内容类型或正则条件之一', 'Specify at least one matcher'),
+        tx('请至少填写应用、域名、标题、内容类型或正则条件之一', 'Specify at least one matcher'),
         'warning',
       )
       return
@@ -133,6 +141,13 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
         .trim()
         .toLowerCase()
         .replace(/\.exe$/, ''),
+      domainPattern: ruleDomain
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .split(/[/?#]/)[0]
+        .replace(/^\*\./, ''),
+      windowTitlePattern: ruleTitle.trim(),
       itemType: ruleType === 'any' ? '' : ruleType,
       contentRegex: ruleRegex.trim(),
       addTags: ruleTags
@@ -149,6 +164,8 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
     patch({ copyRules: [...copyRules, next] })
     setRuleName('')
     setRuleApp('')
+    setRuleDomain('')
+    setRuleTitle('')
     setRuleRegex('')
     setRuleTags('')
     setRuleWorkspace('')
@@ -252,6 +269,10 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
                     />
                     <span className="font-medium text-foreground">{rule.name}</span>
                     {rule.appPattern && <Badge variant="subtle">{rule.appPattern}</Badge>}
+                    {rule.domainPattern && <Badge variant="subtle">{rule.domainPattern}</Badge>}
+                    {rule.windowTitlePattern && (
+                      <Badge variant="subtle">{rule.windowTitlePattern}</Badge>
+                    )}
                     {rule.itemType && <Badge variant="subtle">{rule.itemType}</Badge>}
                     {rule.transformId && <Badge variant="accent">{rule.transformId}</Badge>}
                     {rule.moveToVault && <Badge variant="warning">Vault</Badge>}
@@ -284,6 +305,18 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
               onChange={(e) => setRuleApp(e.target.value)}
               placeholder={tx('来源应用（可选，如 chrome / code）', 'Source app (optional)')}
               className="h-8 font-mono text-[11.5px]"
+            />
+            <Input
+              value={ruleDomain}
+              onChange={(e) => setRuleDomain(e.target.value)}
+              placeholder={tx('网页域名（可选，如 github.com）', 'Domain (optional)')}
+              className="h-8 font-mono text-[11.5px]"
+            />
+            <Input
+              value={ruleTitle}
+              onChange={(e) => setRuleTitle(e.target.value)}
+              placeholder={tx('窗口标题关键词（可选）', 'Window title keyword (optional)')}
+              className="h-8 text-[12px]"
             />
             <Select value={ruleType} onValueChange={setRuleType}>
               <SelectTrigger className="h-8">
