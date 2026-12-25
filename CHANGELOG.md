@@ -9,13 +9,31 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-25
+
 ### Added / 新增
-- CI 流水线（前端 typecheck / 测试 / 构建，Rust fmt / clippy / 测试，版本一致性检查，依赖审计）。
-  CI pipeline (frontend typecheck/test/build, Rust fmt/clippy/test, version consistency, dependency audit).
-- 基于标签触发的发布构建与版本一致性校验。
-  Tag-triggered release builds with version consistency verification.
-- Dependabot 自动依赖更新配置。
-  Dependabot configuration for npm, cargo and GitHub Actions.
+- 日志脱敏，崩溃负载脱敏后截断；日志文件按大小轮转并限制保留数量。
+  Redact and truncate panic payloads; scrub secrets from logs; rotate log files by size with a retention cap.
+- 诊断信息导出（脱敏诊断包）与托盘菜单国际化。
+  Redacted diagnostics bundle export and tray menu i18n.
+- 前端错误边界与代码分包（图表库独立成块）。
+  Frontend error boundary and bundle code-splitting (charts isolated into their own chunk).
+- 保留策略/去重/分类等单元测试、jsdom 冒烟流程与 Windows 原生剪贴板/DPAPI 端到端测试。
+  Unit tests (retention/dedupe/classification), a jsdom smoke flow, and Windows-native E2E for clipboard and DPAPI.
+
+### Changed / 变更
+- 升级 `parking_lot` 0.13、`aes-gcm` 0.11、`ureq` 3（更新检查改用 rustls/aws-lc-rs）。
+  Upgrade parking_lot 0.13, aes-gcm 0.11 and ureq 3 (update checker on rustls/aws-lc-rs).
+
+### CI / 构建
+- CI 流水线：前端 typecheck/测试/构建 + lint/格式/覆盖率/包体预算，Rust fmt/clippy/测试 + 行覆盖率门槛，版本一致性检查，依赖审计（cargo audit / cargo deny / pnpm audit）。
+  CI: frontend typecheck/test/build + lint/format/coverage/bundle-budget, Rust fmt/clippy/test + line-coverage floor, version consistency, dependency audit (cargo audit / cargo deny / pnpm audit).
+- 标签触发的发布构建会创建草稿 Release（需人工发布），并启用 `main` 分支保护（PR + 必需检查）。
+  Tag-triggered release builds create a draft GitHub release (published manually), and `main` is branch-protected (PR + required checks).
+
+### Deferred / 暂缓
+- TypeScript 7：与 `typescript-eslint` 不兼容，暂缓升级。
+  TypeScript 7: incompatible with typescript-eslint; deferred.
 
 ## [2.1.2] - 2026-12-24
 
@@ -65,7 +83,8 @@ All notable changes to this project are documented here. The format is based on
 - ClipMaster Rust 首个版本：Rust + Tauri v2 + Win32 原生 API + SQLite WAL 加密引擎的本地优先剪贴板管理器。
   Initial release of ClipMaster Rust: a local-first clipboard manager built with Rust + Tauri v2, native Win32 APIs and an encrypted SQLite WAL engine.
 
-[Unreleased]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.2...HEAD
+[Unreleased]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.3...HEAD
+[2.1.3]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.0.0...v2.1.0
