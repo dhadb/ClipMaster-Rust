@@ -61,20 +61,42 @@ function renderMarkdownProse(md: string, isLight: boolean): React.ReactNode {
         i++
       }
       nodes.push(
-        <CodeBlock key={`code-${i}`} code={codeLines.join('\n')} language={lang} isLight={isLight} maxHeight={200} className="my-2" />,
+        <CodeBlock
+          key={`code-${i}`}
+          code={codeLines.join('\n')}
+          language={lang}
+          isLight={isLight}
+          maxHeight={200}
+          className="my-2"
+        />,
       )
       i++
       continue
     }
     if (line.startsWith('### ')) {
-      nodes.push(<h4 key={i} className="mt-3 mb-1 text-[13px] font-semibold text-foreground">{line.slice(4)}</h4>)
+      nodes.push(
+        <h4 key={i} className="mt-3 mb-1 text-[13px] font-semibold text-foreground">
+          {line.slice(4)}
+        </h4>,
+      )
     } else if (line.startsWith('## ')) {
-      nodes.push(<h3 key={i} className="mt-3 mb-1 text-[14px] font-semibold text-foreground">{line.slice(3)}</h3>)
+      nodes.push(
+        <h3 key={i} className="mt-3 mb-1 text-[14px] font-semibold text-foreground">
+          {line.slice(3)}
+        </h3>,
+      )
     } else if (line.startsWith('# ')) {
-      nodes.push(<h2 key={i} className="mt-2 mb-1.5 text-[15.5px] font-bold tracking-tight text-foreground">{line.slice(2)}</h2>)
+      nodes.push(
+        <h2 key={i} className="mt-2 mb-1.5 text-[15.5px] font-bold tracking-tight text-foreground">
+          {line.slice(2)}
+        </h2>,
+      )
     } else if (line.startsWith('> ')) {
       nodes.push(
-        <blockquote key={i} className="my-1.5 border-l-2 border-primary/50 pl-3 text-[12.5px] italic text-muted-foreground">
+        <blockquote
+          key={i}
+          className="my-1.5 border-l-2 border-primary/50 pl-3 text-[12.5px] italic text-muted-foreground"
+        >
           {line.slice(2)}
         </blockquote>,
       )
@@ -101,7 +123,12 @@ function renderMarkdownProse(md: string, isLight: boolean): React.ReactNode {
 function getFileExt(path: string): string {
   const name = path.split(/[\\/]/).pop() || ''
   const dot = name.lastIndexOf('.')
-  return dot > 0 ? name.slice(dot + 1).toUpperCase().slice(0, 5) : 'FILE'
+  return dot > 0
+    ? name
+        .slice(dot + 1)
+        .toUpperCase()
+        .slice(0, 5)
+    : 'FILE'
 }
 
 const ClipboardInspector: React.FC = memo(() => {
@@ -126,8 +153,13 @@ const ClipboardInspector: React.FC = memo(() => {
   const { t, typeLabel, language } = useI18n()
   const tx = useTx()
 
-  const item = useMemo(() => history.find((e) => e.id === selectedId) ?? null, [history, selectedId])
-  const isLight = isLightTheme(resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches))
+  const item = useMemo(
+    () => history.find((e) => e.id === selectedId) ?? null,
+    [history, selectedId],
+  )
+  const isLight = isLightTheme(
+    resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches),
+  )
 
   const [editing, setEditing] = useState(false)
   const [draftContent, setDraftContent] = useState('')
@@ -144,7 +176,10 @@ const ClipboardInspector: React.FC = memo(() => {
     setImgInfo(null)
     setFlashFormat(null)
     if (item?.type === 'image' && item.imagePath && isTauriRuntime()) {
-      void clipmasterAPI.getImageInfo(item.imagePath).then((info) => setImgInfo(info)).catch(() => {})
+      void clipmasterAPI
+        .getImageInfo(item.imagePath)
+        .then((info) => setImgInfo(info))
+        .catch(() => {})
     }
   }, [item?.id, item?.content, item?.workspace, item?.type, item?.imagePath])
 
@@ -334,7 +369,12 @@ const ClipboardInspector: React.FC = memo(() => {
             </Button>
           </ActionTooltip>
           <ActionTooltip label={tx('放大速览', 'Quick Look')} shortcut="Space">
-            <Button type="button" variant="ghost" size="icon-xs" onClick={() => setQuickLookId(item.id)}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setQuickLookId(item.id)}
+            >
               <Maximize2 className="h-3.5 w-3.5" />
             </Button>
           </ActionTooltip>
@@ -364,370 +404,394 @@ const ClipboardInspector: React.FC = memo(() => {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.1, ease: 'easeOut' }}
         >
-            {editing ? (
-              <div className="space-y-2.5">
-                <Textarea
-                  value={draftContent}
-                  onChange={(e) => setDraftContent(e.target.value)}
-                  rows={9}
-                  className="font-mono text-[12px] leading-relaxed"
+          {editing ? (
+            <div className="space-y-2.5">
+              <Textarea
+                value={draftContent}
+                onChange={(e) => setDraftContent(e.target.value)}
+                rows={9}
+                className="font-mono text-[12px] leading-relaxed"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
+                  {t('inspector.cancelEdit')}
+                </Button>
+                <Button type="button" variant="primary" size="sm" onClick={() => void saveEdit()}>
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{t('inspector.saveEdit')}</span>
+                </Button>
+              </div>
+            </div>
+          ) : colorInfo ? (
+            /* ---- Color Studio ---- */
+            <div className="space-y-3">
+              <div
+                className="relative flex h-28 flex-col justify-between rounded-xl p-3.5 ring-1 ring-inset ring-white/15"
+                style={{ background: colorInfo.hex }}
+              >
+                <div className="flex items-center justify-between text-[10.5px] font-medium">
+                  <span
+                    className="rounded px-1.5 py-0.5 backdrop-blur-sm"
+                    style={{
+                      background: 'rgba(0,0,0,0.28)',
+                      color: '#ffffff',
+                    }}
+                  >
+                    W {colorInfo.contrastWhite}:1 ({wcagBadge(colorInfo.contrastWhite)})
+                  </span>
+                  <span
+                    className="rounded px-1.5 py-0.5 backdrop-blur-sm"
+                    style={{
+                      background: 'rgba(255,255,255,0.32)',
+                      color: '#09090b',
+                    }}
+                  >
+                    B {colorInfo.contrastBlack}:1 ({wcagBadge(colorInfo.contrastBlack)})
+                  </span>
+                </div>
+                <div className="flex items-end justify-between">
+                  <span
+                    className="font-mono text-[15px] font-bold tracking-tight"
+                    style={{ color: colorInfo.bestTextOnBg }}
+                  >
+                    {colorInfo.hex}
+                  </span>
+                </div>
+              </div>
+
+              {/* 5-shade tonal strip */}
+              <div className="grid grid-cols-5 gap-1 overflow-hidden rounded-lg">
+                {colorInfo.shades.map((shade, idx) => (
+                  <button
+                    key={`${shade}-${idx}`}
+                    type="button"
+                    onClick={() =>
+                      copyRawAndFlash(shade, tx(`已复制 ${shade}`, `Copied ${shade}`), shade)
+                    }
+                    className="h-6 transition-transform hover:scale-105"
+                    style={{ background: shade }}
+                    title={shade}
+                  />
+                ))}
+              </div>
+
+              <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-foreground/[0.02]">
+                {[
+                  { label: 'HEX', value: colorInfo.hex },
+                  { label: 'RGB', value: colorInfo.rgb },
+                  { label: 'HSL', value: colorInfo.hsl },
+                ].map((fmt) => (
+                  <button
+                    key={fmt.label}
+                    type="button"
+                    onClick={() =>
+                      copyRawAndFlash(
+                        fmt.value,
+                        tx(`已复制 ${fmt.value}`, `Copied ${fmt.value}`),
+                        fmt.label,
+                      )
+                    }
+                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-foreground/[0.04]"
+                  >
+                    <span className="text-[11px] font-semibold text-muted-foreground">
+                      {fmt.label}
+                    </span>
+                    <span className="flex items-center gap-1.5 font-mono text-[11.5px] text-foreground truncate">
+                      <span>{fmt.value}</span>
+                      {flashFormat === fmt.label ? (
+                        <Check className="h-3.5 w-3.5 text-success shrink-0" />
+                      ) : (
+                        <Copy className="h-3 w-3 text-muted-foreground/60 shrink-0" />
+                      )}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : item.type === 'image' ? (
+            /* ---- Image Canvas ---- */
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setQuickLookId(item.id)}
+                className="checkerboard-bg flex w-full items-center justify-center overflow-hidden rounded-lg border border-border p-3 transition-opacity hover:opacity-95"
+                title={tx('点击放大预览', 'Click to zoom')}
+              >
+                <ImagePreview
+                  imagePath={item.imagePath}
+                  size="detail"
+                  className="max-h-56 w-auto shadow-sm"
                 />
-                <div className="flex items-center justify-end gap-2">
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
-                    {t('inspector.cancelEdit')}
+              </button>
+              <div className="flex items-center justify-between gap-2">
+                {imgInfo ? (
+                  <Badge variant="subtle">
+                    {imgInfo.width} × {imgInfo.height} · {formatBytes(imgInfo.bytes)}
+                  </Badge>
+                ) : (
+                  <span />
+                )}
+                {item.imagePath && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => {
+                      void clipmasterAPI.saveImageAs(item.imagePath!).then((ok) => {
+                        if (ok) notify(tx('图片已保存', 'Image saved'), 'success')
+                      })
+                    }}
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>{t('item.saveImage')}</span>
                   </Button>
-                  <Button type="button" variant="primary" size="sm" onClick={() => void saveEdit()}>
-                    <Save className="h-3.5 w-3.5" />
-                    <span>{t('inspector.saveEdit')}</span>
-                  </Button>
-                </div>
+                )}
               </div>
-            ) : colorInfo ? (
-              /* ---- Color Studio ---- */
-              <div className="space-y-3">
-                <div
-                  className="relative flex h-28 flex-col justify-between rounded-xl p-3.5 ring-1 ring-inset ring-white/15"
-                  style={{ background: colorInfo.hex }}
-                >
-                  <div className="flex items-center justify-between text-[10.5px] font-medium">
-                    <span
-                      className="rounded px-1.5 py-0.5 backdrop-blur-sm"
-                      style={{
-                        background: 'rgba(0,0,0,0.28)',
-                        color: '#ffffff',
-                      }}
-                    >
-                      W {colorInfo.contrastWhite}:1 ({wcagBadge(colorInfo.contrastWhite)})
-                    </span>
-                    <span
-                      className="rounded px-1.5 py-0.5 backdrop-blur-sm"
-                      style={{
-                        background: 'rgba(255,255,255,0.32)',
-                        color: '#09090b',
-                      }}
-                    >
-                      B {colorInfo.contrastBlack}:1 ({wcagBadge(colorInfo.contrastBlack)})
-                    </span>
-                  </div>
-                  <div className="flex items-end justify-between">
-                    <span className="font-mono text-[15px] font-bold tracking-tight" style={{ color: colorInfo.bestTextOnBg }}>
-                      {colorInfo.hex}
-                    </span>
-                  </div>
-                </div>
 
-                {/* 5-shade tonal strip */}
-                <div className="grid grid-cols-5 gap-1 overflow-hidden rounded-lg">
-                  {colorInfo.shades.map((shade, idx) => (
-                    <button
-                      key={`${shade}-${idx}`}
-                      type="button"
-                      onClick={() => copyRawAndFlash(shade, tx(`已复制 ${shade}`, `Copied ${shade}`), shade)}
-                      className="h-6 transition-transform hover:scale-105"
-                      style={{ background: shade }}
-                      title={shade}
-                    />
-                  ))}
-                </div>
-
-                <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-foreground/[0.02]">
-                  {[
-                    { label: 'HEX', value: colorInfo.hex },
-                    { label: 'RGB', value: colorInfo.rgb },
-                    { label: 'HSL', value: colorInfo.hsl },
-                  ].map((fmt) => (
-                    <button
-                      key={fmt.label}
-                      type="button"
-                      onClick={() =>
-                        copyRawAndFlash(fmt.value, tx(`已复制 ${fmt.value}`, `Copied ${fmt.value}`), fmt.label)
-                      }
-                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-foreground/[0.04]"
-                    >
-                      <span className="text-[11px] font-semibold text-muted-foreground">{fmt.label}</span>
-                      <span className="flex items-center gap-1.5 font-mono text-[11.5px] text-foreground truncate">
-                        <span>{fmt.value}</span>
-                        {flashFormat === fmt.label ? (
-                          <Check className="h-3.5 w-3.5 text-success shrink-0" />
-                        ) : (
-                          <Copy className="h-3 w-3 text-muted-foreground/60 shrink-0" />
-                        )}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : item.type === 'image' ? (
-              /* ---- Image Canvas ---- */
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={() => setQuickLookId(item.id)}
-                  className="checkerboard-bg flex w-full items-center justify-center overflow-hidden rounded-lg border border-border p-3 transition-opacity hover:opacity-95"
-                  title={tx('点击放大预览', 'Click to zoom')}
-                >
-                  <ImagePreview imagePath={item.imagePath} size="detail" className="max-h-56 w-auto shadow-sm" />
-                </button>
+              {/* Offline Windows OCR Text Panel */}
+              <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  {imgInfo ? (
-                    <Badge variant="subtle">
-                      {imgInfo.width} × {imgInfo.height} · {formatBytes(imgInfo.bytes)}
-                    </Badge>
-                  ) : (
-                    <span />
-                  )}
-                  {item.imagePath && (
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-success">
+                    <ScanText className="h-3.5 w-3.5" />
+                    <span>{tx('图中文字 (离线 OCR)', 'Image Text (Offline OCR)')}</span>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {item.ocrText?.trim() && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                          copyRawAndFlash(item.ocrText!, tx('已复制图中文字', 'Copied OCR text'))
+                        }
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>{tx('复制文字', 'Copy')}</span>
+                      </Button>
+                    )}
                     <Button
                       type="button"
-                      variant="secondary"
-                      size="xs"
+                      variant="ghost"
+                      size="icon-xs"
+                      title={tx('重新识别图中文字', 'Re-run OCR')}
                       onClick={() => {
-                        void clipmasterAPI.saveImageAs(item.imagePath!).then((ok) => {
-                          if (ok) notify(tx('图片已保存', 'Image saved'), 'success')
-                        })
+                        if (!isTauriRuntime()) return
+                        void clipmasterAPI
+                          .runOcrForItem(item.id)
+                          .then((ocrText: string) => {
+                            notify(
+                              ocrText.trim()
+                                ? tx('OCR 识别完成', 'OCR completed')
+                                : tx('未在图片中识别到文字', 'No text detected in image'),
+                              'success',
+                            )
+                          })
+                          .catch((err: unknown) => notify(`OCR 失败: ${String(err)}`, 'danger'))
                       }}
                     >
-                      <Download className="h-3 w-3" />
-                      <span>{t('item.saveImage')}</span>
+                      <RefreshCw className="h-3 w-3" />
                     </Button>
-                  )}
+                  </div>
                 </div>
-
-                {/* Offline Windows OCR Text Panel */}
-                <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-success">
-                      <ScanText className="h-3.5 w-3.5" />
-                      <span>{tx('图中文字 (离线 OCR)', 'Image Text (Offline OCR)')}</span>
+                {item.ocrText?.trim() ? (
+                  <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words font-sans text-[11.5px] leading-relaxed text-foreground selectable-text">
+                    {item.ocrText}
+                  </pre>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    {tx(
+                      '暂无提取文字，点击右侧刷新按钮立即识别',
+                      'No text extracted yet. Click refresh to scan.',
+                    )}
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : item.type === 'file-list' && item.files?.length ? (
+            /* ---- File List ---- */
+            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-foreground/[0.02]">
+              {item.files.map((fp) => {
+                const name = fp.split(/[\\/]/).pop() || fp
+                const ext = getFileExt(fp)
+                return (
+                  <div key={fp} className="flex items-center justify-between gap-2.5 px-3 py-2">
+                    <span className="rounded bg-foreground/[0.07] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-muted-foreground shrink-0">
+                      {ext}
                     </span>
-                    <div className="flex items-center gap-1">
-                      {item.ocrText?.trim() && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="xs"
-                          onClick={() =>
-                            copyRawAndFlash(item.ocrText!, tx('已复制图中文字', 'Copied OCR text'))
-                          }
-                        >
-                          <Copy className="h-3 w-3" />
-                          <span>{tx('复制文字', 'Copy')}</span>
-                        </Button>
-                      )}
+                    <div className="flex-1 min-w-0">
+                      <div className="truncate text-[12.5px] font-medium text-foreground">
+                        {name}
+                      </div>
+                      <div className="truncate font-mono text-[10.5px] text-muted-foreground">
+                        {fp}
+                      </div>
+                    </div>
+                    <ActionTooltip label={t('item.showInFolder')}>
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon-xs"
-                        title={tx('重新识别图中文字', 'Re-run OCR')}
-                        onClick={() => {
-                          if (!isTauriRuntime()) return
-                          void clipmasterAPI
-                            .runOcrForItem(item.id)
-                            .then((ocrText: string) => {
-                              notify(
-                                ocrText.trim()
-                                  ? tx('OCR 识别完成', 'OCR completed')
-                                  : tx('未在图片中识别到文字', 'No text detected in image'),
-                                'success',
-                              )
-                            })
-                            .catch((err: unknown) => notify(`OCR 失败: ${String(err)}`, 'danger'))
-                        }}
+                        onClick={() => isTauriRuntime() && void clipmasterAPI.showFileInFolder(fp)}
                       >
-                        <RefreshCw className="h-3 w-3" />
+                        <FolderOpen className="h-3.5 w-3.5" />
                       </Button>
-                    </div>
+                    </ActionTooltip>
                   </div>
-                  {item.ocrText?.trim() ? (
-                    <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words font-sans text-[11.5px] leading-relaxed text-foreground selectable-text">
-                      {item.ocrText}
-                    </pre>
-                  ) : (
-                    <p className="text-[11px] text-muted-foreground">
-                      {tx('暂无提取文字，点击右侧刷新按钮立即识别', 'No text extracted yet. Click refresh to scan.')}
-                    </p>
-                  )}
-                </div>
-              </div>
-            ) : item.type === 'file-list' && item.files?.length ? (
-              /* ---- File List ---- */
-              <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-foreground/[0.02]">
-                {item.files.map((fp) => {
-                  const name = fp.split(/[\\/]/).pop() || fp
-                  const ext = getFileExt(fp)
-                  return (
-                    <div key={fp} className="flex items-center justify-between gap-2.5 px-3 py-2">
-                      <span className="rounded bg-foreground/[0.07] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-muted-foreground shrink-0">
-                        {ext}
-                      </span>
-                      <div className="flex-1 min-w-0">
-                        <div className="truncate text-[12.5px] font-medium text-foreground">{name}</div>
-                        <div className="truncate font-mono text-[10.5px] text-muted-foreground">{fp}</div>
-                      </div>
-                      <ActionTooltip label={t('item.showInFolder')}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          onClick={() => isTauriRuntime() && void clipmasterAPI.showFileInFolder(fp)}
-                        >
-                          <FolderOpen className="h-3.5 w-3.5" />
-                        </Button>
-                      </ActionTooltip>
-                    </div>
-                  )
-                })}
-              </div>
-            ) : item.type === 'code' || item.type === 'json' ? (
-              /* ---- Syntax Highlighted Code / JSON ---- */
-              <CodeBlock
-                code={prettyJson ?? item.content}
-                itemType={item.type}
-                isLight={isLight}
-                maxHeight={280}
-                onCopy={(text) => copyRawAndFlash(text, t('toast.copied'))}
-                headerExtra={
-                  item.type === 'json' && prettyJson ? (
-                    <div className="flex items-center gap-0.5 mr-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          copyRawAndFlash(
-                            prettyJson,
-                            tx('已复制格式化 JSON', 'Copied formatted JSON'),
-                          )
+                )
+              })}
+            </div>
+          ) : item.type === 'code' || item.type === 'json' ? (
+            /* ---- Syntax Highlighted Code / JSON ---- */
+            <CodeBlock
+              code={prettyJson ?? item.content}
+              itemType={item.type}
+              isLight={isLight}
+              maxHeight={280}
+              onCopy={(text) => copyRawAndFlash(text, t('toast.copied'))}
+              headerExtra={
+                item.type === 'json' && prettyJson ? (
+                  <div className="flex items-center gap-0.5 mr-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyRawAndFlash(
+                          prettyJson,
+                          tx('已复制格式化 JSON', 'Copied formatted JSON'),
+                        )
+                      }
+                      className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                    >
+                      <Code2 className="h-3 w-3" />
+                      <span>{tx('格式化', 'Format')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          const min = JSON.stringify(JSON.parse(item.content))
+                          copyRawAndFlash(min, tx('已复制压缩 JSON', 'Copied minified JSON'))
+                        } catch {
+                          // ignore
                         }
-                        className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-                      >
-                        <Code2 className="h-3 w-3" />
-                        <span>{tx('格式化', 'Format')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          try {
-                            const min = JSON.stringify(JSON.parse(item.content))
-                            copyRawAndFlash(min, tx('已复制压缩 JSON', 'Copied minified JSON'))
-                          } catch {
-                            // ignore
-                          }
-                        }}
-                        className="inline-flex h-6 items-center rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-                      >
-                        {tx('压缩', 'Minify')}
-                      </button>
-                    </div>
-                  ) : undefined
-                }
-              />
-            ) : item.type === 'link' ? (
-              /* ---- Structured Link Card ---- */
-              <div className="space-y-2.5">
-                <div className="rounded-lg border border-border bg-foreground/[0.02] p-3.5 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/12 text-primary shrink-0">
-                      <Globe className="h-3.5 w-3.5" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-semibold text-foreground">
-                        {domain || tx('网页链接', 'Web Link')}
-                      </div>
-                      {hasTrackers && (
-                        <div className="text-[11px] text-success">
-                          {tx('检测到可净化的追踪参数', 'Tracking parameters detected')}
-                        </div>
-                      )}
-                    </div>
+                      }}
+                      className="inline-flex h-6 items-center rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+                    >
+                      {tx('压缩', 'Minify')}
+                    </button>
                   </div>
-                  <p className="break-all font-mono text-[11.5px] leading-relaxed text-muted-foreground selectable-text">
-                    {item.content}
-                  </p>
-                </div>
-
+                ) : undefined
+              }
+            />
+          ) : item.type === 'link' ? (
+            /* ---- Structured Link Card ---- */
+            <div className="space-y-2.5">
+              <div className="rounded-lg border border-border bg-foreground/[0.02] p-3.5 space-y-2">
                 <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    className="flex-1"
-                    onClick={() => isTauriRuntime() && void clipmasterAPI.openExternalUrl(item.content)}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>{t('item.openLink')}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="flex-1"
-                    onClick={() => {
-                      const clean = cleanedUrl ?? item.content
-                      copyRawAndFlash(clean, tx('已复制净化链接', 'Copied clean URL'))
-                    }}
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>{t('item.cleanLink')}</span>
-                  </Button>
+                  <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/12 text-primary shrink-0">
+                    <Globe className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-semibold text-foreground">
+                      {domain || tx('网页链接', 'Web Link')}
+                    </div>
+                    {hasTrackers && (
+                      <div className="text-[11px] text-success">
+                        {tx('检测到可净化的追踪参数', 'Tracking parameters detected')}
+                      </div>
+                    )}
+                  </div>
                 </div>
+                <p className="break-all font-mono text-[11.5px] leading-relaxed text-muted-foreground selectable-text">
+                  {item.content}
+                </p>
               </div>
-            ) : isOtp ? (
-              /* ---- Verification Code (OTP) Card ---- */
-              <div className="rounded-lg border border-border bg-foreground/[0.025] p-4 text-center space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  {t('item.verification')}
-                </div>
-                <div className="font-mono text-[26px] font-bold tracking-[0.22em] text-foreground selectable-text">
-                  {item.content.trim()}
-                </div>
+
+              <div className="flex items-center gap-2">
                 <Button
                   type="button"
                   variant="secondary"
-                  size="xs"
-                  onClick={() => copyRawAndFlash(item.content.trim(), t('toast.copied'))}
+                  size="sm"
+                  className="flex-1"
+                  onClick={() =>
+                    isTauriRuntime() && void clipmasterAPI.openExternalUrl(item.content)
+                  }
                 >
-                  <Copy className="h-3 w-3" />
-                  <span>{t('item.copy')}</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>{t('item.openLink')}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="flex-1"
+                  onClick={() => {
+                    const clean = cleanedUrl ?? item.content
+                    copyRawAndFlash(clean, tx('已复制净化链接', 'Copied clean URL'))
+                  }}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t('item.cleanLink')}</span>
                 </Button>
               </div>
-            ) : item.type === 'markdown' ? (
-              /* ---- Markdown Studio ---- */
-              <div className="space-y-2">
-                <div className="inline-flex rounded-lg border border-border bg-foreground/[0.03] p-0.5">
-                  {(['preview', 'raw'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setMdMode(mode)}
-                      className={cn(
-                        'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
-                        mdMode === mode
-                          ? 'bg-elevated text-foreground shadow-sm'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {mode === 'preview' ? t('inspector.rendered') : t('inspector.raw')}
-                    </button>
-                  ))}
-                </div>
-                <div className="max-h-64 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3 selectable-text">
-                  {mdMode === 'preview' ? (
-                    <div>{renderMarkdownProse(item.content, isLight)}</div>
-                  ) : (
-                    <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-foreground">
-                      {item.content}
-                    </pre>
-                  )}
-                </div>
+            </div>
+          ) : isOtp ? (
+            /* ---- Verification Code (OTP) Card ---- */
+            <div className="rounded-lg border border-border bg-foreground/[0.025] p-4 text-center space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {t('item.verification')}
               </div>
-            ) : (
-              /* ---- Plain / Rich Text Viewer ---- */
-              <div className="max-h-64 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3.5 selectable-text">
-                <pre className="whitespace-pre-wrap break-words font-sans text-[12.5px] leading-[1.6] text-foreground">
-                  {item.content}
-                </pre>
+              <div className="font-mono text-[26px] font-bold tracking-[0.22em] text-foreground selectable-text">
+                {item.content.trim()}
               </div>
-            )}
-          </motion.div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => copyRawAndFlash(item.content.trim(), t('toast.copied'))}
+              >
+                <Copy className="h-3 w-3" />
+                <span>{t('item.copy')}</span>
+              </Button>
+            </div>
+          ) : item.type === 'markdown' ? (
+            /* ---- Markdown Studio ---- */
+            <div className="space-y-2">
+              <div className="inline-flex rounded-lg border border-border bg-foreground/[0.03] p-0.5">
+                {(['preview', 'raw'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setMdMode(mode)}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                      mdMode === mode
+                        ? 'bg-elevated text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {mode === 'preview' ? t('inspector.rendered') : t('inspector.raw')}
+                  </button>
+                ))}
+              </div>
+              <div className="max-h-64 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3 selectable-text">
+                {mdMode === 'preview' ? (
+                  <div>{renderMarkdownProse(item.content, isLight)}</div>
+                ) : (
+                  <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-foreground">
+                    {item.content}
+                  </pre>
+                )}
+              </div>
+            </div>
+          ) : (
+            /* ---- Plain / Rich Text Viewer ---- */
+            <div className="max-h-64 overflow-auto rounded-lg border border-border bg-foreground/[0.02] p-3.5 selectable-text">
+              <pre className="whitespace-pre-wrap break-words font-sans text-[12.5px] leading-[1.6] text-foreground">
+                {item.content}
+              </pre>
+            </div>
+          )}
+        </motion.div>
 
         <Separator />
 
@@ -794,11 +858,15 @@ const ClipboardInspector: React.FC = memo(() => {
         <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-[11.5px]">
           <div>
             <dt className="text-muted-foreground">{t('inspector.updated')}</dt>
-            <dd className="mt-0.5 font-medium text-foreground truncate">{formatter.format(item.timestamp)}</dd>
+            <dd className="mt-0.5 font-medium text-foreground truncate">
+              {formatter.format(item.timestamp)}
+            </dd>
           </div>
           <div>
             <dt className="text-muted-foreground">{t('inspector.created')}</dt>
-            <dd className="mt-0.5 font-medium text-foreground truncate">{formatter.format(item.firstTimestamp)}</dd>
+            <dd className="mt-0.5 font-medium text-foreground truncate">
+              {formatter.format(item.firstTimestamp)}
+            </dd>
           </div>
           <div>
             <dt className="text-muted-foreground">{t('inspector.copies')}</dt>
@@ -809,7 +877,9 @@ const ClipboardInspector: React.FC = memo(() => {
           {item.sourceApplication && (
             <div>
               <dt className="text-muted-foreground">{t('inspector.source')}</dt>
-              <dd className="mt-0.5 font-medium text-foreground truncate">{item.sourceApplication}</dd>
+              <dd className="mt-0.5 font-medium text-foreground truncate">
+                {item.sourceApplication}
+              </dd>
             </div>
           )}
           {item.type !== 'image' && (

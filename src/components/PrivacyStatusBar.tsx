@@ -39,7 +39,12 @@ const PrivacyStatusBar: React.FC = memo(() => {
   return (
     <footer className="h-8 px-3 flex items-center justify-between border-t border-border bg-sidebar app-sidebar text-[11px] text-muted-foreground shrink-0 select-none">
       <div className="flex items-center gap-2 min-w-0 whitespace-nowrap overflow-hidden">
-        <span className={cn('flex items-center gap-1.5 font-medium shrink-0', privacy.paused ? 'text-warning' : 'text-foreground/80')}>
+        <span
+          className={cn(
+            'flex items-center gap-1.5 font-medium shrink-0',
+            privacy.paused ? 'text-warning' : 'text-foreground/80',
+          )}
+        >
           <span
             className={cn(
               'h-1.5 w-1.5 rounded-full shrink-0',
@@ -50,7 +55,9 @@ const PrivacyStatusBar: React.FC = memo(() => {
         </span>
 
         <span className="opacity-40 shrink-0">·</span>
-        <span className="tabular-nums shrink-0">{t('search.totalCount', { count: historyLen })}</span>
+        <span className="tabular-nums shrink-0">
+          {t('search.totalCount', { count: historyLen })}
+        </span>
 
         {privacy.protectedToday > 0 && (
           <>
@@ -74,7 +81,10 @@ const PrivacyStatusBar: React.FC = memo(() => {
             'hidden sm:inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 transition-colors hover:bg-foreground/[0.06]',
             hotkeyStatus?.conflictMessage ? 'text-warning' : 'text-muted-foreground',
           )}
-          title={hotkeyStatus?.conflictMessage || `${tx('全局唤起快捷键', 'Global shortcut')}: ${displayHotkey}`}
+          title={
+            hotkeyStatus?.conflictMessage ||
+            `${tx('全局唤起快捷键', 'Global shortcut')}: ${displayHotkey}`
+          }
         >
           <Keyboard className="h-3 w-3" />
           <kbd className="kbd-key">{displayHotkey}</kbd>

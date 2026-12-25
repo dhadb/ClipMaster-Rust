@@ -28,7 +28,10 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
   className,
 }) => {
   const [copied, setCopied] = useState(false)
-  const resolvedLang = useMemo(() => language || detectCodeLanguage(code, itemType), [code, itemType, language])
+  const resolvedLang = useMemo(
+    () => language || detectCodeLanguage(code, itemType),
+    [code, itemType, language],
+  )
 
   const handleCopy = () => {
     if (onCopy) {
@@ -65,7 +68,11 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
       </div>
 
       <div className="overflow-auto p-3 selectable-text" style={{ maxHeight }}>
-        <Highlight theme={isLight ? themes.github : themes.vsDark} code={code} language={resolvedLang}>
+        <Highlight
+          theme={isLight ? themes.github : themes.vsDark}
+          code={code}
+          language={resolvedLang}
+        >
           {({ className: preClass, style, tokens, getLineProps, getTokenProps }) => (
             <pre
               className={cn(preClass, 'font-mono text-[11.5px] leading-[1.6] bg-transparent m-0')}

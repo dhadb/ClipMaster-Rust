@@ -99,49 +99,50 @@ function App() {
         return
       }
       try {
-        const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15] = await Promise.all([
-          clipmasterAPI.onHistoryUpdated((h) => mounted && setHistory(h)),
-          clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
-          clipmasterAPI.onPrivacyUpdated((p) => mounted && setPrivacy(p)),
-          clipmasterAPI.onStorageHealthChanged((sh) => mounted && setStorageHealth(sh)),
-          clipmasterAPI.onHotkeyStatusChanged((hk) => mounted && setHotkeyStatus(hk)),
-          clipmasterAPI.onWindowMode((m) => mounted && setViewMode(m)),
-          clipmasterAPI.onFocusSearch(() => {
-            if (!mounted) return
-            setActiveTab('history')
-            setViewMode('quick')
-            setTimeout(() => window.dispatchEvent(new Event('clipmaster-focus-search')), 20)
-          }),
-          clipmasterAPI.onShowSettings(() => {
-            if (!mounted) return
-            setViewMode('library')
-            setActiveTab('settings')
-          }),
-          clipmasterAPI.onActiveTargetChanged((target) => mounted && setActiveTarget(target)),
-          clipmasterAPI.onPasteQueueUpdated((q) => mounted && setPasteQueue(q)),
-          clipmasterAPI.onPasteQueueFinished(() => {
-            if (mounted) notify('连填队列已全部粘贴完成，自动退出监听', 'success')
-          }),
-          clipmasterAPI.onRedactorPasted((res) => {
-            if (mounted) {
-              notify(
-                res.totalRedactions > 0
-                  ? `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`
-                  : '未发现敏感信息，已直接粘贴',
-                'success',
-              )
-            }
-          }),
-          clipmasterAPI.onContextPasteApplied((notice) => {
-            if (mounted && notice.ruleLabel) notify(notice.ruleLabel, 'neutral')
-          }),
-          clipmasterAPI.onUpdateAvailable((info) => {
-            if (mounted) setUpdateInfo(info)
-          }),
-          clipmasterAPI.onUpdateDownloadProgress((progress) => {
-            if (mounted) setUpdateProgress(progress)
-          }),
-        ])
+        const [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15] =
+          await Promise.all([
+            clipmasterAPI.onHistoryUpdated((h) => mounted && setHistory(h)),
+            clipmasterAPI.onSettingsUpdated((s) => mounted && setSettings(s)),
+            clipmasterAPI.onPrivacyUpdated((p) => mounted && setPrivacy(p)),
+            clipmasterAPI.onStorageHealthChanged((sh) => mounted && setStorageHealth(sh)),
+            clipmasterAPI.onHotkeyStatusChanged((hk) => mounted && setHotkeyStatus(hk)),
+            clipmasterAPI.onWindowMode((m) => mounted && setViewMode(m)),
+            clipmasterAPI.onFocusSearch(() => {
+              if (!mounted) return
+              setActiveTab('history')
+              setViewMode('quick')
+              setTimeout(() => window.dispatchEvent(new Event('clipmaster-focus-search')), 20)
+            }),
+            clipmasterAPI.onShowSettings(() => {
+              if (!mounted) return
+              setViewMode('library')
+              setActiveTab('settings')
+            }),
+            clipmasterAPI.onActiveTargetChanged((target) => mounted && setActiveTarget(target)),
+            clipmasterAPI.onPasteQueueUpdated((q) => mounted && setPasteQueue(q)),
+            clipmasterAPI.onPasteQueueFinished(() => {
+              if (mounted) notify('连填队列已全部粘贴完成，自动退出监听', 'success')
+            }),
+            clipmasterAPI.onRedactorPasted((res) => {
+              if (mounted) {
+                notify(
+                  res.totalRedactions > 0
+                    ? `已脱敏 ${res.totalRedactions} 处敏感信息并粘贴`
+                    : '未发现敏感信息，已直接粘贴',
+                  'success',
+                )
+              }
+            }),
+            clipmasterAPI.onContextPasteApplied((notice) => {
+              if (mounted && notice.ruleLabel) notify(notice.ruleLabel, 'neutral')
+            }),
+            clipmasterAPI.onUpdateAvailable((info) => {
+              if (mounted) setUpdateInfo(info)
+            }),
+            clipmasterAPI.onUpdateDownloadProgress((progress) => {
+              if (mounted) setUpdateProgress(progress)
+            }),
+          ])
         unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15)
 
         const [hist, cfg, priv, health, hk, ver, target, pq, ocr] = await Promise.all([
@@ -202,7 +203,8 @@ function App() {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       const isEditing =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n' && !isEditing) {
         e.preventDefault()

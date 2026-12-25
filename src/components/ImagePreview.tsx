@@ -13,9 +13,16 @@ interface Props {
   alt?: string
 }
 
-const ImagePreview: React.FC<Props> = ({ imagePath, size = 'thumb', className = '', alt = 'Clipboard image' }) => {
+const ImagePreview: React.FC<Props> = ({
+  imagePath,
+  size = 'thumb',
+  className = '',
+  alt = 'Clipboard image',
+}) => {
   const cacheKey = imagePath ? `${size}:${imagePath}` : ''
-  const [src, setSrc] = useState<string | null>(() => (cacheKey ? imageCache.get(cacheKey) ?? null : null))
+  const [src, setSrc] = useState<string | null>(() =>
+    cacheKey ? (imageCache.get(cacheKey) ?? null) : null,
+  )
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
@@ -56,7 +63,12 @@ const ImagePreview: React.FC<Props> = ({ imagePath, size = 'thumb', className = 
 
   if (failed || !imagePath) {
     return (
-      <div className={cn('flex items-center justify-center rounded-md bg-muted/60 text-muted-foreground', className)}>
+      <div
+        className={cn(
+          'flex items-center justify-center rounded-md bg-muted/60 text-muted-foreground',
+          className,
+        )}
+      >
         <ImageIcon className={size === 'thumb' ? 'h-4 w-4' : 'h-6 w-6'} strokeWidth={1.5} />
       </div>
     )
@@ -66,7 +78,14 @@ const ImagePreview: React.FC<Props> = ({ imagePath, size = 'thumb', className = 
     return <div className={cn('animate-pulse rounded-md bg-muted/70', className)} />
   }
 
-  return <img src={src} alt={alt} draggable={false} className={cn('rounded-md object-contain', className)} />
+  return (
+    <img
+      src={src}
+      alt={alt}
+      draggable={false}
+      className={cn('rounded-md object-contain', className)}
+    />
+  )
 }
 
 export default ImagePreview

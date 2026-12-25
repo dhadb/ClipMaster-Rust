@@ -26,13 +26,43 @@ export const themeList: Array<{
   nameEn: string
   swatches: [string, string, string]
 }> = [
-  { id: 'dark', nameZh: '曜石暗黑', nameEn: 'Obsidian', swatches: ['#0d0e12', '#13141a', '#7c6ff7'] },
-  { id: 'graphite', nameZh: '石墨深灰', nameEn: 'Graphite', swatches: ['#141518', '#1a1b1f', '#8b7cf8'] },
-  { id: 'light', nameZh: '瓷白工作室', nameEn: 'Porcelain', swatches: ['#f3f4f6', '#ffffff', '#5b5ce6'] },
+  {
+    id: 'dark',
+    nameZh: '曜石暗黑',
+    nameEn: 'Obsidian',
+    swatches: ['#0d0e12', '#13141a', '#7c6ff7'],
+  },
+  {
+    id: 'graphite',
+    nameZh: '石墨深灰',
+    nameEn: 'Graphite',
+    swatches: ['#141518', '#1a1b1f', '#8b7cf8'],
+  },
+  {
+    id: 'light',
+    nameZh: '瓷白工作室',
+    nameEn: 'Porcelain',
+    swatches: ['#f3f4f6', '#ffffff', '#5b5ce6'],
+  },
   { id: 'ocean', nameZh: '深海幽蓝', nameEn: 'Ocean', swatches: ['#0a121d', '#0f1927', '#38bdf8'] },
-  { id: 'forest', nameZh: '森林松绿', nameEn: 'Forest', swatches: ['#0b1510', '#101d16', '#22c55e'] },
-  { id: 'rose', nameZh: '暮光玫瑰', nameEn: 'Dusk Rose', swatches: ['#170e13', '#1f1319', '#fb7185'] },
-  { id: 'high-contrast', nameZh: '高对比度', nameEn: 'High Contrast', swatches: ['#000000', '#0a0a0a', '#facc15'] },
+  {
+    id: 'forest',
+    nameZh: '森林松绿',
+    nameEn: 'Forest',
+    swatches: ['#0b1510', '#101d16', '#22c55e'],
+  },
+  {
+    id: 'rose',
+    nameZh: '暮光玫瑰',
+    nameEn: 'Dusk Rose',
+    swatches: ['#170e13', '#1f1319', '#fb7185'],
+  },
+  {
+    id: 'high-contrast',
+    nameZh: '高对比度',
+    nameEn: 'High Contrast',
+    swatches: ['#000000', '#0a0a0a', '#facc15'],
+  },
   { id: 'auto', nameZh: '跟随系统', nameEn: 'System', swatches: ['#0d0e12', '#ffffff', '#7c6ff7'] },
 ]
 

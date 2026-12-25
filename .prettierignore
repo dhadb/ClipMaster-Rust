@@ -1,0 +1,21 @@
+# Build output and dependencies
+dist/
+coverage/
+node_modules/
+src-tauri/
+public/
+
+# Node helper scripts keep their own style (semicolons + double quotes),
+# matching scripts/check-version.mjs; they are not part of the app source.
+scripts/
+
+# Generated / non-authored files
+pnpm-lock.yaml
+CHANGELOG.md
+*.min.*
+
+# Docs and GitHub config are out of scope for code formatting
+README.md
+README.en.md
+RELEASE_NOTES.md
+.github/

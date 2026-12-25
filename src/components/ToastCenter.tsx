@@ -12,7 +12,9 @@ const ToastCenter: React.FC = () => {
   const themeSetting = useClipboardStore((s) => s.settings.theme)
   const { t } = useI18n()
 
-  const isLight = isLightTheme(resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches))
+  const isLight = isLightTheme(
+    resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches),
+  )
 
   useEffect(() => {
     if (!toast) return
@@ -50,7 +52,8 @@ const ToastCenter: React.FC = () => {
         classNames: {
           toast:
             'border border-border-strong bg-popover/95 text-foreground shadow-xl backdrop-blur-xl text-[12px] rounded-lg',
-          actionButton: 'bg-primary text-primary-foreground font-medium text-[11px] rounded-md px-2.5 py-1',
+          actionButton:
+            'bg-primary text-primary-foreground font-medium text-[11px] rounded-md px-2.5 py-1',
         },
       }}
     />

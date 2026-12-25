@@ -32,13 +32,25 @@ export const DialogContent = React.forwardRef<
 ))
 DialogContent.displayName = 'DialogContent'
 
-export const DialogHeader: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({ className, ...props }) => (
-  <div className={cn('flex flex-col gap-1 border-b border-border px-5 py-4', className)} {...props} />
+export const DialogHeader: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({
+  className,
+  ...props
+}) => (
+  <div
+    className={cn('flex flex-col gap-1 border-b border-border px-5 py-4', className)}
+    {...props}
+  />
 )
 
-export const DialogFooter: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({ className, ...props }) => (
+export const DialogFooter: React.FC<React.HTMLAttributes<HTMLDivElement>> = ({
+  className,
+  ...props
+}) => (
   <div
-    className={cn('flex items-center justify-end gap-2 border-t border-border bg-surface/60 px-5 py-3', className)}
+    className={cn(
+      'flex items-center justify-end gap-2 border-t border-border bg-surface/60 px-5 py-3',
+      className,
+    )}
     {...props}
   />
 )
@@ -47,7 +59,11 @@ export const DialogTitle = React.forwardRef<
   React.ElementRef<typeof RadixDialog.Title>,
   React.ComponentPropsWithoutRef<typeof RadixDialog.Title>
 >(({ className, ...props }, ref) => (
-  <RadixDialog.Title ref={ref} className={cn('text-[14.5px] font-semibold tracking-tight', className)} {...props} />
+  <RadixDialog.Title
+    ref={ref}
+    className={cn('text-[14.5px] font-semibold tracking-tight', className)}
+    {...props}
+  />
 ))
 DialogTitle.displayName = 'DialogTitle'
 
@@ -55,6 +71,10 @@ export const DialogDescription = React.forwardRef<
   React.ElementRef<typeof RadixDialog.Description>,
   React.ComponentPropsWithoutRef<typeof RadixDialog.Description>
 >(({ className, ...props }, ref) => (
-  <RadixDialog.Description ref={ref} className={cn('text-[12px] text-muted-foreground', className)} {...props} />
+  <RadixDialog.Description
+    ref={ref}
+    className={cn('text-[12px] text-muted-foreground', className)}
+    {...props}
+  />
 ))
 DialogDescription.displayName = 'DialogDescription'
