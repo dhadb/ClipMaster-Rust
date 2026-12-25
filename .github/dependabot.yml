@@ -5,13 +5,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-    # TypeScript 7 (the native Go compiler) is incompatible with our lint gate:
-    # typescript-eslint 8.77 hard-throws on TS 7.0 (peer `<6.1.0`, upstream
-    # typescript-eslint#10940). Ignore TS major >= 7 so it stops re-opening;
-    # minor/patch npm updates still flow through the group below.
+    # TypeScript 6.1+ is incompatible with our lint gate: typescript-eslint 8.77
+    # declares peer typescript `>=4.8.4 <6.1.0` and hard-throws outside it
+    # (upstream typescript-eslint#10940). TS 6.0.x is lint-compatible, so only
+    # ignore 6.1+; minor/patch npm updates still flow through the group below.
     ignore:
       - dependency-name: "typescript"
-        versions: [">=7.0.0"]
+        versions: [">=6.1.0"]
     groups:
       npm-minor-patch:
         patterns:
