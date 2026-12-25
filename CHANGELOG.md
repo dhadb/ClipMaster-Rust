@@ -9,6 +9,30 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-25
+
+### Added / 新增
+- 全局文本扩展（Text Expander）：复用共享 `WH_KEYBOARD_LL` 钩子，在任意应用中键入触发词自动退格并展开动态模板（含黑名单应用、暂停态、提权窗口及锁定保护）。
+  Global Text Expander: reuses the shared `WH_KEYBOARD_LL` hook to backspace and render dynamic templates from trigger keywords across apps (guarded against blocked apps, paused mode, elevated windows, and lock state).
+- 多选合并复制（换行 / 空行 / 逗号 / Markdown 列表）、双条目行级 LCS Diff 对比弹窗，以及 Win32 COM `DoDragDrop` 原生拖拽直出（文本 / 图片 / 文件列表）。
+  Bulk Merge Copy (newline / blank line / comma / Markdown list), 2-item line-level LCS Diff modal, and Win32 COM `DoDragDrop` native drag-out for text, images, and file lists.
+- UIPI 提权检测与轻提示反馈、按进程自定义粘贴方式（`Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` / `Type-as-Keys`）与自定义 Context Paste 规则。
+  UIPI elevation detection with user-facing feedback notices, per-process paste methods (`Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` / `Type-as-Keys`), and custom Context Paste rules.
+- Windows OCR 已安装语言包选择器、全局热键区域截屏（OCR 识字 / 扫码 / 打码）、本地离线二维码 SVG 生成与截图二维码解码。
+  Installed Windows OCR language picker, global-hotkey region screen capture (OCR / QR / redaction), offline QR SVG generation, and screenshot QR decoding.
+- 敏感剪贴板定时自动清空（OTP / 脱敏 / 30s 阅后即焚）、Windows Hello / PBKDF2 PIN 应用锁（`WTS_SESSION_LOCK` 锁屏 + 闲置自动锁）与隔离的隐私保险箱（Vault），以及 `.cmsync` 二期（已同步设备管理、可选收藏小图内容哈希加密同步、`ReadDirectoryChangesW` 目录监听）。
+  Sensitive clipboard auto-clear (OTP / redacted / 30s burn-after-read), Windows Hello / PBKDF2 PIN App Lock (`WTS_SESSION_LOCK` + idle auto-lock) with isolated Privacy Vault, and `.cmsync` phase 2 (device snapshot management, opt-in favorite small-image encrypted blobs, `ReadDirectoryChangesW` watcher).
+- 复制即触发自动规则引擎（Copy-Time Rules）、自定义转换链、Opt-in 本地脚本动作（显式二次确认、无 Shell、超时进程树清理、2 MiB 上限），以及本地开发者工具 `clipmaster-cli`。
+  Copy-time automated rules engine, custom transform chains, opt-in local script actions (explicit confirmation, no shell, timeout process-tree kill, 2 MiB output cap), and the `clipmaster-cli` developer CLI.
+
+### Changed / 变更
+- 拆分巨石模块（`state` / `commands` / `transforms` / `SettingsPanel`），列表广播改为增量 `history-delta` 并对超长正文（2 KB）/ OCR（1 KB）做摘要截断与后端检索；便携版支持校验 SHA-256 后原地原子替换重启。
+  Split monolithic modules (`state` / `commands` / `transforms` / `SettingsPanel`), switched history updates to incremental `history-delta` with 2 KB / 1 KB summary truncation and backend search, and enabled SHA-256-verified in-place atomic replace-and-restart for portable updates.
+
+### Fixed / 修复
+- 全面加固全应用锁与仅锁保险箱模式在 IPC 命令、图片规范化路径白名单、备份导入导出、连填队列、事件推送及多端 `.cmsync` 墓碑/blob 上的隔离边界，并修复保险箱标签页搜索与缓存一致性；同步刷新双语 README 与签名分发文档。
+  Hardened full-app and vault-only lock isolation across IPC commands, canonical image path allowlists, backup import/export, paste queue, emitted events, and multi-device `.cmsync` tombstones/blobs; restored Vault tab search and cache consistency, and refreshed bilingual README and signing/distribution docs.
+
 ## [2.2.0] - 2026-12-25
 
 ### Added / 新增
