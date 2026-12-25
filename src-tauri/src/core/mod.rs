@@ -7,6 +7,7 @@ pub mod paste_queue;
 pub mod privacy;
 pub mod qr;
 pub mod redactor;
+pub mod rules;
 pub mod state;
 pub mod template;
 pub mod text_expander;

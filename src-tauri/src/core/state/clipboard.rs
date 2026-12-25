@@ -321,40 +321,93 @@ impl AppState {
                 list.insert(0, existing);
                 id
             } else {
-                let item_type = if !files.is_empty() {
+                let mut item_type = if !files.is_empty() {
                     "file-list".to_string()
                 } else {
                     classify_content(&text).to_string()
                 };
+                let mut final_text = text;
+                let mut final_html = html;
+                let mut final_rtf = rtf;
+                let mut item_workspace = workspace;
+                let mut workspace_manual = false;
+                let mut item_tags = Vec::new();
+                let mut auto_pin = false;
+                let mut auto_favorite = false;
+                let mut move_to_vault = false;
+
+                if files.is_empty() {
+                    let (copy_rules, redactor_rules) = {
+                        let s = self.settings.read();
+                        (s.copy_rules.clone(), s.redactor_rules.clone())
+                    };
+                    if !copy_rules.is_empty() {
+                        let outcome = crate::core::rules::evaluate_copy_rules(
+                            &item_type,
+                            &final_text,
+                            source_app.as_deref(),
+                            &copy_rules,
+                            &redactor_rules,
+                        );
+                        if let Some(next_text) = outcome.transformed_text {
+                            final_text = next_text;
+                            final_html = None;
+                            final_rtf = None;
+                            item_type = classify_content(&final_text).to_string();
+                            *self.last_format_hash.lock() = format_hash(&final_text, None, None);
+                            if let Ok(new_seq) = write_clipboard_text(&final_text, None, None) {
+                                self.last_self_seq.store(new_seq, Ordering::SeqCst);
+                            }
+                        }
+                        if !outcome.add_tags.is_empty() {
+                            item_tags = outcome.add_tags;
+                        }
+                        if let Some(ws) = outcome.set_workspace {
+                            item_workspace = Some(ws);
+                            workspace_manual = true;
+                        }
+                        auto_pin = outcome.auto_pin;
+                        auto_favorite = outcome.auto_favorite;
+                        move_to_vault = outcome.move_to_vault;
+                        if outcome.auto_clear_seconds > 0 {
+                            self.schedule_clipboard_clear(
+                                self.last_self_seq.load(Ordering::SeqCst).max(seq),
+                                outcome.auto_clear_seconds,
+                                "rule",
+                            );
+                        }
+                    }
+                }
+
                 let new_id = uuid::Uuid::new_v4().to_string();
-                let has_html = html.as_ref().is_some_and(|h| !h.is_empty());
-                let has_rtf = rtf.as_ref().is_some_and(|r| !r.is_empty());
+                let has_html = final_html.as_ref().is_some_and(|h| !h.is_empty());
+                let has_rtf = final_rtf.as_ref().is_some_and(|r| !r.is_empty());
                 list.insert(
                     0,
                     ClipboardItem {
                         id: new_id.clone(),
                         title: None,
-                        content: text,
-                        html,
-                        rtf,
+                        content: final_text,
+                        html: final_html,
+                        rtf: final_rtf,
                         has_html,
                         has_rtf,
                         item_type,
                         timestamp: now,
-                        pinned: false,
-                        favorited: false,
+                        pinned: auto_pin,
+                        favorited: auto_favorite,
                         copy_count: 1,
                         first_timestamp: now,
                         copy_timestamps: vec![now],
-                        workspace,
-                        workspace_manual: false,
+                        workspace: item_workspace,
+                        workspace_manual,
                         source_application: source_app,
                         image_path: None,
                         files: if files.is_empty() { None } else { Some(files) },
-                        tags: Vec::new(),
+                        tags: item_tags,
                         ocr_text: None,
                         trigger_keyword: None,
-                        vault: false,
+                        vault: move_to_vault,
                         content_truncated: false,
                         content_length: 0,
                         ocr_truncated: false,

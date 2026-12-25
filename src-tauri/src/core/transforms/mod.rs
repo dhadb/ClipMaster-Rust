@@ -1,3 +1,4 @@
+pub mod custom_actions;
 pub mod datetime;
 pub mod decode;
 pub mod diff;
@@ -6,6 +7,7 @@ pub mod smart_actions;
 pub mod text_format;
 pub mod url;
 
+pub use custom_actions::*;
 pub use datetime::*;
 pub use decode::*;
 pub use diff::*;

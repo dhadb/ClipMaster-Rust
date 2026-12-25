@@ -136,6 +136,10 @@ export const defaultSettings: Settings = {
     syncFavoriteImages: false,
     maxSyncImageKb: 1024,
   },
+  copyRules: [],
+  customScriptsEnabled: false,
+  customTransformChains: [],
+  localScriptActions: [],
 }
 
 export function filterHistory(

@@ -275,10 +275,17 @@ impl AppState {
     }
 
     pub fn clear_history(&self, include_protected: bool) -> HistoryDelta {
+        if self.is_full_app_locked() {
+            return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
+        }
         let current = self.history.read().clone();
         let mut remaining = Vec::new();
         let mut cleared = Vec::new();
         for item in current {
+            if item.vault {
+                remaining.push(item);
+                continue;
+            }
             if include_protected || (!item.pinned && !item.favorited) {
                 self.images.schedule_delete(item.image_path.as_deref(), 0);
                 cleared.push(item);
@@ -292,6 +299,9 @@ impl AppState {
     }
 
     pub fn update_settings(&self, patch: serde_json::Value) -> Result<(Settings, bool), String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
         let old = self.settings.read().clone();
         let mut merged_val = serde_json::to_value(&old).map_err(|e| e.to_string())?;
         if let (Some(dst), Some(src)) = (merged_val.as_object_mut(), patch.as_object()) {
@@ -299,9 +309,15 @@ impl AppState {
                 dst.insert(k.clone(), v.clone());
             }
         }
-        let next = serde_json::from_value::<Settings>(merged_val)
+        let mut next = serde_json::from_value::<Settings>(merged_val)
             .map_err(|e| format!("Invalid settings payload: {e}"))?
             .sanitize();
+        // Force-preserve app-lock fields so `update_settings` can never bypass `configure_app_lock`.
+        next.app_lock_enabled = old.app_lock_enabled;
+        next.app_lock_use_windows_hello = old.app_lock_use_windows_hello;
+        next.app_lock_idle_minutes = old.app_lock_idle_minutes;
+        next.app_lock_on_session_lock = old.app_lock_on_session_lock;
+        next.app_lock_vault_only = old.app_lock_vault_only;
 
         let retention_changed = old.max_history != next.max_history
             || old.auto_delete_days != next.auto_delete_days

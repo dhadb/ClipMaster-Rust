@@ -153,6 +153,45 @@ export interface ScreenCaptureResult {
   delta: HistoryDelta | null
 }
 
+export interface CopyRule {
+  id: string
+  name: string
+  enabled: boolean
+  appPattern: string
+  itemType: string
+  contentRegex: string
+  addTags: string[]
+  setWorkspace: string
+  autoPin: boolean
+  autoFavorite: boolean
+  moveToVault: boolean
+  autoClearSeconds: number
+  transformId: string
+}
+
+export interface CustomTransformStep {
+  kind: 'regex' | 'builtin'
+  pattern: string
+  replacement: string
+  builtinId: string
+}
+
+export interface CustomTransformChain {
+  id: string
+  name: string
+  enabled: boolean
+  steps: CustomTransformStep[]
+}
+
+export interface LocalScriptAction {
+  id: string
+  name: string
+  command: string
+  args: string[]
+  timeoutMs: number
+  enabled: boolean
+}
+
 export interface ContextPasteSettings {
   enabled: boolean
   stripRichInChat: boolean
@@ -271,6 +310,10 @@ export interface Settings {
   autoCleanUrls: boolean
   legacyBannerDismissed: boolean
   folderSync: FolderSyncSettings
+  copyRules?: CopyRule[]
+  customScriptsEnabled?: boolean
+  customTransformChains?: CustomTransformChain[]
+  localScriptActions?: LocalScriptAction[]
 }
 
 export interface UpdateInfo {

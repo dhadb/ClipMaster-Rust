@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { motion } from 'framer-motion'
-import { Database, Keyboard, Palette, Shield, Sliders, Wand2 } from 'lucide-react'
+import { Database, Keyboard, Palette, Shield, Sliders, Wand2, Workflow } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { useI18n } from '@/i18n'
 import type { Settings } from '@/types/clipboard'
@@ -8,12 +8,13 @@ import { cn } from '@/lib/cn'
 import { useTx } from '@/lib/text'
 import GeneralSettingsTab from './settings/GeneralSettingsTab'
 import SmartPipelinesTab from './settings/SmartPipelinesTab'
+import AutomationRulesTab from './settings/AutomationRulesTab'
 import AppearanceSettingsTab from './settings/AppearanceSettingsTab'
 import HotkeysSettingsTab from './settings/HotkeysSettingsTab'
 import PrivacySettingsTab from './settings/PrivacySettingsTab'
 import RetentionAndBackupSection from './settings/RetentionAndBackupSection'
 
-type Section = 'general' | 'smart' | 'appearance' | 'hotkeys' | 'privacy' | 'storage'
+type Section = 'general' | 'smart' | 'rules' | 'appearance' | 'hotkeys' | 'privacy' | 'storage'
 
 const SettingsPanel: React.FC = () => {
   const updateSettings = useClipboardStore((s) => s.updateSettings)
@@ -32,6 +33,7 @@ const SettingsPanel: React.FC = () => {
   const sections: Array<{ id: Section; label: string; icon: typeof Sliders }> = [
     { id: 'general', label: tx('常规与交互', 'General'), icon: Sliders },
     { id: 'smart', label: tx('智能与管道', 'Smart & Pipelines'), icon: Wand2 },
+    { id: 'rules', label: tx('自动规则与CLI', 'Rules & CLI'), icon: Workflow },
     { id: 'appearance', label: tx('外观与质感', 'Appearance'), icon: Palette },
     { id: 'hotkeys', label: tx('快捷键', 'Shortcuts'), icon: Keyboard },
     { id: 'privacy', label: tx('隐私与过滤', 'Privacy'), icon: Shield },
@@ -85,6 +87,7 @@ const SettingsPanel: React.FC = () => {
 
         {section === 'general' && <GeneralSettingsTab patch={patch} />}
         {section === 'smart' && <SmartPipelinesTab patch={patch} />}
+        {section === 'rules' && <AutomationRulesTab patch={patch} />}
         {section === 'appearance' && <AppearanceSettingsTab patch={patch} />}
         {section === 'hotkeys' && <HotkeysSettingsTab patch={patch} />}
         {section === 'privacy' && <PrivacySettingsTab patch={patch} />}
