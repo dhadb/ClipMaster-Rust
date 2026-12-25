@@ -1,6 +1,6 @@
 use crate::core::lan_transfer::{LanSharedPayload, LanTransferStatus};
 use crate::core::state::AppState;
-use crate::models::{ClipboardItem, ClipboardItemDraft, HistoryDelta};
+use crate::models::{ClipboardItem, ClipboardItemDraft};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
@@ -15,17 +15,18 @@ pub fn start_lan_transfer(
     }
     let mut payload = LanSharedPayload::default();
     if let Some(ref id) = item_id {
-        if let Some(item) = state.get_item_detail(id) {
-            if item.vault {
-                return Err("Vault items cannot be shared via LAN transfer".to_string());
+        let item = state
+            .get_item_detail(id)
+            .ok_or_else(|| "Selected item is no longer available".to_string())?;
+        if item.vault {
+            return Err("Vault items cannot be shared via LAN transfer".to_string());
+        }
+        if item.item_type == "image" {
+            if let Some(ref path) = item.image_path {
+                payload.image_png = state.images.read_image_bytes(path);
             }
-            if item.item_type == "image" {
-                if let Some(ref path) = item.image_path {
-                    payload.image_png = state.images.read_image_bytes(path);
-                }
-            } else {
-                payload.text = Some(item.content);
-            }
+        } else {
+            payload.text = Some(item.content);
         }
     } else {
         let live = state.read_live_clipboard_text(None);
@@ -42,6 +43,10 @@ pub fn start_lan_transfer(
         payload,
         false,
         Arc::new(move |text| {
+            if st_text.is_full_app_locked() {
+                return Err("App is locked".to_string());
+            }
+            let _ = st_text.write_raw_text_silent(&text);
             let res = st_text.create_item(ClipboardItemDraft {
                 title: Some("LAN Transfer".to_string()),
                 trigger_keyword: None,
@@ -57,6 +62,9 @@ pub fn start_lan_transfer(
             Ok(())
         }),
         Arc::new(move |bytes| {
+            if st_img.is_full_app_locked() {
+                return Err("App is locked".to_string());
+            }
             let saved = st_img.images.import_raw_image_bytes(&bytes)?;
             let now = chrono::Utc::now().timestamp_millis();
             let id = uuid::Uuid::new_v4().to_string();
@@ -78,7 +86,6 @@ pub fn start_lan_transfer(
             if !st_img.is_full_app_locked() {
                 let _ = app_img.emit("history-delta", &delta);
             }
-            let _ = HistoryDelta::reset(&[]);
             Ok(())
         }),
     )

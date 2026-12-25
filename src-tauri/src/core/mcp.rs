@@ -89,18 +89,35 @@ fn preview_redacted(text: &str, rules: &RedactorRules, max_chars: usize) -> (Str
     (preview, res.total_redactions)
 }
 
+fn redact_url_query(url: &str, rules: &RedactorRules) -> String {
+    let base = url.split(['?', '#']).next().unwrap_or(url);
+    redact_text(base, rules).redacted
+}
+
 fn item_summary_json(item: &ClipboardItem, rules: &RedactorRules) -> Value {
     let (redacted_preview, redaction_count) =
         preview_redacted(&item.content, rules, MAX_LIST_PREVIEW_CHARS);
+    let safe_title = item
+        .title
+        .as_deref()
+        .map(|t| redact_text(t, rules).redacted);
+    let safe_url = item
+        .source_url
+        .as_deref()
+        .map(|u| redact_url_query(u, rules));
+    let safe_win = item
+        .source_window_title
+        .as_deref()
+        .map(|w| redact_text(w, rules).redacted);
     json!({
         "id": item.id,
         "type": item.item_type,
-        "title": item.title,
+        "title": safe_title,
         "preview": redacted_preview,
         "redactionCount": redaction_count,
         "sourceApplication": item.source_application,
-        "sourceUrl": item.source_url,
-        "sourceWindowTitle": item.source_window_title,
+        "sourceUrl": safe_url,
+        "sourceWindowTitle": safe_win,
         "tags": item.tags,
         "pinned": item.pinned,
         "favorited": item.favorited,
@@ -108,25 +125,39 @@ fn item_summary_json(item: &ClipboardItem, rules: &RedactorRules) -> Value {
     })
 }
 
-fn matches_mcp_query(item: &ClipboardItem, query: &str) -> bool {
+/// Match queries strictly against REDACTED text/metadata so an AI client cannot
+/// brute-force secret tokens character-by-character via oracle search queries.
+fn matches_mcp_query(item: &ClipboardItem, query: &str, rules: &RedactorRules) -> bool {
     let tokens: Vec<&str> = query.split_whitespace().filter(|t| !t.is_empty()).collect();
     if tokens.is_empty() {
         return true;
     }
-    let content_l = item.content.to_lowercase();
-    let title_l = item.title.as_deref().unwrap_or("").to_lowercase();
-    let ocr_l = item.ocr_text.as_deref().unwrap_or("").to_lowercase();
+    let content_l = redact_text(&item.content, rules).redacted.to_lowercase();
+    let title_l = item
+        .title
+        .as_deref()
+        .map(|t| redact_text(t, rules).redacted.to_lowercase())
+        .unwrap_or_default();
+    let ocr_l = item
+        .ocr_text
+        .as_deref()
+        .map(|o| redact_text(o, rules).redacted.to_lowercase())
+        .unwrap_or_default();
     let app_l = item
         .source_application
         .as_deref()
         .unwrap_or("")
         .to_lowercase();
-    let url_l = item.source_url.as_deref().unwrap_or("").to_lowercase();
+    let url_l = item
+        .source_url
+        .as_deref()
+        .map(|u| redact_url_query(u, rules).to_lowercase())
+        .unwrap_or_default();
     let win_l = item
         .source_window_title
         .as_deref()
-        .unwrap_or("")
-        .to_lowercase();
+        .map(|w| redact_text(w, rules).redacted.to_lowercase())
+        .unwrap_or_default();
     let tags_l: Vec<String> = item.tags.iter().map(|t| t.to_lowercase()).collect();
 
     tokens.iter().all(|raw| {
@@ -303,7 +334,7 @@ fn handle_tool_call(name: &str, args: &Value, backend: &dyn McpBackend) -> Value
                 .clamp(1, 100) as usize;
             let out: Vec<Value> = items
                 .iter()
-                .filter(|it| !it.vault && matches_mcp_query(it, query))
+                .filter(|it| !it.vault && matches_mcp_query(it, query, &settings.redactor_rules))
                 .take(limit)
                 .map(|it| item_summary_json(it, &settings.redactor_rules))
                 .collect();
@@ -329,13 +360,25 @@ fn handle_tool_call(name: &str, args: &Value, backend: &dyn McpBackend) -> Value
                 .ocr_text
                 .as_deref()
                 .map(|o| redact_text(o, &settings.redactor_rules).redacted);
+            let safe_title = item
+                .title
+                .as_deref()
+                .map(|t| redact_text(t, &settings.redactor_rules).redacted);
+            let safe_url = item
+                .source_url
+                .as_deref()
+                .map(|u| redact_url_query(u, &settings.redactor_rules));
+            let safe_win = item
+                .source_window_title
+                .as_deref()
+                .map(|w| redact_text(w, &settings.redactor_rules).redacted);
             tool_text_ok(json!({
                 "id": item.id,
                 "type": item.item_type,
-                "title": item.title,
+                "title": safe_title,
                 "sourceApplication": item.source_application,
-                "sourceUrl": item.source_url,
-                "sourceWindowTitle": item.source_window_title,
+                "sourceUrl": safe_url,
+                "sourceWindowTitle": safe_win,
                 "tags": item.tags,
                 "redactedContent": red.redacted,
                 "redactedOcrText": ocr_redacted,
@@ -368,8 +411,11 @@ fn handle_tool_call(name: &str, args: &Value, backend: &dyn McpBackend) -> Value
                 .get("use_live_clipboard")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            // Always feed redacted clipboard text in MCP mode so secrets never leak via {{clipboard}}.
+            // Always enforce full-app lock and feed redacted clipboard text in MCP mode.
             let live = if use_live {
+                if let Err(e) = ensure_mcp_unlocked(&settings) {
+                    return tool_text_err(e);
+                }
                 backend.read_live_clipboard_redacted(&settings.redactor_rules)
             } else {
                 String::new()
@@ -607,5 +653,25 @@ mod tests {
         .unwrap();
         assert!(denied.contains("\"isError\":true"));
         assert!(denied.contains("full-app lock"));
+
+        // template_render with use_live_clipboard=true must also be denied while locked
+        let tpl_denied = handle_mcp_request(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"template_render","arguments":{"template":"{{clipboard}}","use_live_clipboard":true}}}"#,
+            &locked,
+        )
+        .unwrap();
+        assert!(tpl_denied.contains("\"isError\":true"));
+        assert!(tpl_denied.contains("full-app lock"));
+
+        // Oracle blind-probe protection: searching for a redacted secret substring must return 0 items
+        let probe = handle_mcp_request(
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"clipboard_search","arguments":{"query":"sk-proj-"}}}"#,
+            &backend,
+        )
+        .unwrap();
+        let probe_json: Value = serde_json::from_str(&probe).unwrap();
+        let probe_text = probe_json["result"]["content"][0]["text"].as_str().unwrap();
+        let probe_payload: Value = serde_json::from_str(probe_text).unwrap();
+        assert_eq!(probe_payload["count"].as_u64(), Some(0));
     }
 }

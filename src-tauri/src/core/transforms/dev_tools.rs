@@ -121,12 +121,26 @@ pub fn parse_curl(raw: &str) -> Option<ParsedCurl> {
     })
 }
 
+fn sanitize_http_method(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "GET" => "GET",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "HEAD" => "HEAD",
+        "OPTIONS" => "OPTIONS",
+        _ => "GET",
+    }
+}
+
 pub fn curl_to_fetch(raw: &str) -> Option<String> {
     let c = parse_curl(raw)?;
     let url_json = serde_json::to_string(&c.url).ok()?;
+    let method = sanitize_http_method(&c.method);
     let mut lines = vec![
         format!("const res = await fetch({url_json}, {{"),
-        format!("  method: '{}',", c.method),
+        format!("  method: '{method}',"),
     ];
     if !c.headers.is_empty() {
         lines.push("  headers: {".to_string());
@@ -149,7 +163,7 @@ pub fn curl_to_fetch(raw: &str) -> Option<String> {
 pub fn curl_to_python_requests(raw: &str) -> Option<String> {
     let c = parse_curl(raw)?;
     let url_json = serde_json::to_string(&c.url).ok()?;
-    let fn_name = c.method.to_ascii_lowercase();
+    let fn_name = sanitize_http_method(&c.method).to_ascii_lowercase();
     let mut lines = vec!["import requests".to_string(), String::new()];
     let mut call_args = vec![url_json];
     if !c.headers.is_empty() {
@@ -347,12 +361,19 @@ pub fn html_to_markdown(html: &str) -> String {
         })
         .replace_all(&s, "\n```\n$1\n```\n")
         .into_owned();
-    for lvl in (1..=6).rev() {
-        let pat = format!(r"(?is)<h{lvl}\b[^>]*>(.*?)</h{lvl}>");
-        if let Ok(re) = Regex::new(&pat) {
-            let prefix = "#".repeat(lvl);
-            s = re.replace_all(&s, format!("\n{prefix} $1\n")).into_owned();
-        }
+    static RE_HEADINGS: OnceLock<Vec<(Regex, String)>> = OnceLock::new();
+    for (re, prefix) in RE_HEADINGS.get_or_init(|| {
+        (1..=6)
+            .rev()
+            .map(|lvl| {
+                (
+                    Regex::new(&format!(r"(?is)<h{lvl}\b[^>]*>(.*?)</h{lvl}>")).unwrap(),
+                    format!("\n{} $1\n", "#".repeat(lvl)),
+                )
+            })
+            .collect()
+    }) {
+        s = re.replace_all(&s, prefix.as_str()).into_owned();
     }
     let _ = RE_H;
     s = RE_A
@@ -361,19 +382,22 @@ pub fn html_to_markdown(html: &str) -> String {
         })
         .replace_all(&s, "[$2]($1)")
         .into_owned();
-    let pairs = [
-        (r"(?is)<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>", "**$1**"),
-        (r"(?is)<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>", "*$1*"),
-        (r"(?is)<code\b[^>]*>(.*?)</code>", "`$1`"),
-        (r"(?is)<blockquote\b[^>]*>(.*?)</blockquote>", "\n> $1\n"),
-        (r"(?is)<li\b[^>]*>(.*?)</li>", "\n- $1"),
-        (r"(?i)<br\s*/?>", "\n"),
-        (r"(?i)</(?:p|div|tr)>", "\n\n"),
-    ];
-    for (pat, rep) in pairs {
-        if let Ok(re) = Regex::new(pat) {
-            s = re.replace_all(&s, rep).into_owned();
-        }
+    static RE_PAIRS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    for (re, rep) in RE_PAIRS.get_or_init(|| {
+        [
+            (r"(?is)<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>", "**$1**"),
+            (r"(?is)<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>", "*$1*"),
+            (r"(?is)<code\b[^>]*>(.*?)</code>", "`$1`"),
+            (r"(?is)<blockquote\b[^>]*>(.*?)</blockquote>", "\n> $1\n"),
+            (r"(?is)<li\b[^>]*>(.*?)</li>", "\n- $1"),
+            (r"(?i)<br\s*/?>", "\n"),
+            (r"(?i)</(?:p|div|tr)>", "\n\n"),
+        ]
+        .into_iter()
+        .map(|(pat, rep)| (Regex::new(pat).unwrap(), rep))
+        .collect()
+    }) {
+        s = re.replace_all(&s, *rep).into_owned();
     }
     s = RE_TAGS
         .get_or_init(|| Regex::new(r"<[^>]+>").unwrap())
@@ -482,8 +506,12 @@ fn rgb_to_oklch(r: u8, g: u8, b: u8) -> String {
     format!("oklch({:.1}% {:.4} {:.1})", ok_l * 100.0, c, h)
 }
 
-fn oklch_to_rgb(l_pct: f64, c: f64, h_deg: f64) -> (u8, u8, u8) {
-    let ok_l = if l_pct > 1.0 { l_pct / 100.0 } else { l_pct };
+fn oklch_to_rgb(l_val: f64, is_percent: bool, c: f64, h_deg: f64) -> (u8, u8, u8) {
+    let ok_l = if is_percent || l_val > 1.0 {
+        (l_val / 100.0).clamp(0.0, 1.0)
+    } else {
+        l_val.clamp(0.0, 1.0)
+    };
     let h_rad = h_deg.to_radians();
     let ok_a = c * h_rad.cos();
     let ok_b = c * h_rad.sin();
@@ -629,14 +657,18 @@ pub fn parse_and_convert_color(raw: &str) -> Option<ConvertedColor> {
         )
     } else if let Some(c) = RE_OKLCH
         .get_or_init(|| {
-            Regex::new(r"(?i)^oklch\(\s*([\d.]+)%?\s+([\d.]+)\s+([\d.]+)(?:deg)?\s*(?:/\s*[\d.%]+)?\s*\)$").unwrap()
+            Regex::new(
+                r"(?i)^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)(?:deg)?\s*(?:/\s*[\d.%]+)?\s*\)$",
+            )
+            .unwrap()
         })
         .captures(s)
     {
         oklch_to_rgb(
             c.get(1)?.as_str().parse().ok()?,
-            c.get(2)?.as_str().parse().ok()?,
+            c.get(2).is_some_and(|m| m.as_str() == "%"),
             c.get(3)?.as_str().parse().ok()?,
+            c.get(4)?.as_str().parse().ok()?,
         )
     } else {
         return None;
@@ -697,5 +729,9 @@ mod tests {
         assert!(col.oklch.starts_with("oklch("));
         let back = parse_and_convert_color(&col.oklch).unwrap();
         assert_eq!(back.hex.len(), 7);
+
+        // Explicit 1% lightness must be dark (~0.01), NOT treated as 1.0 (white).
+        let dark = parse_and_convert_color("oklch(1% 0.01 200)").unwrap();
+        assert_ne!(dark.hex, "#FFFFFF");
     }
 }

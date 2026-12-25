@@ -93,12 +93,19 @@ pub fn pin_item_to_screen(
         let info = state.images.get_image_info_for_vault(img_path, vc.as_ref());
         let (w, h) = info.map(|i| (i.width, i.height)).unwrap_or((360, 260));
         let scale = (640.0 / (w.max(h) as f64)).min(1.0);
+        let mime = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            "image/png"
+        };
         PinnedCardPayload {
             id: pin_id,
             kind: "image".to_string(),
             title: item.title,
             text: None,
-            image_data_url: Some(format!("data:image/png;base64,{}", B64.encode(&bytes))),
+            image_data_url: Some(format!("data:{mime};base64,{}", B64.encode(&bytes))),
             width: ((w as f64 * scale).round() as u32).clamp(180, 760),
             height: ((h as f64 * scale).round() as u32).clamp(120, 620),
             from_vault: item.vault,

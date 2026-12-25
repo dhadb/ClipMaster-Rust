@@ -111,13 +111,17 @@ const ScreenCaptureOverlay: React.FC = () => {
     lctx.imageSmoothingEnabled = false
     lctx.fillStyle = '#000'
     lctx.fillRect(0, 0, grid * cell, grid * cell)
-    const patch = sctx.getImageData(Math.max(0, sx - half), Math.max(0, sy - half), grid, grid).data
+    const srcX = Math.max(0, sx - half)
+    const srcY = Math.max(0, sy - half)
+    const srcW = Math.max(1, Math.min(w - srcX, sx + half + 1 - srcX))
+    const srcH = Math.max(1, Math.min(h - srcY, sy + half + 1 - srcY))
+    const patch = sctx.getImageData(srcX, srcY, srcW, srcH).data
     for (let dy = 0; dy < grid; dy++) {
       for (let dx = 0; dx < grid; dx++) {
         const ix = sx - half + dx
         const iy = sy - half + dy
-        if (ix < 0 || iy < 0 || ix >= w || iy >= h) continue
-        const off = (dy * grid + dx) * 4
+        if (ix < srcX || iy < srcY || ix >= srcX + srcW || iy >= srcY + srcH) continue
+        const off = ((iy - srcY) * srcW + (ix - srcX)) * 4
         lctx.fillStyle = `rgb(${patch[off]},${patch[off + 1]},${patch[off + 2]})`
         lctx.fillRect(dx * cell, dy * cell, cell, cell)
       }

@@ -72,16 +72,41 @@ pub fn compute_dedupe_hash(item: &ClipboardItem) -> String {
 
 /// Encrypt and INSERT/UPDATE a single item row. Shared by `upsert_item` and the
 /// incremental `sync_changes` path so the SQL and encryption live in one place.
+fn has_vault_wrap_conn(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'vault_dek_pin_wrap'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some_and(|s| !s.is_empty())
+}
+
 fn upsert_conn(
     conn: &Connection,
     app_cipher: &AppCipher,
     vault_cipher: Option<&VaultCipher>,
     item: &ClipboardItem,
 ) -> Result<(), String> {
+    upsert_conn_mode(conn, app_cipher, vault_cipher, item, false)
+}
+
+fn upsert_conn_mode(
+    conn: &Connection,
+    app_cipher: &AppCipher,
+    vault_cipher: Option<&VaultCipher>,
+    item: &ClipboardItem,
+    allow_app_cipher_for_vault: bool,
+) -> Result<(), String> {
     let cipher = if item.vault {
         match vault_cipher {
             Some(vc) => ItemCipher::Vault(vc),
-            None => ItemCipher::App(app_cipher),
+            None if allow_app_cipher_for_vault || !has_vault_wrap_conn(conn) => {
+                ItemCipher::App(app_cipher)
+            }
+            None => return Err("Vault cipher is locked; refusing to write Vault item".to_string()),
         }
     } else {
         ItemCipher::App(app_cipher)
@@ -519,7 +544,35 @@ impl Database {
         self.query_items_where("WHERE vault = 1", vault_cipher)
     }
 
-    pub fn load_item_rich_fields(
+    pub fn set_meta_pair_tx(
+        &mut self,
+        k1: &str,
+        v1: &str,
+        k2: &str,
+        v2: &str,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("Failed to begin meta tx: {e}"))?;
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![k1, v1],
+        )
+        .map_err(|e| format!("Failed to write meta {k1}: {e}"))?;
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![k2, v2],
+        )
+        .map_err(|e| format!("Failed to write meta {k2}: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit meta tx: {e}"))?;
+        Ok(())
+    }
+
+    pub fn load_item_rich_fields_strict(
         &self,
         id: &str,
         vault_cipher: Option<&VaultCipher>,
@@ -537,11 +590,31 @@ impl Database {
         let Some((html_enc, rtf_enc)) = row else {
             return Ok((None, None));
         };
-        let html = html_enc
-            .and_then(|b| ItemCipher::decrypt_bytes_auto(&b, &self.cipher, vault_cipher).ok());
-        let rtf = rtf_enc
-            .and_then(|b| ItemCipher::decrypt_bytes_auto(&b, &self.cipher, vault_cipher).ok());
+        let html = match html_enc {
+            Some(b) => Some(ItemCipher::decrypt_bytes_auto(
+                &b,
+                &self.cipher,
+                vault_cipher,
+            )?),
+            None => None,
+        };
+        let rtf = match rtf_enc {
+            Some(b) => Some(ItemCipher::decrypt_bytes_auto(
+                &b,
+                &self.cipher,
+                vault_cipher,
+            )?),
+            None => None,
+        };
         Ok((html, rtf))
+    }
+
+    pub fn load_item_rich_fields(
+        &self,
+        id: &str,
+        vault_cipher: Option<&VaultCipher>,
+    ) -> Result<(Option<String>, Option<String>), String> {
+        self.load_item_rich_fields_strict(id, vault_cipher)
     }
 
     /// Re-encrypt all legacy `CMRS1` Vault rows in SQLite into `CMVT1` using `vault_cipher`.
@@ -553,11 +626,10 @@ impl Database {
         let mut hydrated = Vec::with_capacity(rows.len());
         for mut item in rows {
             if item.rich_lazy {
-                if let Ok((h, r)) = self.load_item_rich_fields(&item.id, Some(vault_cipher)) {
-                    item.html = h;
-                    item.rtf = r;
-                    item.rich_lazy = false;
-                }
+                let (h, r) = self.load_item_rich_fields_strict(&item.id, Some(vault_cipher))?;
+                item.html = h;
+                item.rtf = r;
+                item.rich_lazy = false;
             }
             hydrated.push(item);
         }
@@ -567,7 +639,7 @@ impl Database {
             .map_err(|e| format!("Failed to start vault migration tx: {e}"))?;
         let count = hydrated.len();
         for item in &hydrated {
-            upsert_conn(&tx, &self.cipher, Some(vault_cipher), item)?;
+            upsert_conn_mode(&tx, &self.cipher, Some(vault_cipher), item, false)?;
         }
         tx.commit()
             .map_err(|e| format!("Failed to commit vault migration tx: {e}"))?;
@@ -583,11 +655,10 @@ impl Database {
         let mut hydrated = Vec::with_capacity(rows.len());
         for mut item in rows {
             if item.rich_lazy {
-                if let Ok((h, r)) = self.load_item_rich_fields(&item.id, Some(vault_cipher)) {
-                    item.html = h;
-                    item.rtf = r;
-                    item.rich_lazy = false;
-                }
+                let (h, r) = self.load_item_rich_fields_strict(&item.id, Some(vault_cipher))?;
+                item.html = h;
+                item.rtf = r;
+                item.rich_lazy = false;
             }
             hydrated.push(item);
         }
@@ -597,7 +668,7 @@ impl Database {
             .map_err(|e| format!("Failed to start vault downgrade tx: {e}"))?;
         let count = hydrated.len();
         for item in &hydrated {
-            upsert_conn(&tx, &self.cipher, None, item)?;
+            upsert_conn_mode(&tx, &self.cipher, None, item, true)?;
         }
         tx.commit()
             .map_err(|e| format!("Failed to commit vault downgrade tx: {e}"))?;
@@ -660,7 +731,10 @@ impl Database {
         let cipher = if is_vault {
             match vault_cipher {
                 Some(vc) => ItemCipher::Vault(vc),
-                None => ItemCipher::App(&self.cipher),
+                None if !has_vault_wrap_conn(&self.conn) => ItemCipher::App(&self.cipher),
+                None => {
+                    return Err("Vault cipher is locked; refusing to update Vault OCR".to_string())
+                }
             }
         } else {
             ItemCipher::App(&self.cipher)
@@ -700,6 +774,28 @@ impl Database {
             .conn
             .transaction()
             .map_err(|e| format!("Failed to begin transaction: {e}"))?;
+        // Preserve raw encrypted rich blobs for any lazy-loaded items BEFORE deleting rows.
+        type RawRich = (Option<Vec<u8>>, Option<Vec<u8>>);
+        let mut preserved_rich: std::collections::HashMap<String, RawRich> =
+            std::collections::HashMap::new();
+        for item in items {
+            if (!include_vault && item.vault) || !item.rich_lazy {
+                continue;
+            }
+            if item.html.is_some() && item.rtf.is_some() {
+                continue;
+            }
+            if let Ok(Some(pair)) = tx
+                .query_row(
+                    "SELECT html_enc, rtf_enc FROM items WHERE id = ?1",
+                    params![item.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            {
+                preserved_rich.insert(item.id.clone(), pair);
+            }
+        }
         if include_vault {
             tx.execute("DELETE FROM items", [])
                 .map_err(|e| format!("Failed to clear items table: {e}"))?;
@@ -713,6 +809,16 @@ impl Database {
                 continue;
             }
             upsert_conn(&tx, &self.cipher, vault_cipher, item)?;
+            if let Some((old_html, old_rtf)) = preserved_rich.get(&item.id) {
+                tx.execute(
+                    "UPDATE items SET
+                        html_enc = COALESCE(html_enc, ?1),
+                        rtf_enc = COALESCE(rtf_enc, ?2)
+                     WHERE id = ?3",
+                    params![old_html, old_rtf, item.id],
+                )
+                .map_err(|e| format!("Failed to restore lazy rich blobs: {e}"))?;
+            }
         }
 
         tx.commit()
@@ -1095,10 +1201,24 @@ mod tests {
         assert_eq!(vault_loaded.len(), 1);
         assert_eq!(vault_loaded[0].content, "vault-secret-payload");
 
+        // Full-table replace of public items must preserve lazy rich HTML/RTF blobs.
+        db.replace_all_items_with_vault(&reloaded_pub, None, false)
+            .unwrap();
+        let (h_after_replace, _) = db.load_item_rich_fields("pub-rich", None).unwrap();
+        assert_eq!(h_after_replace.as_deref(), Some(big_html.as_str()));
+
         // Replacing public items with include_vault=false keeps vault rows untouched.
         db.replace_all_items_with_vault(&[], None, false).unwrap();
         assert!(db.load_public_items().unwrap().is_empty());
         assert_eq!(db.load_vault_items(Some(&vault_cipher)).unwrap().len(), 1);
+
+        // Fail-closed: writing a Vault item while vault_dek_pin_wrap exists without VaultCipher must fail.
+        db.set_meta("vault_dek_pin_wrap", "wrapped-placeholder")
+            .unwrap();
+        assert!(db
+            .sync_changes_with_vault(&[&vault_item], &[], None)
+            .is_err());
+        let _ = db.delete_meta("vault_dek_pin_wrap");
 
         // Downgrading vault rows back to CMRS1 makes them readable by AppCipher alone.
         assert_eq!(db.migrate_vault_rows_to_cmrs1(&vault_cipher).unwrap(), 1);

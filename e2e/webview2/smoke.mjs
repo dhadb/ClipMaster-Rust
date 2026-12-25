@@ -99,8 +99,8 @@ async function main() {
     await waitForText(sessionId, 'ClipMaster')
     console.log('[webview2-e2e] OK: main window rendered')
 
-    // 2. Open Settings via the header Settings button and verify panel renders.
-    await wd('POST', `/session/${sessionId}/execute/sync`, {
+    // 2. Open Settings via the header Settings button and verify real settings UI renders.
+    const clickedSettings = await wd('POST', `/session/${sessionId}/execute/sync`, {
       script: `
         const btns = Array.from(document.querySelectorAll('button'));
         const s = btns.find((b) => /设置|Settings/i.test(b.getAttribute('aria-label') || ''));
@@ -109,12 +109,14 @@ async function main() {
       `,
       args: [],
     })
-    await new Promise((r) => setTimeout(r, 800))
+    if (!clickedSettings) throw new Error('Settings button not found in main window')
+    await new Promise((r) => setTimeout(r, 900))
     const settingsOk = await wd('POST', `/session/${sessionId}/execute/sync`, {
-      script: 'return document.body.innerText.includes("ClipMaster");',
+      script:
+        'return /(常规|快捷键|隐私|General|Shortcuts|Privacy)/i.test(document.body ? document.body.innerText : "");',
       args: [],
     })
-    if (!settingsOk) throw new Error('Settings view failed sanity check')
+    if (!settingsOk) throw new Error('Settings panel did not render expected sections')
     console.log('[webview2-e2e] OK: settings navigation smoke passed')
 
     // 3. Verify Tauri IPC invoke bridge responds cleanly (get_app_version).
@@ -143,7 +145,11 @@ async function main() {
         // ignore cleanup error
       }
     }
-    driver.kill('SIGTERM')
+    if (process.platform === 'win32' && driver.pid) {
+      spawn('taskkill', ['/PID', String(driver.pid), '/T', '/F'], { stdio: 'ignore' })
+    } else {
+      driver.kill('SIGTERM')
+    }
   }
 }
 

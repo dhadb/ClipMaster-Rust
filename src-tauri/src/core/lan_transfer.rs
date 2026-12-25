@@ -17,6 +17,7 @@ use std::time::Duration;
 pub const MAX_LAN_TEXT_BYTES: usize = 1024 * 1024; // 1 MB
 pub const MAX_LAN_IMAGE_BYTES: usize = 10 * 1024 * 1024; // 10 MB
 pub const LAN_IDLE_TIMEOUT_MS: i64 = 10 * 60 * 1000; // 10 min
+const MAX_CONCURRENT_CONNS: usize = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -50,11 +51,12 @@ struct ActiveSession {
     shared: Arc<Mutex<LanSharedPayload>>,
 }
 
-struct ParsedHttpRequest {
+struct ParsedHttpHeaders {
     method: String,
     target: String,
     token_header: String,
-    body: Vec<u8>,
+    content_length: usize,
+    initial_body: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -76,14 +78,21 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 fn detect_lan_ipv4() -> String {
-    // Connecting a UDP socket sends zero packets; it only asks the OS routing table
-    // which local interface IPv4 would reach the LAN/WAN.
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                let ip = addr.ip();
-                if ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified() {
-                    return ip.to_string();
+    // Connecting a UDP socket sends zero packets; probe WAN then RFC1918 subnets
+    // so offline LANs still resolve a usable private IPv4 address.
+    for probe in [
+        "8.8.8.8:80",
+        "192.168.1.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ] {
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(probe).is_ok() {
+                if let Ok(addr) = sock.local_addr() {
+                    let ip = addr.ip();
+                    if ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified() {
+                        return ip.to_string();
+                    }
                 }
             }
         }
@@ -159,8 +168,18 @@ async function sendImg(){{
 }}
 function copyShared(){{
   const t=document.getElementById('shared').textContent;
-  if(navigator.clipboard)navigator.clipboard.writeText(t);
-  document.getElementById('st').textContent='已复制到手机剪贴板';
+  const st=document.getElementById('st');
+  const fallback=()=>{{
+    const ta=document.createElement('textarea');
+    ta.value=t;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.select();
+    let ok=false;try{{ok=document.execCommand('copy');}}catch{{ok=false;}}
+    document.body.removeChild(ta);
+    st.textContent=ok?'已复制到手机剪贴板':'请长按上方文字手动复制';
+  }};
+  if(navigator.clipboard&&window.isSecureContext){{
+    navigator.clipboard.writeText(t).then(()=>{{st.textContent='已复制到手机剪贴板';}}).catch(fallback);
+  }}else{{fallback();}}
 }}
 loadShared();
 </script></body></html>"#
@@ -177,10 +196,7 @@ fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body
     let _ = stream.flush();
 }
 
-fn read_http_request(
-    stream: &mut TcpStream,
-    max_body: usize,
-) -> Result<ParsedHttpRequest, (u16, &'static str)> {
+fn read_http_headers(stream: &mut TcpStream) -> Result<ParsedHttpHeaders, (u16, &'static str)> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let header_end = loop {
@@ -222,15 +238,25 @@ fn read_http_request(
         }
     }
 
-    if content_length > max_body {
-        return Err((413, "Payload too large"));
-    }
+    Ok(ParsedHttpHeaders {
+        method,
+        target,
+        token_header,
+        content_length,
+        initial_body: buf[header_end + 4..].to_vec(),
+    })
+}
 
-    let body_start = header_end + 4;
-    let mut body = buf[body_start..].to_vec();
-    if body.len() > max_body {
+fn read_http_body(
+    stream: &mut TcpStream,
+    mut body: Vec<u8>,
+    content_length: usize,
+    max_body: usize,
+) -> Result<Vec<u8>, (u16, &'static str)> {
+    if content_length > max_body || body.len() > max_body {
         return Err((413, "Payload too large"));
     }
+    let mut chunk = [0u8; 4096];
     while body.len() < content_length {
         let remain = content_length - body.len();
         let to_read = remain.min(chunk.len());
@@ -238,17 +264,12 @@ fn read_http_request(
             .read(&mut chunk[..to_read])
             .map_err(|_| (400, "Body read error"))?;
         if n == 0 {
-            break;
+            return Err((400, "Incomplete request body"));
         }
         body.extend_from_slice(&chunk[..n]);
     }
     body.truncate(content_length);
-    Ok(ParsedHttpRequest {
-        method,
-        target,
-        token_header,
-        body,
-    })
+    Ok(body)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -264,17 +285,13 @@ fn handle_connection(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
-    let ParsedHttpRequest {
-        method,
-        target,
-        token_header,
-        body,
-    } = match read_http_request(&mut stream, MAX_LAN_IMAGE_BYTES) {
+    // Authenticate headers BEFORE reading any potentially large request body.
+    let headers = match read_http_headers(&mut stream) {
         Ok(v) => v,
-        Err((413, msg)) => {
+        Err((431, msg)) => {
             write_response(
                 &mut stream,
-                "413 Payload Too Large",
+                "431 Request Header Fields Too Large",
                 "text/plain",
                 msg.as_bytes(),
             );
@@ -286,9 +303,12 @@ fn handle_connection(
         }
     };
 
-    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-    let candidate_token = if !token_header.is_empty() {
-        token_header.as_str()
+    let (path, query) = headers
+        .target
+        .split_once('?')
+        .unwrap_or((&headers.target, ""));
+    let candidate_token = if !headers.token_header.is_empty() {
+        headers.token_header.as_str()
     } else {
         extract_query_param(query, "t").unwrap_or("")
     };
@@ -303,6 +323,33 @@ fn handle_connection(
     }
 
     last_activity_ms.store(now_ms(), Ordering::SeqCst);
+    let max_for_route = match (headers.method.as_str(), path) {
+        ("POST", "/api/text") => MAX_LAN_TEXT_BYTES,
+        ("POST", "/api/image") => MAX_LAN_IMAGE_BYTES,
+        _ => 0,
+    };
+    let body = match read_http_body(
+        &mut stream,
+        headers.initial_body,
+        headers.content_length,
+        max_for_route,
+    ) {
+        Ok(b) => b,
+        Err((413, msg)) => {
+            write_response(
+                &mut stream,
+                "413 Payload Too Large",
+                "text/plain",
+                msg.as_bytes(),
+            );
+            return;
+        }
+        Err((_, msg)) => {
+            write_response(&mut stream, "400 Bad Request", "text/plain", msg.as_bytes());
+            return;
+        }
+    };
+    let method = headers.method;
 
     match (method.as_str(), path) {
         ("GET", "/") => {
@@ -438,6 +485,7 @@ impl LanTransferManager {
         let act_t = last_activity_ms.clone();
         let shared_t = shared.clone();
         let token_t = token.clone();
+        let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         std::thread::Builder::new()
             .name("clipmaster-lan-transfer".to_string())
             .spawn(move || loop {
@@ -449,7 +497,17 @@ impl LanTransferManager {
                     break;
                 }
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((mut stream, _)) => {
+                        if active_conns.fetch_add(1, Ordering::SeqCst) >= MAX_CONCURRENT_CONNS {
+                            active_conns.fetch_sub(1, Ordering::SeqCst);
+                            write_response(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                "text/plain",
+                                b"Too many connections",
+                            );
+                            continue;
+                        }
                         let _ = stream.set_nonblocking(false);
                         let tok = token_t.clone();
                         let sh = shared_t.clone();
@@ -457,7 +515,15 @@ impl LanTransferManager {
                         let ac = act_t.clone();
                         let ot = on_text.clone();
                         let oi = on_image.clone();
+                        let conns = active_conns.clone();
                         std::thread::spawn(move || {
+                            struct ConnGuard(Arc<std::sync::atomic::AtomicUsize>);
+                            impl Drop for ConnGuard {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, Ordering::SeqCst);
+                                }
+                            }
+                            let _guard = ConnGuard(conns);
                             handle_connection(stream, &tok, &sh, &rc, &ac, &ot, &oi);
                         });
                     }

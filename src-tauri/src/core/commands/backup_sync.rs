@@ -134,6 +134,7 @@ pub async fn configure_folder_sync(
     })
     .await
     .map_err(|e| format!("Configure folder sync task failed: {e}"))??;
+    // Always emit settings-updated so remote config bundle changes reflect immediately.
     let _ = app.emit("settings-updated", state.get_settings());
     if changed {
         let delta = HistoryDelta::reset(&state.get_public_history());

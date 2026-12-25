@@ -78,6 +78,21 @@ impl AppState {
         })
     }
 
+    fn hydrate_item_rich_if_lazy(
+        &self,
+        item: &mut ClipboardItem,
+        vc: Option<&VaultCipher>,
+    ) -> Result<(), String> {
+        if !item.rich_lazy {
+            return Ok(());
+        }
+        let (html, rtf) = self.db.lock().load_item_rich_fields_strict(&item.id, vc)?;
+        item.html = html;
+        item.rtf = rtf;
+        item.rich_lazy = false;
+        Ok(())
+    }
+
     pub fn update_item(&self, id: &str, patch: UpdateItemPatch) -> Result<HistoryDelta, String> {
         if self.is_full_app_locked() {
             return Err("App is locked".to_string());
@@ -109,6 +124,7 @@ impl AppState {
                     if has_vc && vc.is_none() {
                         return Err("Vault is locked; unlock with PIN first".to_string());
                     }
+                    self.hydrate_item_rich_if_lazy(item, vc.as_ref())?;
                     if let Some(ref p) = item.image_path {
                         reencrypt_img = Some((p.clone(), v));
                     }
@@ -183,9 +199,20 @@ impl AppState {
         }
         let item = Arc::make_mut(&mut list[pos]);
         let new_vault = !item.vault;
+        self.hydrate_item_rich_if_lazy(item, vc.as_ref())?;
         if let (Some(ref p), Some(ref vault_cipher)) = (&item.image_path, &vc) {
-            self.images
-                .reencrypt_image_between_vault(p, new_vault, vault_cipher)?;
+            let cur_id = item.id.clone();
+            let shared =
+                self.history.read().iter().any(|other| {
+                    other.id != cur_id && other.image_path.as_deref() == Some(p.as_str())
+                });
+            let next_path = self.images.reencrypt_image_between_vault_isolated(
+                p,
+                new_vault,
+                vault_cipher,
+                shared,
+            )?;
+            item.image_path = Some(next_path);
         }
         item.vault = new_vault;
         let (_, delta) = self.apply_retention_impl(list, Some(&[id.to_string()]), &[]);
@@ -284,15 +311,44 @@ impl AppState {
             }
             if let Some(v) = patch.vault {
                 if v != item.vault && (!has_vc || vc.is_some()) {
-                    if let (Some(ref p), Some(ref vault_cipher)) = (&item.image_path, &vc) {
-                        let _ = self
-                            .images
-                            .reencrypt_image_between_vault(p, v, vault_cipher);
+                    let mut ok = true;
+                    if let Err(e) = self.hydrate_item_rich_if_lazy(item, vc.as_ref()) {
+                        log::warn!(
+                            "batch_update_items: failed to hydrate rich fields for {}: {e}",
+                            item.id
+                        );
+                        ok = false;
                     }
-                    if v {
-                        moved_to_vault_ids.push(item.id.clone());
+                    if ok {
+                        if let (Some(ref p), Some(ref vault_cipher)) = (&item.image_path, &vc) {
+                            let cur_id = item.id.clone();
+                            let shared = self.history.read().iter().any(|other| {
+                                other.id != cur_id
+                                    && other.image_path.as_deref() == Some(p.as_str())
+                            });
+                            match self.images.reencrypt_image_between_vault_isolated(
+                                p,
+                                v,
+                                vault_cipher,
+                                shared,
+                            ) {
+                                Ok(next_path) => item.image_path = Some(next_path),
+                                Err(e) => {
+                                    log::warn!(
+                                        "batch_update_items: failed to re-encrypt image for {}: {e}",
+                                        item.id
+                                    );
+                                    ok = false;
+                                }
+                            }
+                        }
                     }
-                    item.vault = v;
+                    if ok {
+                        if v {
+                            moved_to_vault_ids.push(item.id.clone());
+                        }
+                        item.vault = v;
+                    }
                 }
             }
             if (patch.pinned.is_some() || patch.favorited.is_some()) && !item.vault {

@@ -160,11 +160,8 @@ pub fn set_text_expander_enabled(enabled: bool, state: Arc<AppState>, app: AppHa
 
                     let buf_str = if settings.text_expander_require_delimiter {
                         if is_delim {
-                            extra_backspace = usize::from(ev.vk == 0x20);
+                            extra_backspace = usize::from(is_delim);
                             buffer_slot().lock().as_string()
-                        } else if ev.vk == 0x09 {
-                            reset_expander_buffer();
-                            continue;
                         } else {
                             let Some(ch) = vk_to_ascii(ev.vk, ev.shift) else {
                                 continue;
@@ -196,26 +193,27 @@ pub fn set_text_expander_enabled(enabled: bool, state: Arc<AppState>, app: AppHa
                         continue;
                     }
 
-                    let (triggers, snippet_map): (Vec<(String, String)>, HashMap<String, String>) = {
-                        let guard = state.history.read();
-                        let mut trigs = Vec::new();
-                        let mut smap = HashMap::new();
-                        for i in guard.iter() {
-                            if i.item_type == "image" || i.vault {
-                                continue;
-                            }
-                            if let Some(ref k) = i.trigger_keyword {
-                                trigs.push((i.id.clone(), k.clone()));
-                                let bare = k.trim_start_matches([';', '/', ':']);
-                                smap.entry(k.clone()).or_insert_with(|| i.content.clone());
-                                if !bare.is_empty() {
-                                    smap.entry(bare.to_string())
-                                        .or_insert_with(|| i.content.clone());
+                    let (triggers, snippet_ids): (Vec<(String, String)>, HashMap<String, String>) =
+                        {
+                            let guard = state.history.read();
+                            let mut trigs = Vec::new();
+                            let mut sids = HashMap::new();
+                            for i in guard.iter() {
+                                if i.item_type == "image" || i.vault {
+                                    continue;
+                                }
+                                if let Some(ref k) = i.trigger_keyword {
+                                    trigs.push((i.id.clone(), k.clone()));
+                                    let bare = k.trim_start_matches([';', '/', ':']);
+                                    sids.entry(k.clone()).or_insert_with(|| i.id.clone());
+                                    if !bare.is_empty() {
+                                        sids.entry(bare.to_string())
+                                            .or_insert_with(|| i.id.clone());
+                                    }
                                 }
                             }
-                        }
-                        (trigs, smap)
-                    };
+                            (trigs, sids)
+                        };
                     if triggers.is_empty() {
                         if is_delim {
                             reset_expander_buffer();
@@ -273,7 +271,12 @@ pub fn set_text_expander_enabled(enabled: bool, state: Arc<AppState>, app: AppHa
                     };
 
                     let live = state.read_live_clipboard_text(Some(&item.content));
-                    let lookup = |key: &str| snippet_map.get(key).cloned();
+                    let lookup = |key: &str| {
+                        snippet_ids
+                            .get(key)
+                            .and_then(|sid| state.get_item_detail(sid))
+                            .map(|it| it.content)
+                    };
                     let render_res = render_template_full(
                         &item.content,
                         &live,
@@ -315,27 +318,29 @@ pub fn set_text_expander_enabled(enabled: bool, state: Arc<AppState>, app: AppHa
                                 },
                             },
                         );
-                    } else if let Some(prev) = prev_clip {
-                        let restore_state = state.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_millis(240));
-                            if expanded_seq != 0 && current_sequence_number() != expanded_seq {
-                                return;
-                            }
-                            if let Some(png) = prev.image_png {
-                                if let Ok(seq) = write_clipboard_image(&png) {
-                                    restore_state.mark_self_seq(seq);
+                    } else if outcome == PasteOutcome::Pasted {
+                        if let Some(prev) = prev_clip {
+                            let restore_state = state.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(240));
+                                if expanded_seq != 0 && current_sequence_number() != expanded_seq {
+                                    return;
                                 }
-                            } else if !prev.text.is_empty() {
-                                if let Ok(seq) = write_clipboard_text(
-                                    &prev.text,
-                                    prev.html.as_deref(),
-                                    prev.rtf.as_deref(),
-                                ) {
-                                    restore_state.mark_self_seq(seq);
+                                if let Some(png) = prev.image_png {
+                                    if let Ok(seq) = write_clipboard_image(&png) {
+                                        restore_state.mark_self_seq(seq);
+                                    }
+                                } else if !prev.text.is_empty() {
+                                    if let Ok(seq) = write_clipboard_text(
+                                        &prev.text,
+                                        prev.html.as_deref(),
+                                        prev.rtf.as_deref(),
+                                    ) {
+                                        restore_state.mark_self_seq(seq);
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
                     }
 
                     let _ = app.emit(

@@ -207,6 +207,31 @@ function buildDoc(item: ClipboardItem): SearchDocument {
   }
 }
 
+function isNegationToken(rawToken: string): boolean {
+  if (!rawToken.startsWith('-') || rawToken.length <= 1) return false
+  const body = rawToken.slice(1)
+  // Preserve CLI flags (--verbose, -rf) and negative numbers (-42, -100px) as literal search terms.
+  if (body.startsWith('-') || /^\d/.test(body)) return false
+  const lower = body.toLowerCase()
+  if (
+    body.startsWith('/') ||
+    lower.startsWith('#') ||
+    lower.startsWith('type:') ||
+    lower.startsWith('workspace:') ||
+    lower.startsWith('app:') ||
+    lower.startsWith('domain:') ||
+    lower.startsWith('url:') ||
+    lower.startsWith('after:') ||
+    lower.startsWith('before:') ||
+    lower.startsWith('is:') ||
+    lower.startsWith('has:')
+  ) {
+    return true
+  }
+  // Treat ordinary words (-secret, -draft) as negation, short flags (-r, -rf) as literal.
+  return body.length >= 3 && /^[a-z\u3400-\u9fff]/i.test(body)
+}
+
 function matchesSingleToken(doc: SearchDocument, rawToken: string): boolean {
   const {
     item,
@@ -219,7 +244,7 @@ function matchesSingleToken(doc: SearchDocument, rawToken: string): boolean {
     sourceUrl,
     searchable,
   } = doc
-  const negate = rawToken.startsWith('-') && rawToken.length > 1
+  const negate = isNegationToken(rawToken)
   const body = negate ? rawToken.slice(1) : rawToken
   const token = body.toLowerCase()
 
@@ -292,10 +317,11 @@ function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
 }
 
 function isStructuredToken(rawToken: string): boolean {
-  const body = rawToken.startsWith('-') && rawToken.length > 1 ? rawToken.slice(1) : rawToken
+  const negate = isNegationToken(rawToken)
+  const body = negate ? rawToken.slice(1) : rawToken
   const token = body.toLowerCase()
   return (
-    rawToken.startsWith('-') ||
+    negate ||
     body.startsWith('/') ||
     token.startsWith('#') ||
     token.startsWith('type:') ||
@@ -346,7 +372,9 @@ export function searchClipboardIndex(index: ClipboardSearchIndex, rawQuery: stri
   if (!normalized) return new Set(index.documents.keys())
   const hasTimeToken =
     /(?:^|\s)-?(?:after:|before:|today(?:\s|$)|week(?:\s|$)|\d+[dhm](?:\s|$))/i.test(normalized)
-  const cacheKey = normalized.toLowerCase()
+  const hasRegexToken = /(?:^|\s)-?\//.test(normalized)
+  // Preserve case in cache key when regex tokens are present so /Foo/ and /foo/ never collide.
+  const cacheKey = hasRegexToken ? `re:${normalized}` : normalized.toLowerCase()
   if (!hasTimeToken) {
     const cached = index.queryCache.get(cacheKey)
     if (cached) return cached
@@ -371,7 +399,7 @@ export function getHighlightIndexes(content: string, rawQuery: string): number[]
   const lower = content.toLowerCase()
   const indexes = new Set<number>()
   for (const rawToken of getTokens(rawQuery)) {
-    if (rawToken.startsWith('-') && rawToken.length > 1) continue
+    if (isNegationToken(rawToken)) continue
     if (rawToken.startsWith('/')) {
       const re = parseRegexToken(rawToken)
       if (!re) continue

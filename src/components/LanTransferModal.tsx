@@ -68,11 +68,16 @@ const LanTransferModal: React.FC<Props> = ({ open, itemId, onClose }) => {
 
   const copyUrl = () => {
     if (!status?.url) return
-    void navigator.clipboard.writeText(status.url).then(() => {
-      setCopiedUrl(true)
-      notify(tx('已复制临时链接', 'Copied temporary URL'), 'success')
-      setTimeout(() => setCopiedUrl(false), 1200)
-    })
+    void navigator.clipboard
+      .writeText(status.url)
+      .then(() => {
+        setCopiedUrl(true)
+        notify(tx('已复制临时链接', 'Copied temporary URL'), 'success')
+        setTimeout(() => setCopiedUrl(false), 1200)
+      })
+      .catch(() => {
+        notify(tx('复制链接失败，请手动复制', 'Failed to copy URL'), 'warning')
+      })
   }
 
   return (

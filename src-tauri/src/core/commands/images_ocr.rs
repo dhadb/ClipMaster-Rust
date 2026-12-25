@@ -429,9 +429,9 @@ pub async fn complete_screen_capture(
         None
     };
 
-    let app_for_pin = app.clone();
-    let result =
-        tauri::async_runtime::spawn_blocking(move || -> Result<ScreenCaptureResult, String> {
+    type PendingPin = (crate::models::PinnedCardPayload, (i32, i32));
+    let result = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(ScreenCaptureResult, Option<PendingPin>), String> {
             if mode_norm == "eyedropper" {
                 let hex = sample_pixel_hex(&snapshot, nx, ny)?;
                 let _ = st.write_raw_text_silent(&hex);
@@ -444,13 +444,16 @@ pub async fn complete_screen_capture(
                     favorited: false,
                     vault: false,
                 })?;
-                return Ok(ScreenCaptureResult {
-                    mode: mode_norm,
-                    text: Some(hex),
-                    qr_codes: Vec::new(),
-                    saved_item_id: created.item_id,
-                    delta: Some(created.delta),
-                });
+                return Ok((
+                    ScreenCaptureResult {
+                        mode: mode_norm,
+                        text: Some(hex),
+                        qr_codes: Vec::new(),
+                        saved_item_id: created.item_id,
+                        delta: Some(created.delta),
+                    },
+                    None,
+                ));
             }
             let cropped = crop_normalized_png(&snapshot, nx, ny, nw, nh)?;
             match mode_norm.as_str() {
@@ -471,42 +474,45 @@ pub async fn complete_screen_capture(
                         height: ph,
                         from_vault: false,
                     };
-                    let _ = super::pin_window::open_pin_window(
-                        &app_for_pin,
-                        &st,
-                        payload,
-                        Some((px, py)),
-                    );
-                    Ok(ScreenCaptureResult {
-                        mode: mode_norm,
-                        text: None,
-                        qr_codes: Vec::new(),
-                        saved_item_id: Some(saved_id),
-                        delta: Some(delta),
-                    })
+                    Ok((
+                        ScreenCaptureResult {
+                            mode: mode_norm,
+                            text: None,
+                            qr_codes: Vec::new(),
+                            saved_item_id: Some(saved_id),
+                            delta: Some(delta),
+                        },
+                        Some((payload, (px, py))),
+                    ))
                 }
                 "qr" => {
                     let codes = decode_qr_from_image_bytes(&cropped)?;
                     if let Some(first) = codes.first() {
                         let _ = st.write_raw_text_silent(first);
                     }
-                    Ok(ScreenCaptureResult {
-                        mode: mode_norm,
-                        text: None,
-                        qr_codes: codes,
-                        saved_item_id: None,
-                        delta: None,
-                    })
+                    Ok((
+                        ScreenCaptureResult {
+                            mode: mode_norm,
+                            text: None,
+                            qr_codes: codes,
+                            saved_item_id: None,
+                            delta: None,
+                        },
+                        None,
+                    ))
                 }
                 "redact" => {
                     let (saved_id, delta) = st.import_captured_image(&cropped)?;
-                    Ok(ScreenCaptureResult {
-                        mode: mode_norm,
-                        text: None,
-                        qr_codes: Vec::new(),
-                        saved_item_id: Some(saved_id),
-                        delta: Some(delta),
-                    })
+                    Ok((
+                        ScreenCaptureResult {
+                            mode: mode_norm,
+                            text: None,
+                            qr_codes: Vec::new(),
+                            saved_item_id: Some(saved_id),
+                            delta: Some(delta),
+                        },
+                        None,
+                    ))
                 }
                 _ => {
                     let ocr_lang = st.settings.read().ocr_language.clone();
@@ -515,18 +521,27 @@ pub async fn complete_screen_capture(
                     if !cleaned.is_empty() {
                         let _ = st.write_raw_text_silent(&cleaned);
                     }
-                    Ok(ScreenCaptureResult {
-                        mode: mode_norm,
-                        text: Some(cleaned),
-                        qr_codes: Vec::new(),
-                        saved_item_id: None,
-                        delta: None,
-                    })
+                    Ok((
+                        ScreenCaptureResult {
+                            mode: mode_norm,
+                            text: Some(cleaned),
+                            qr_codes: Vec::new(),
+                            saved_item_id: None,
+                            delta: None,
+                        },
+                        None,
+                    ))
                 }
             }
-        })
-        .await
-        .map_err(|e| format!("Capture processing failed: {e}"))??;
+        },
+    )
+    .await
+    .map_err(|e| format!("Capture processing failed: {e}"))??;
+
+    let (result, pending_pin) = result;
+    if let Some((payload, pos)) = pending_pin {
+        super::pin_window::open_pin_window(&app, state.inner(), payload, Some(pos))?;
+    }
 
     if let Some(ref delta) = result.delta {
         let _ = app.emit("history-delta", delta);

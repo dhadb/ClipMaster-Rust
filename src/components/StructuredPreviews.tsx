@@ -217,8 +217,12 @@ function sanitizeHtmlForSandbox(raw: string): string {
       : raw
   fragment = fragment
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
+    .replace(/<link\b[^>]*>/gi, '')
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-  return `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:system-ui,sans-serif;font-size:13px;line-height:1.5;color:#18181b;margin:10px;background:#fff;word-break:break-word;}img{max-width:100%;height:auto;}pre{background:#f4f4f5;padding:8px;border-radius:6px;overflow:auto;}</style></head><body>${fragment}</body></html>`
+  const csp =
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\';">'
+  return `<!doctype html><html><head><meta charset="utf-8">${csp}<style>body{font-family:system-ui,sans-serif;font-size:13px;line-height:1.5;color:#18181b;margin:10px;background:#fff;word-break:break-word;}img{max-width:100%;height:auto;}pre{background:#f4f4f5;padding:8px;border-radius:6px;overflow:auto;}</style></head><body>${fragment}</body></html>`
 }
 
 export const SafeHtmlPreview: React.FC<{ html: string }> = ({ html }) => {

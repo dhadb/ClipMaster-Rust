@@ -581,12 +581,22 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     }
     const snapTs = summary.timestamp
     const snapCopies = summary.copyCount
+    const snapContent = summary.content
+    const snapTitle = summary.title
+    const snapTags = (summary.tags || []).join('\u001f')
     try {
       const full = await clipmasterAPI.getItemDetail(id)
       if (!full) return null
       const latest =
         get().history.find((i) => i.id === id) ?? get().vaultItems.find((i) => i.id === id)
-      if (!latest || latest.timestamp !== snapTs || latest.copyCount !== snapCopies) {
+      if (
+        !latest ||
+        latest.timestamp !== snapTs ||
+        latest.copyCount !== snapCopies ||
+        latest.content !== snapContent ||
+        latest.title !== snapTitle ||
+        (latest.tags || []).join('\u001f') !== snapTags
+      ) {
         return full
       }
       set((state) => ({ itemDetails: { ...state.itemDetails, [id]: full } }))

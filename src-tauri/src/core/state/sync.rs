@@ -177,7 +177,8 @@ impl AppState {
     }
 
     fn apply_remote_config_bundle(&self, bundle: &crate::models::SyncedConfigBundle) {
-        let mut next = self.settings.read().clone();
+        let mut settings_guard = self.settings.write();
+        let mut next = settings_guard.clone();
         next.redactor_rules.custom_rules = bundle.custom_redactor_rules.clone();
         next.copy_rules = bundle.copy_rules.clone();
         next.custom_transform_chains = bundle.custom_transform_chains.clone();
@@ -188,7 +189,7 @@ impl AppState {
         let _ = guard.save_settings(&sanitized);
         let _ = guard.set_meta("config_sync_updated_at", &bundle.updated_at.to_string());
         drop(guard);
-        *self.settings.write() = sanitized;
+        *settings_guard = sanitized;
     }
 
     pub fn list_sync_devices(&self) -> Vec<SyncDeviceInfo> {

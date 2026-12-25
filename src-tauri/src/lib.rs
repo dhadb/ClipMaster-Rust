@@ -808,6 +808,7 @@ pub fn run() {
                         if win_state.get_settings().minimize_to_tray =>
                     {
                         api.prevent_close();
+                        win_state.lan_transfer.stop();
                         if let Some(w) = win_handle.get_webview_window("main") {
                             let _ = w.hide();
                         }

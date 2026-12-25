@@ -202,6 +202,8 @@ const ClipboardInspector: React.FC = memo(() => {
   const [mdMode, setMdMode] = useState<'raw' | 'preview'>('preview')
   const [jsonView, setJsonView] = useState<'code' | 'tree'>('code')
   const [textView, setTextView] = useState<'raw' | 'table' | 'html'>('raw')
+  const [htmlLoading, setHtmlLoading] = useState(false)
+  const [htmlLoadError, setHtmlLoadError] = useState(false)
   const [imgInfo, setImgInfo] = useState<ImageInfoPayload | null>(null)
   const [flashFormat, setFlashFormat] = useState<string | null>(null)
 
@@ -222,6 +224,8 @@ const ClipboardInspector: React.FC = memo(() => {
     setFlashFormat(null)
     setJsonView('code')
     setTextView('raw')
+    setHtmlLoading(false)
+    setHtmlLoadError(false)
     if (item?.type === 'image' && item.imagePath && isTauriRuntime()) {
       void clipmasterAPI
         .getImageInfo(item.imagePath)
@@ -1106,7 +1110,14 @@ const ClipboardInspector: React.FC = memo(() => {
                       onClick={() => {
                         setTextView('html')
                         if (!item.html && isTauriRuntime()) {
+                          setHtmlLoading(true)
+                          setHtmlLoadError(false)
                           void ensureItemDetail(item.id)
+                            .then((full) => {
+                              if (!full?.html) setHtmlLoadError(true)
+                            })
+                            .catch(() => setHtmlLoadError(true))
+                            .finally(() => setHtmlLoading(false))
                         }
                       }}
                       className={cn(
@@ -1143,7 +1154,11 @@ const ClipboardInspector: React.FC = memo(() => {
                   </Suspense>
                 ) : (
                   <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 text-[11.5px] text-muted-foreground">
-                    {tx('正在加载富文本 HTML…', 'Loading HTML content…')}
+                    {htmlLoading
+                      ? tx('正在加载富文本 HTML…', 'Loading HTML content…')
+                      : htmlLoadError
+                        ? tx('未能加载该条目的 HTML 富文本内容', 'Failed to load HTML content')
+                        : tx('暂无可预览的 HTML 内容', 'No HTML preview available')}
                   </div>
                 )
               ) : (

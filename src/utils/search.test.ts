@@ -297,5 +297,18 @@ describe('search & helpers', () => {
     expect([...searchClipboardIndex(idx, '/err_\\d+/i')]).toEqual(['recent-gh'])
     expect(getHighlightIndexes('ERR_404 on docs', '/ERR_\\d+/')).toEqual([0, 1, 2, 3, 4, 5, 6])
     expect(getHighlightIndexes('hello world', '-world 7d domain:a.com')).toEqual([])
+
+    // Case-sensitive regex cache keys must not collide (/ERR/ vs /err/)
+    expect([...searchClipboardIndex(idx, '/ERR_/')]).toEqual(['recent-gh'])
+    expect([...searchClipboardIndex(idx, '/err_/')]).toEqual([])
+
+    // CLI flags (--verbose, -rf) and negative numbers (-42) must search literally
+    const flagItems: ClipboardItem[] = [
+      { ...sampleItems[0], id: 'flag-1', content: 'git log --verbose -rf -42' },
+    ]
+    const flagIdx = createClipboardSearchIndex(flagItems)
+    expect([...searchClipboardIndex(flagIdx, '--verbose')]).toEqual(['flag-1'])
+    expect([...searchClipboardIndex(flagIdx, '-rf')]).toEqual(['flag-1'])
+    expect([...searchClipboardIndex(flagIdx, '-42')]).toEqual(['flag-1'])
   })
 })
