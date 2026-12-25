@@ -152,7 +152,10 @@ pub fn parse_import_payload(
 
         imported.push(ClipboardItem {
             id: uuid::Uuid::new_v4().to_string(),
+            title: crate::models::normalize_title(obj.get("title").and_then(|v| v.as_str())),
             content: content.to_string(),
+            has_html: html.is_some(),
+            has_rtf: rtf.is_some(),
             html,
             rtf,
             item_type,
@@ -194,16 +197,28 @@ pub fn parse_import_payload(
                 for (k, v) in src {
                     if matches!(
                         k.as_str(),
-                        "hotkey" | "searchHotkey" | "clearHotkey" | "autoStart"
+                        "hotkey"
+                            | "searchHotkey"
+                            | "clearHotkey"
+                            | "redactHotkey"
+                            | "plainPasteHotkey"
+                            | "pauseToggleHotkey"
+                            | "autoStart"
+                            | "folderSync"
+                            | "lastQuickX"
+                            | "lastQuickY"
                     ) {
                         continue;
                     }
                     dst.insert(k.clone(), v.clone());
                 }
             }
-            serde_json::from_value::<Settings>(merged)
-                .ok()
-                .map(Settings::sanitize)
+            serde_json::from_value::<Settings>(merged).ok().map(|s| {
+                let mut clean = s.sanitize();
+                clean.context_paste.markdown_assets_dir =
+                    current_settings.context_paste.markdown_assets_dir.clone();
+                clean
+            })
         });
 
     Ok((imported, settings_patch))

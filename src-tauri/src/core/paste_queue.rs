@@ -11,6 +11,7 @@ pub struct PasteQueueEntry {
     pub content: String,
     pub item_type: String,
     pub image_path: Option<String>,
+    pub files: Option<Vec<String>>,
 }
 
 struct QueueInner {
@@ -112,6 +113,7 @@ impl PasteQueueManager {
                 content: i.content,
                 item_type: i.item_type,
                 image_path: i.image_path,
+                files: i.files,
             })
             .collect();
 
@@ -233,9 +235,12 @@ mod tests {
     fn mk(id: &str, text: &str) -> ClipboardItem {
         ClipboardItem {
             id: id.to_string(),
+            title: None,
             content: text.to_string(),
             html: None,
             rtf: None,
+            has_html: false,
+            has_rtf: false,
             item_type: "text".to_string(),
             timestamp: 1,
             pinned: false,

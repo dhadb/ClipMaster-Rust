@@ -1,4 +1,5 @@
-use crate::models::OcrStatus;
+use crate::core::redactor::find_redaction_byte_spans;
+use crate::models::{OcrSensitiveRegion, OcrStatus, RedactorRules};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 
@@ -231,6 +232,185 @@ pub fn recognize_image_bytes(image_bytes: &[u8]) -> Result<String, String> {
     Ok(out_lines.join("\n"))
 }
 
+/// Pure mapping from OCR word boxes `(text, x, y, width, height)` in one line
+/// to merged pixel-space sensitive bounding boxes clamped to `(img_w, img_h)`.
+/// Kept platform-independent so it can be unit-tested without WinRT.
+pub fn map_sensitive_spans_to_boxes(
+    words: &[(String, f32, f32, f32, f32)],
+    img_w: u32,
+    img_h: u32,
+    rules: &RedactorRules,
+    is_en: bool,
+) -> Vec<OcrSensitiveRegion> {
+    if words.is_empty() || img_w == 0 || img_h == 0 {
+        return Vec::new();
+    }
+    let mut line = String::new();
+    let mut ranges: Vec<(usize, usize, f32, f32, f32, f32)> = Vec::with_capacity(words.len());
+    for (text, x, y, w, h) in words {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(prev_ch) = line.chars().last() {
+            let next_ch = trimmed.chars().next().unwrap_or(' ');
+            if !(is_cjk(prev_ch) && is_cjk(next_ch)) {
+                line.push(' ');
+            }
+        }
+        let start = line.len();
+        line.push_str(trimmed);
+        let end = line.len();
+        ranges.push((start, end, *x, *y, *w, *h));
+    }
+    if line.is_empty() {
+        return Vec::new();
+    }
+
+    let spans = find_redaction_byte_spans(&line, rules, is_en);
+    let mut out = Vec::new();
+    const PAD: f32 = 3.0;
+    for (s_start, s_end, kind, label, original_text) in spans {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for &(w_start, w_end, x, y, w, h) in &ranges {
+            if w_end > s_start && w_start < s_end {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x + w);
+                max_y = max_y.max(y + h);
+            }
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || max_x <= min_x || max_y <= min_y {
+            continue;
+        }
+        let rx = (min_x - PAD).max(0.0).floor() as u32;
+        let ry = (min_y - PAD).max(0.0).floor() as u32;
+        let r_right = (max_x + PAD).min(img_w as f32).ceil() as u32;
+        let r_bottom = (max_y + PAD).min(img_h as f32).ceil() as u32;
+        if r_right > rx && r_bottom > ry {
+            out.push(OcrSensitiveRegion {
+                kind,
+                label,
+                text: original_text,
+                x: rx,
+                y: ry,
+                width: r_right - rx,
+                height: r_bottom - ry,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+pub fn detect_sensitive_boxes_in_image(
+    image_bytes: &[u8],
+    rules: &RedactorRules,
+    is_en: bool,
+) -> Result<Vec<OcrSensitiveRegion>, String> {
+    if image_bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let (engine, _lang) = build_best_ocr_engine()?;
+
+    let stream = InMemoryRandomAccessStream::new()
+        .map_err(|e| format!("InMemoryRandomAccessStream failed: {e}"))?;
+    let writer = DataWriter::CreateDataWriter(&stream)
+        .map_err(|e| format!("DataWriter creation failed: {e}"))?;
+    writer
+        .WriteBytes(image_bytes)
+        .map_err(|e| format!("DataWriter WriteBytes failed: {e}"))?;
+    writer
+        .StoreAsync()
+        .map_err(|e| format!("DataWriter StoreAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("DataWriter StoreAsync.get failed: {e}"))?;
+    writer
+        .FlushAsync()
+        .map_err(|e| format!("DataWriter FlushAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("DataWriter FlushAsync.get failed: {e}"))?;
+    let _ = writer.DetachStream();
+    stream
+        .Seek(0)
+        .map_err(|e| format!("Stream seek failed: {e}"))?;
+
+    let decoder = BitmapDecoder::CreateAsync(&stream)
+        .map_err(|e| format!("BitmapDecoder CreateAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("BitmapDecoder decode failed: {e}"))?;
+    let mut bitmap = decoder
+        .GetSoftwareBitmapAsync()
+        .map_err(|e| format!("GetSoftwareBitmapAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("GetSoftwareBitmapAsync.get failed: {e}"))?;
+    let img_w = bitmap.PixelWidth().unwrap_or(0).max(0) as u32;
+    let img_h = bitmap.PixelHeight().unwrap_or(0).max(0) as u32;
+
+    let fmt = bitmap
+        .BitmapPixelFormat()
+        .unwrap_or(BitmapPixelFormat::Bgra8);
+    if fmt != BitmapPixelFormat::Bgra8 && fmt != BitmapPixelFormat::Gray8 {
+        if let Ok(converted) = SoftwareBitmap::Convert(&bitmap, BitmapPixelFormat::Bgra8) {
+            bitmap = converted;
+        }
+    }
+
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(|e| format!("OcrEngine RecognizeAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("OcrEngine RecognizeAsync.get failed: {e}"))?;
+
+    let lines = result
+        .Lines()
+        .map_err(|e| format!("OCR Lines() failed: {e}"))?;
+    let line_count = lines.Size().unwrap_or(0);
+    let mut regions = Vec::new();
+    for i in 0..line_count {
+        let Ok(line) = lines.GetAt(i) else {
+            continue;
+        };
+        let Ok(words_view) = line.Words() else {
+            continue;
+        };
+        let word_count = words_view.Size().unwrap_or(0);
+        let mut words = Vec::with_capacity(word_count as usize);
+        for j in 0..word_count {
+            if let Ok(word) = words_view.GetAt(j) {
+                if let (Ok(txt), Ok(rect)) = (word.Text(), word.BoundingRect()) {
+                    words.push((
+                        txt.to_string_lossy(),
+                        rect.X,
+                        rect.Y,
+                        rect.Width,
+                        rect.Height,
+                    ));
+                }
+            }
+        }
+        regions.extend(map_sensitive_spans_to_boxes(
+            &words, img_w, img_h, rules, is_en,
+        ));
+    }
+    Ok(regions)
+}
+
+#[cfg(not(windows))]
+pub fn detect_sensitive_boxes_in_image(
+    _image_bytes: &[u8],
+    _rules: &RedactorRules,
+    _is_en: bool,
+) -> Result<Vec<OcrSensitiveRegion>, String> {
+    Ok(Vec::new())
+}
+
 #[cfg(not(windows))]
 pub fn recognize_image_bytes(_image_bytes: &[u8]) -> Result<String, String> {
     Ok(String::new())
@@ -295,5 +475,24 @@ mod tests {
             clean_cjk_ocr_line("Hello   World  测试 文本 ， 你 好 ！"),
             "Hello World 测试文本，你好！"
         );
+    }
+
+    #[test]
+    fn maps_sensitive_spans_to_clamped_word_boxes() {
+        let words = vec![
+            ("联".to_string(), 10.0, 20.0, 12.0, 16.0),
+            ("系".to_string(), 22.0, 20.0, 12.0, 16.0),
+            ("alice@example.com".to_string(), 40.0, 20.0, 120.0, 16.0),
+            ("手机".to_string(), 170.0, 20.0, 24.0, 16.0),
+            ("13800138000".to_string(), 200.0, 20.0, 90.0, 16.0),
+        ];
+        let boxes = map_sensitive_spans_to_boxes(&words, 280, 100, &RedactorRules::default(), true);
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0].kind, "email");
+        assert_eq!(boxes[0].x, 37);
+        assert_eq!(boxes[0].width, 126);
+        assert_eq!(boxes[1].kind, "phone");
+        // Clamped right edge at img_w = 280
+        assert!(boxes[1].x + boxes[1].width <= 280);
     }
 }

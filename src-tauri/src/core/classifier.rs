@@ -258,9 +258,12 @@ mod tests {
     fn item(id: &str, content: &str, ts: i64) -> ClipboardItem {
         ClipboardItem {
             id: id.to_string(),
+            title: None,
             content: content.to_string(),
             html: None,
             rtf: None,
+            has_html: false,
+            has_rtf: false,
             item_type: "text".to_string(),
             timestamp: ts,
             pinned: false,

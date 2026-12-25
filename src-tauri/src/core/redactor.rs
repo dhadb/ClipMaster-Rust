@@ -1,6 +1,7 @@
 use crate::core::privacy::{is_valid_chinese_id, passes_luhn_check};
 use crate::models::{RedactionResult, RedactionSpan, RedactorRules};
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -8,9 +9,9 @@ struct RawSpan {
     start: usize,
     end: usize,
     priority: u8,
-    kind: &'static str,
-    label: &'static str,
-    replacement: &'static str,
+    kind: Cow<'static, str>,
+    label: Cow<'static, str>,
+    replacement: Cow<'static, str>,
 }
 
 fn re_pem_block() -> &'static Regex {
@@ -114,6 +115,10 @@ fn byte_to_utf16_offset(s: &str, byte_idx: usize) -> usize {
 }
 
 pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
+    redact_text_localized(input, rules, false)
+}
+
+pub fn redact_text_localized(input: &str, rules: &RedactorRules, is_en: bool) -> RedactionResult {
     if input.is_empty() {
         return RedactionResult {
             original: String::new(),
@@ -132,9 +137,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                 start: m.start(),
                 end: m.end(),
                 priority: 100,
-                kind: "private_key",
-                label: "私钥",
-                replacement: "[REDACTED_PRIVATE_KEY]",
+                kind: Cow::Borrowed("private_key"),
+                label: Cow::Borrowed(if is_en { "Private Key" } else { "私钥" }),
+                replacement: Cow::Borrowed("[REDACTED_PRIVATE_KEY]"),
             });
         }
     }
@@ -145,9 +150,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                 start: m.start(),
                 end: m.end(),
                 priority: 95,
-                kind: "jwt",
-                label: "JWT",
-                replacement: "[REDACTED_JWT]",
+                kind: Cow::Borrowed("jwt"),
+                label: Cow::Borrowed("JWT"),
+                replacement: Cow::Borrowed("[REDACTED_JWT]"),
             });
         }
     }
@@ -158,9 +163,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                 start: m.start(),
                 end: m.end(),
                 priority: 90,
-                kind: "api_key",
-                label: "API Key",
-                replacement: "[REDACTED_KEY]",
+                kind: Cow::Borrowed("api_key"),
+                label: Cow::Borrowed("API Key"),
+                replacement: Cow::Borrowed("[REDACTED_KEY]"),
             });
         }
         for cap in re_bearer_token().captures_iter(input) {
@@ -169,9 +174,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                     start: m.start(),
                     end: m.end(),
                     priority: 88,
-                    kind: "api_key",
-                    label: "Bearer Token",
-                    replacement: "[REDACTED_KEY]",
+                    kind: Cow::Borrowed("api_key"),
+                    label: Cow::Borrowed("Bearer Token"),
+                    replacement: Cow::Borrowed("[REDACTED_KEY]"),
                 });
             }
         }
@@ -184,9 +189,13 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                     start: m.start(),
                     end: m.end(),
                     priority: 86,
-                    kind: "kv_secret",
-                    label: "连接串密码",
-                    replacement: "[REDACTED_SECRET]",
+                    kind: Cow::Borrowed("kv_secret"),
+                    label: Cow::Borrowed(if is_en {
+                        "Connection Password"
+                    } else {
+                        "连接串密码"
+                    }),
+                    replacement: Cow::Borrowed("[REDACTED_SECRET]"),
                 });
             }
         }
@@ -200,9 +209,13 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                     start: m.start(),
                     end: m.end(),
                     priority: 82,
-                    kind: "kv_secret",
-                    label: "密钥/密码",
-                    replacement: "[REDACTED_SECRET]",
+                    kind: Cow::Borrowed("kv_secret"),
+                    label: Cow::Borrowed(if is_en {
+                        "Secret / Password"
+                    } else {
+                        "密钥/密码"
+                    }),
+                    replacement: Cow::Borrowed("[REDACTED_SECRET]"),
                 });
             }
         }
@@ -215,9 +228,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                     start: m.start(),
                     end: m.end(),
                     priority: 80,
-                    kind: "id_number",
-                    label: "身份证号",
-                    replacement: "[REDACTED_ID]",
+                    kind: Cow::Borrowed("id_number"),
+                    label: Cow::Borrowed(if is_en { "ID Number" } else { "身份证号" }),
+                    replacement: Cow::Borrowed("[REDACTED_ID]"),
                 });
             }
         }
@@ -230,11 +243,43 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                     start: m.start(),
                     end: m.end(),
                     priority: 78,
-                    kind: "payment_card",
-                    label: "银行卡号",
-                    replacement: "[REDACTED_CARD]",
+                    kind: Cow::Borrowed("payment_card"),
+                    label: Cow::Borrowed(if is_en {
+                        "Payment Card"
+                    } else {
+                        "银行卡号"
+                    }),
+                    replacement: Cow::Borrowed("[REDACTED_CARD]"),
                 });
             }
+        }
+    }
+
+    // User-defined custom regex rules (priority 75, skips invalid regexes & zero-width matches).
+    for rule in &rules.custom_rules {
+        if !rule.enabled || rule.pattern.trim().is_empty() {
+            continue;
+        }
+        let Ok(re) = Regex::new(&rule.pattern) else {
+            continue;
+        };
+        let replacement = if rule.replacement.trim().is_empty() {
+            "[REDACTED]".to_string()
+        } else {
+            rule.replacement.clone()
+        };
+        for m in re.find_iter(input) {
+            if m.start() == m.end() {
+                continue;
+            }
+            raw.push(RawSpan {
+                start: m.start(),
+                end: m.end(),
+                priority: 75,
+                kind: Cow::Owned(format!("custom:{}", rule.id)),
+                label: Cow::Owned(rule.name.clone()),
+                replacement: Cow::Owned(replacement.clone()),
+            });
         }
     }
 
@@ -244,9 +289,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                 start: m.start(),
                 end: m.end(),
                 priority: 70,
-                kind: "email",
-                label: "邮箱",
-                replacement: "<EMAIL>",
+                kind: Cow::Borrowed("email"),
+                label: Cow::Borrowed(if is_en { "Email" } else { "邮箱" }),
+                replacement: Cow::Borrowed("<EMAIL>"),
             });
         }
     }
@@ -270,9 +315,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                     start: m.start(),
                     end: m.end(),
                     priority: 65,
-                    kind: "phone",
-                    label: "手机号",
-                    replacement: "<PHONE>",
+                    kind: Cow::Borrowed("phone"),
+                    label: Cow::Borrowed(if is_en { "Phone" } else { "手机号" }),
+                    replacement: Cow::Borrowed("<PHONE>"),
                 });
             }
         }
@@ -281,9 +326,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                 start: m.start(),
                 end: m.end(),
                 priority: 64,
-                kind: "phone",
-                label: "电话号码",
-                replacement: "<PHONE>",
+                kind: Cow::Borrowed("phone"),
+                label: Cow::Borrowed(if is_en { "Phone" } else { "电话号码" }),
+                replacement: Cow::Borrowed("<PHONE>"),
             });
         }
     }
@@ -299,9 +344,9 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                 start: m.start(),
                 end: m.end(),
                 priority: 55,
-                kind: "ip_address",
-                label: "IP 地址",
-                replacement: "<IP>",
+                kind: Cow::Borrowed("ip_address"),
+                label: Cow::Borrowed(if is_en { "IP Address" } else { "IP 地址" }),
+                replacement: Cow::Borrowed("<IP>"),
             });
         }
     }
@@ -318,9 +363,13 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                         start: m.start(),
                         end: m.end(),
                         priority: 50,
-                        kind: "user_path",
-                        label: "路径用户名",
-                        replacement: "<USER>",
+                        kind: Cow::Borrowed("user_path"),
+                        label: Cow::Borrowed(if is_en {
+                            "User Path"
+                        } else {
+                            "路径用户名"
+                        }),
+                        replacement: Cow::Borrowed("<USER>"),
                     });
                 }
             }
@@ -333,9 +382,13 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
                         start: m.start(),
                         end: m.end(),
                         priority: 50,
-                        kind: "user_path",
-                        label: "路径用户名",
-                        replacement: "<USER>",
+                        kind: Cow::Borrowed("user_path"),
+                        label: Cow::Borrowed(if is_en {
+                            "User Path"
+                        } else {
+                            "路径用户名"
+                        }),
+                        replacement: Cow::Borrowed("<USER>"),
                     });
                 }
             }
@@ -374,7 +427,7 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
     for s in selected {
         redacted.push_str(&input[cursor..s.start]);
         let redacted_byte_start = redacted.len();
-        redacted.push_str(s.replacement);
+        redacted.push_str(s.replacement.as_ref());
         let redacted_byte_end = redacted.len();
 
         let original_start = byte_to_utf16_offset(input, s.start);
@@ -382,17 +435,19 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
         let redacted_start = byte_to_utf16_offset(&redacted, redacted_byte_start);
         let redacted_end = byte_to_utf16_offset(&redacted, redacted_byte_end);
 
-        *counts_by_kind.entry(s.kind.to_string()).or_insert(0) += 1;
+        *counts_by_kind
+            .entry(s.kind.clone().into_owned())
+            .or_insert(0) += 1;
 
         spans.push(RedactionSpan {
-            kind: s.kind.to_string(),
-            label: s.label.to_string(),
+            kind: s.kind.into_owned(),
+            label: s.label.into_owned(),
             original_start,
             original_end,
             redacted_start,
             redacted_end,
             original_text: input[s.start..s.end].to_string(),
-            replacement: s.replacement.to_string(),
+            replacement: s.replacement.into_owned(),
         });
         cursor = s.end;
     }
@@ -406,6 +461,42 @@ pub fn redact_text(input: &str, rules: &RedactorRules) -> RedactionResult {
         total_redactions,
         counts_by_kind,
     }
+}
+
+/// Return byte-offset spans `(start, end, kind, label, original_text)` for all
+/// sensitive matches resolved with the same priority/overlap rules as
+/// [`redact_text_localized`]. Useful for mapping OCR word boxes onto sensitive
+/// regions inside screenshots without round-tripping through UTF-16 offsets.
+pub fn find_redaction_byte_spans(
+    input: &str,
+    rules: &RedactorRules,
+    is_en: bool,
+) -> Vec<(usize, usize, String, String, String)> {
+    let result = redact_text_localized(input, rules, is_en);
+    if result.spans.is_empty() {
+        return Vec::new();
+    }
+    // Build a UTF-16 code-unit -> UTF-8 byte-index table for exact conversion.
+    let mut u16_to_byte = Vec::with_capacity(input.len() + 1);
+    let mut u16_pos = 0usize;
+    for (byte_idx, ch) in input.char_indices() {
+        for _ in 0..ch.len_utf16() {
+            u16_to_byte.push(byte_idx);
+            u16_pos += 1;
+        }
+    }
+    u16_to_byte.push(input.len());
+    let _ = u16_pos;
+
+    result
+        .spans
+        .into_iter()
+        .filter_map(|sp| {
+            let bs = *u16_to_byte.get(sp.original_start)?;
+            let be = *u16_to_byte.get(sp.original_end)?;
+            Some((bs, be, sp.kind, sp.label, sp.original_text))
+        })
+        .collect()
 }
 
 /// Maximum number of characters retained from a redacted panic payload that is
@@ -580,5 +671,48 @@ mod tests {
         let sample = format!("{pad} sk-proj-1234567890abcdefghij123456");
         let out = redact_panic_payload(&sample, Some(&RedactorRules::default()));
         assert!(!out.contains("sk-proj-1234567890abcdefghij123456"));
+    }
+
+    #[test]
+    fn applies_custom_rules_and_skips_invalid_or_zero_width_patterns() {
+        use crate::models::CustomRedactorRule;
+        let rules = RedactorRules {
+            custom_rules: vec![
+                CustomRedactorRule {
+                    id: "emp".to_string(),
+                    name: "Employee ID".to_string(),
+                    pattern: r"EMP-\d{5}".to_string(),
+                    replacement: "<EMP>".to_string(),
+                    enabled: true,
+                },
+                CustomRedactorRule {
+                    id: "disabled".to_string(),
+                    name: "Disabled".to_string(),
+                    pattern: r"SECRET_XYZ".to_string(),
+                    replacement: "<NO>".to_string(),
+                    enabled: false,
+                },
+                CustomRedactorRule {
+                    id: "zero".to_string(),
+                    name: "Zero width".to_string(),
+                    pattern: r"^".to_string(),
+                    replacement: "<ZERO>".to_string(),
+                    enabled: true,
+                },
+                CustomRedactorRule {
+                    id: "bad".to_string(),
+                    name: "Invalid".to_string(),
+                    pattern: r"[unclosed".to_string(),
+                    replacement: "<BAD>".to_string(),
+                    enabled: true,
+                },
+            ],
+            ..Default::default()
+        };
+        let res = redact_text_localized("Owner EMP-12345 and SECRET_XYZ", &rules, true);
+        assert_eq!(res.redacted, "Owner <EMP> and SECRET_XYZ");
+        assert_eq!(res.total_redactions, 1);
+        assert_eq!(res.spans[0].kind, "custom:emp");
+        assert_eq!(res.spans[0].label, "Employee ID");
     }
 }
