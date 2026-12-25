@@ -58,17 +58,21 @@ pub struct DownloadResult {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(60))
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
         .user_agent("ClipMaster-Rust-Updater/1.0 (+https://github.com/dhadb/ClipMaster-Rust)")
+        // Return non-2xx responses as `Ok` so we can read the GitHub API error
+        // body (rate-limit messages) instead of only seeing the status code.
+        .http_status_as_error(false)
         .build()
+        .into()
 }
 
 fn map_ureq_err(e: ureq::Error) -> String {
     match e {
-        ureq::Error::Status(code, _) => format!("HTTP {code}"),
-        ureq::Error::Transport(t) => format!("network error: {t}"),
+        ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+        other => format!("network error: {other}"),
     }
 }
 
@@ -219,28 +223,25 @@ pub fn parse_release(json: &serde_json::Value, current_version: &str) -> UpdateI
 }
 
 fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    match agent
+    let mut resp = agent
         .get(url)
-        .set("Accept", "application/vnd.github+json")
+        .header("Accept", "application/vnd.github+json")
         .call()
-    {
-        Ok(resp) => {
-            if resp.status() != 200 {
-                return Err(format!("HTTP {}", resp.status()));
-            }
-            resp.into_string()
-                .map_err(|e| format!("failed to read response: {e}"))
-        }
-        Err(ureq::Error::Status(code, resp)) => {
-            let body = resp.into_string().unwrap_or_default();
-            let limited = body.to_lowercase().contains("rate limit");
-            if (code == 403 || code == 429) && limited {
-                Err(format!("GitHub API rate limit exceeded (HTTP {code})"))
-            } else {
-                Err(format!("HTTP {code}"))
-            }
-        }
-        Err(e) => Err(map_ureq_err(e)),
+        .map_err(map_ureq_err)?;
+    let status = resp.status().as_u16();
+    if status == 200 {
+        return resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| format!("failed to read response: {e}"));
+    }
+    // Read the error body so a GitHub API rate-limit message can be surfaced.
+    let body = resp.body_mut().read_to_string().unwrap_or_default();
+    let limited = body.to_lowercase().contains("rate limit");
+    if (status == 403 || status == 429) && limited {
+        Err(format!("GitHub API rate limit exceeded (HTTP {status})"))
+    } else {
+        Err(format!("HTTP {status}"))
     }
 }
 
@@ -426,17 +427,20 @@ where
     }
 
     let agent = agent();
-    let resp = agent.get(&url).call().map_err(map_ureq_err)?;
-    if resp.status() != 200 {
-        return Err(format!("HTTP {}", resp.status()));
+    let resp = agent.get(url.as_str()).call().map_err(map_ureq_err)?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        return Err(format!("HTTP {status}"));
     }
     let total = resp
-        .header("Content-Length")
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
         .or(info.asset_size)
         .unwrap_or(0);
 
-    let mut reader = resp.into_reader();
+    let mut reader = resp.into_body().into_reader();
     let mut file = File::create(&path).map_err(|e| format!("failed to create file: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
