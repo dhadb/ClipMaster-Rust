@@ -44,6 +44,10 @@ pub fn copy_to_clipboard(
     if !delta.upserted.is_empty() || !delta.deleted_ids.is_empty() {
         let _ = app.emit("history-delta", &delta);
     }
+    let clear_status = state.get_clipboard_clear_status();
+    if clear_status.active && opts.clear_clipboard_after_seconds.is_some_and(|s| s > 0) {
+        let _ = app.emit("clipboard-clear-scheduled", &clear_status);
+    }
     if let Some(notice) = context_notice {
         let _ = app.emit("context-paste-applied", &notice);
     }
@@ -107,6 +111,7 @@ pub fn update_item_tags(
             title: None,
             trigger_keyword: None,
             content: None,
+            vault: None,
             tags: Some(tags),
             workspace: None,
         },
@@ -235,6 +240,22 @@ pub fn diff_texts(
         &right_label,
         &right_body,
     ))
+}
+
+#[tauri::command]
+pub fn get_vault_items(state: State<'_, Arc<AppState>>) -> Result<Vec<ClipboardItem>, String> {
+    state.get_vault_items_summaries()
+}
+
+#[tauri::command]
+pub fn toggle_item_vault(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<bool, String> {
+    let (now_vault, delta) = state.toggle_item_vault(&id)?;
+    let _ = app.emit("history-delta", &delta);
+    Ok(now_vault)
 }
 
 #[tauri::command]

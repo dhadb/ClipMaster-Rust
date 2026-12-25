@@ -311,6 +311,16 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
                                 is_english_language(&s.language),
                             );
                             if st.write_raw_text_silent(&result.redacted).is_ok() {
+                                if s.auto_clear_redacted_seconds > 0 {
+                                    if let Some(status) = st.schedule_clipboard_clear(
+                                        crate::win32::clipboard_monitor::current_sequence_number(),
+                                        s.auto_clear_redacted_seconds,
+                                        "redacted",
+                                    ) {
+                                        let _ =
+                                            app_handle.emit("clipboard-clear-scheduled", &status);
+                                    }
+                                }
                                 let _ = app_handle.emit("redactor-pasted", &result);
                                 if let Some(fg) = target {
                                     let method = resolve_paste_method(Some(&fg), &s.context_paste);
@@ -794,39 +804,93 @@ pub fn run() {
                 if priv_changed {
                     let _ = clip_handle.emit("privacy-updated", clip_state.get_privacy_state());
                 }
+                let clear_st = clip_state.get_clipboard_clear_status();
+                if clear_st.active {
+                    let _ = clip_handle.emit("clipboard-clear-scheduled", &clear_st);
+                }
             }));
 
-            // Lightweight background housekeeping timer (every 3s: timed pause auto-resume, daily counter rollover, deferred image deletes)
+            // Listen for Windows session lock (Win+L) to auto-lock app/vault.
+            let lock_handle = handle.clone();
+            let lock_state = state.clone();
+            crate::win32::auth::start_session_lock_listener(Arc::new(move || {
+                let s = lock_state.get_settings();
+                if s.app_lock_enabled && s.app_lock_on_session_lock {
+                    let status = lock_state.lock_app_now();
+                    let _ = lock_handle.emit("app-lock-changed", &status);
+                    if status.locked {
+                        let _ = lock_handle
+                            .emit("history-delta", &crate::models::HistoryDelta::reset(&[]));
+                    }
+                }
+            }));
+
+            // Lightweight background housekeeping timer (1s tick for clipboard auto-clear & idle lock;
+            // every 3s for timed pause auto-resume, daily counter rollover, deferred image deletes, drag cleanup).
             let bg_handle = handle.clone();
             let bg_state = state.clone();
             std::thread::Builder::new()
                 .name("clipmaster-housekeeping".to_string())
-                .spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    bg_state.flush_expired_image_deletes();
-                    crate::win32::drag_drop::cleanup_expired_drag_temp_files();
-                    let rolled = bg_state.refresh_daily_counter();
-                    let resumed = bg_state.check_pause_auto_resume(None);
-                    if rolled || resumed {
-                        let _ = bg_handle.emit("privacy-updated", bg_state.get_privacy_state());
-                    }
-                    if bg_state.paste_queue.check_idle_timeout() {
-                        let _ =
-                            bg_handle.emit("paste-queue-updated", bg_state.paste_queue.snapshot());
+                .spawn(move || {
+                    let mut tick: u64 = 0;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        tick = tick.wrapping_add(1);
+                        if bg_state.check_and_execute_clipboard_clear() {
+                            let _ = bg_handle.emit("clipboard-auto-cleared", true);
+                        }
+                        if bg_state.check_idle_auto_lock() {
+                            let status = bg_state.get_app_lock_status();
+                            let _ = bg_handle.emit("app-lock-changed", &status);
+                            if status.locked {
+                                let _ = bg_handle.emit(
+                                    "history-delta",
+                                    &crate::models::HistoryDelta::reset(&[]),
+                                );
+                            }
+                        }
+                        if tick.is_multiple_of(3) {
+                            bg_state.flush_expired_image_deletes();
+                            crate::win32::drag_drop::cleanup_expired_drag_temp_files();
+                            let rolled = bg_state.refresh_daily_counter();
+                            let resumed = bg_state.check_pause_auto_resume(None);
+                            if rolled || resumed {
+                                let _ =
+                                    bg_handle.emit("privacy-updated", bg_state.get_privacy_state());
+                            }
+                            if bg_state.paste_queue.check_idle_timeout() {
+                                let _ = bg_handle
+                                    .emit("paste-queue-updated", bg_state.paste_queue.snapshot());
+                            }
+                        }
                     }
                 })
                 .ok();
 
-            // Dedicated folder-sync watcher thread so slow SMB/cloud drives
-            // never stall the 3s housekeeping loop.
+            // Event-driven folder-sync watcher (ReadDirectoryChangesW + 500ms debounce)
+            // backed by a low-frequency 15s fallback wake so SMB/cloud drives still converge.
+            state.attach_folder_watcher();
             let sync_handle = handle.clone();
             let sync_state = state.clone();
             std::thread::Builder::new()
                 .name("clipmaster-folder-sync".to_string())
-                .spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_secs(5));
-                    if let Some(delta) = sync_state.run_folder_sync_if_due() {
-                        let _ = sync_handle.emit("history-delta", &delta);
+                .spawn(move || {
+                    let wake = sync_state.sync_wake.clone();
+                    loop {
+                        let (lock, cvar) = &*wake;
+                        if let Ok(guard) = lock.lock() {
+                            let (mut g, _) = cvar
+                                .wait_timeout_while(
+                                    guard,
+                                    std::time::Duration::from_secs(15),
+                                    |ready| !*ready,
+                                )
+                                .unwrap_or_else(|e| e.into_inner());
+                            *g = false;
+                        }
+                        if let Some(delta) = sync_state.run_folder_sync_if_due() {
+                            let _ = sync_handle.emit("history-delta", &delta);
+                        }
                     }
                 })
                 .ok();
@@ -957,6 +1021,16 @@ pub fn run() {
             commands::images_ocr::get_capture_preview,
             commands::images_ocr::complete_screen_capture,
             commands::images_ocr::cancel_screen_capture,
+            commands::settings_window::get_clipboard_clear_status,
+            commands::settings_window::clear_system_clipboard_now,
+            commands::settings_window::get_app_lock_status,
+            commands::settings_window::configure_app_lock,
+            commands::settings_window::lock_app_now,
+            commands::settings_window::unlock_app,
+            commands::history::get_vault_items,
+            commands::history::toggle_item_vault,
+            commands::backup_sync::list_sync_devices,
+            commands::backup_sync::delete_sync_device_snapshot,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");

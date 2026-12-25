@@ -3,7 +3,9 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog'
 import type {
+  AppLockStatus,
   BatchUpdateItemPatch,
+  ClipboardClearStatus,
   ClipboardItem,
   ClipboardItemDraft,
   ContextPasteNotice,
@@ -35,6 +37,7 @@ import type {
   SmartActionExecResult,
   SmartActionPreview,
   StorageHealth,
+  SyncDeviceInfo,
   TemplateRenderResult,
   TextDiffResult,
   UpdateDownloadProgress,
@@ -84,6 +87,33 @@ export const clipmasterAPI = {
   restoreItems: (items: ClipboardItem[]) => invoke<HistoryDelta>('restore_items', { items }),
   clearHistory: () => invoke<HistoryDelta>('clear_history'),
   clearAllHistory: () => invoke<HistoryDelta>('clear_all_history'),
+  getVaultItems: () => invoke<ClipboardItem[]>('get_vault_items'),
+  toggleItemVault: (id: string) => invoke<boolean>('toggle_item_vault', { id }),
+  getClipboardClearStatus: () => invoke<ClipboardClearStatus>('get_clipboard_clear_status'),
+  clearSystemClipboardNow: () => invoke<boolean>('clear_system_clipboard_now'),
+  getAppLockStatus: () => invoke<AppLockStatus>('get_app_lock_status'),
+  configureAppLock: (opts: {
+    enabled: boolean
+    pin?: string
+    useWindowsHello: boolean
+    idleMinutes: number
+    lockOnSessionLock: boolean
+    vaultOnly: boolean
+  }) =>
+    invoke<AppLockStatus>('configure_app_lock', {
+      enabled: opts.enabled,
+      pin: opts.pin ?? null,
+      useWindowsHello: opts.useWindowsHello,
+      idleMinutes: opts.idleMinutes,
+      lockOnSessionLock: opts.lockOnSessionLock,
+      vaultOnly: opts.vaultOnly,
+    }),
+  lockAppNow: () => invoke<AppLockStatus>('lock_app_now'),
+  unlockApp: (method: 'windows-hello' | 'pin', pin?: string) =>
+    invoke<AppLockStatus>('unlock_app', { method, pin: pin ?? null }),
+  listSyncDevices: () => invoke<SyncDeviceInfo[]>('list_sync_devices'),
+  deleteSyncDeviceSnapshot: (deviceId: string) =>
+    invoke<SyncDeviceInfo[]>('delete_sync_device_snapshot', { deviceId }),
   diffTexts: (leftId: string, rightId: string) =>
     invoke<TextDiffResult>('diff_texts', { leftId, rightId }),
   startNativeDrag: (itemId: string) => invoke<void>('start_native_drag', { itemId }),
@@ -117,12 +147,16 @@ export const clipmasterAPI = {
     passphrase?: string
     scope?: FolderSyncScope
     intervalMinutes?: number
+    syncFavoriteImages?: boolean
+    maxSyncImageKb?: number
   }) =>
     invoke<FolderSyncStatus>('configure_folder_sync', {
       syncDir: opts.syncDir,
       passphrase: opts.passphrase ?? null,
       scope: opts.scope ?? null,
       intervalMinutes: opts.intervalMinutes ?? null,
+      syncFavoriteImages: opts.syncFavoriteImages ?? false,
+      maxSyncImageKb: opts.maxSyncImageKb ?? 1024,
     }),
   runFolderSync: () => invoke<FolderSyncStatus>('run_folder_sync'),
   disableFolderSync: (clearPassphrase = false) =>
@@ -305,6 +339,12 @@ export const clipmasterAPI = {
     listen<string>('expander-prompt-template', (e) => cb(e.payload)),
   onScreenCaptureResult: (cb: (res: ScreenCaptureResult) => void): Promise<UnlistenFn> =>
     listen<ScreenCaptureResult>('screen-capture-result', (e) => cb(e.payload)),
+  onAppLockChanged: (cb: (status: AppLockStatus) => void): Promise<UnlistenFn> =>
+    listen<AppLockStatus>('app-lock-changed', (e) => cb(e.payload)),
+  onClipboardClearScheduled: (cb: (status: ClipboardClearStatus) => void): Promise<UnlistenFn> =>
+    listen<ClipboardClearStatus>('clipboard-clear-scheduled', (e) => cb(e.payload)),
+  onClipboardAutoCleared: (cb: (cleared: boolean) => void): Promise<UnlistenFn> =>
+    listen<boolean>('clipboard-auto-cleared', (e) => cb(e.payload)),
 
   // Software updates (GitHub Releases)
   checkUpdate: () => invoke<UpdateInfo>('check_update'),

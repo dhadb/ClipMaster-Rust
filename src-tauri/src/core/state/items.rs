@@ -64,6 +64,7 @@ impl AppState {
                 tags,
                 ocr_text: None,
                 trigger_keyword,
+                vault: draft.vault,
                 content_truncated: false,
                 content_length: 0,
                 ocr_truncated: false,
@@ -84,7 +85,11 @@ impl AppState {
 
     pub fn update_item(&self, id: &str, patch: UpdateItemPatch) -> Result<HistoryDelta, String> {
         let mut list = self.history.read().clone();
+        let mut moved_to_vault = false;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            if item.vault && !self.is_vault_accessible() {
+                return Err("Vault is locked".to_string());
+            }
             if let Some(raw_title) = patch.title {
                 item.title = normalize_title(Some(&raw_title));
             }
@@ -94,6 +99,12 @@ impl AppState {
                 } else {
                     normalize_trigger_keyword(Some(&raw_trigger))
                 };
+            }
+            if let Some(v) = patch.vault {
+                if v && !item.vault {
+                    moved_to_vault = true;
+                }
+                item.vault = v;
             }
             if let Some(content) = patch.content {
                 if item.item_type != "image" {
@@ -127,7 +138,35 @@ impl AppState {
         } else {
             self.apply_retention_and_sync(deduped)
         };
+        if moved_to_vault {
+            let public_count = self.history.read().iter().filter(|i| !i.vault).count();
+            return Ok(HistoryDelta::remove(vec![id.to_string()], public_count));
+        }
         Ok(delta)
+    }
+
+    pub fn toggle_item_vault(&self, id: &str) -> Result<(bool, HistoryDelta), String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
+        let mut list = self.history.read().clone();
+        let Some(item) = list.iter_mut().find(|i| i.id == id) else {
+            return Err("Item not found".to_string());
+        };
+        if item.vault && !self.is_vault_accessible() {
+            return Err("Vault is locked".to_string());
+        }
+        item.vault = !item.vault;
+        let new_vault = item.vault;
+        let (_, delta) = self.apply_retention_impl(list, Some(&[id.to_string()]), &[]);
+        if new_vault {
+            let public_count = self.history.read().iter().filter(|i| !i.vault).count();
+            return Ok((
+                true,
+                HistoryDelta::remove(vec![id.to_string()], public_count),
+            ));
+        }
+        Ok((false, delta))
     }
 
     pub fn toggle_pin(&self, id: &str) -> HistoryDelta {
@@ -178,6 +217,9 @@ impl AppState {
             }
             if let Some(f) = patch.favorited {
                 item.favorited = f;
+            }
+            if let Some(v) = patch.vault {
+                item.vault = v;
             }
             if patch.pinned.is_some() || patch.favorited.is_some() {
                 flag_changed.push(item.clone());
@@ -378,6 +420,7 @@ impl AppState {
                     tags: Vec::new(),
                     ocr_text: None,
                     trigger_keyword: None,
+                    vault: false,
                     content_truncated: false,
                     content_length: 0,
                     ocr_truncated: false,
@@ -443,6 +486,7 @@ impl AppState {
                 tags: Vec::new(),
                 ocr_text: None,
                 trigger_keyword: None,
+                vault: false,
                 content_truncated: false,
                 content_length: 0,
                 ocr_truncated: false,

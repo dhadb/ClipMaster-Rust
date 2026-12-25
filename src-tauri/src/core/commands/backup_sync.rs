@@ -2,13 +2,16 @@ use super::settings_window::apply_restored_settings_effects;
 use crate::core::state::AppState;
 use crate::models::{
     FolderSyncStatus, HistoryDelta, ImportHistoryResult, LegacyImportOptions, LegacyImportResult,
-    LegacyInspectResult,
+    LegacyInspectResult, SyncDeviceInfo,
 };
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
 pub fn export_backup_json(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     state.export_backup_json()
 }
 
@@ -53,6 +56,9 @@ pub async fn export_encrypted_backup(
     passphrase: String,
     include_images: Option<bool>,
 ) -> Result<usize, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let st = state.inner().clone();
     let inc = include_images.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || st.export_cmbackup(&dest_path, &passphrase, inc))
@@ -93,6 +99,7 @@ pub fn get_sync_status(state: State<'_, Arc<AppState>>) -> FolderSyncStatus {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn configure_folder_sync(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -100,18 +107,22 @@ pub async fn configure_folder_sync(
     passphrase: Option<String>,
     scope: Option<String>,
     interval_minutes: Option<u32>,
+    sync_favorite_images: Option<bool>,
+    max_sync_image_kb: Option<u32>,
 ) -> Result<FolderSyncStatus, String> {
     let st = state.inner().clone();
     let sc = scope.unwrap_or_else(|| "favorites-and-templates".to_string());
     let iv = interval_minutes.unwrap_or(5);
+    let inc_imgs = sync_favorite_images.unwrap_or(false);
+    let max_kb = max_sync_image_kb.unwrap_or(1024);
     let (status, changed) = tauri::async_runtime::spawn_blocking(move || {
-        st.configure_and_sync_folder(sync_dir, passphrase, sc, iv)
+        st.configure_and_sync_folder(sync_dir, passphrase, sc, iv, inc_imgs, max_kb)
     })
     .await
     .map_err(|e| format!("Configure folder sync task failed: {e}"))??;
     let _ = app.emit("settings-updated", state.get_settings());
     if changed {
-        let delta = HistoryDelta::reset(&state.get_history());
+        let delta = HistoryDelta::reset(&state.get_public_history());
         let _ = app.emit("history-delta", &delta);
     }
     Ok(status)
@@ -127,10 +138,23 @@ pub async fn run_folder_sync(
         .await
         .map_err(|e| format!("Folder sync task failed: {e}"))??;
     if changed {
-        let delta = HistoryDelta::reset(&state.get_history());
+        let delta = HistoryDelta::reset(&state.get_public_history());
         let _ = app.emit("history-delta", &delta);
     }
     Ok(status)
+}
+
+#[tauri::command]
+pub fn list_sync_devices(state: State<'_, Arc<AppState>>) -> Vec<SyncDeviceInfo> {
+    state.list_sync_devices()
+}
+
+#[tauri::command]
+pub fn delete_sync_device_snapshot(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+) -> Result<Vec<SyncDeviceInfo>, String> {
+    state.delete_sync_device_snapshot(&device_id)
 }
 
 #[tauri::command]

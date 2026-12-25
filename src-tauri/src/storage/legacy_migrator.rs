@@ -415,6 +415,7 @@ pub fn migrate_legacy_dir(
                 tags,
                 ocr_text: None,
                 trigger_keyword: None,
+                vault: false,
                 content_truncated: false,
                 content_length: 0,
                 ocr_truncated: false,

@@ -4,7 +4,7 @@ mod items;
 mod privacy;
 mod sync;
 
-use crate::core::classifier::{classify_content, retain_history_items};
+use crate::core::classifier::{classify_content, is_verification_code, retain_history_items};
 use crate::core::context_paste::transform_for_target;
 use crate::core::image_pipeline::{apply_image_masks, ImagePipeline};
 use crate::core::paste_queue::{PasteQueueEntry, PasteQueueManager};
@@ -15,11 +15,12 @@ use crate::core::template::{has_template_variables, render_template, render_temp
 use crate::core::transforms::clean_tracking_url;
 use crate::models::{
     is_english_language, normalize_tags, normalize_title, normalize_trigger_keyword,
-    normalize_workspace, BatchUpdateItemPatch, ClipboardItem, ClipboardItemDraft,
-    ContextPasteNotice, CopyOptions, CreateItemResult, DataSecurityStatus, DeleteItemsResult,
-    FolderSyncStatus, HistoryDelta, HotkeyStatus, ImageCacheCleanupResult, ImageMaskRegion,
-    ImportHistoryResult, LegacyImportOptions, LegacyImportResult, LegacyInspectResult,
-    PrivacyState, Settings, StorageHealth, UpdateItemPatch, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
+    normalize_workspace, AppLockStatus, BatchUpdateItemPatch, ClipboardClearStatus, ClipboardItem,
+    ClipboardItemDraft, ContextPasteNotice, CopyOptions, CreateItemResult, DataSecurityStatus,
+    DeleteItemsResult, FolderSyncStatus, HistoryDelta, HotkeyStatus, ImageCacheCleanupResult,
+    ImageMaskRegion, ImportHistoryResult, LegacyImportOptions, LegacyImportResult,
+    LegacyInspectResult, PrivacyState, Settings, StorageHealth, SyncDeviceInfo, UpdateItemPatch,
+    MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
 };
 use crate::storage::backup::{create_text_metadata_backup, parse_import_payload};
 use crate::storage::crypto::AppCipher;
@@ -29,15 +30,20 @@ use crate::storage::encrypted_backup::{
     DEFAULT_PBKDF2_ITERATIONS, MIN_PASSPHRASE_CHARS,
 };
 use crate::storage::folder_sync::{
-    latest_remote_mtime, prune_flag_updates, prune_tombstones, run_folder_sync_cycle,
-    write_local_device_snapshot, SyncCycleConfig, SyncFlagState,
+    delete_sync_device_snapshot, latest_remote_mtime, list_sync_devices, prune_flag_updates,
+    prune_tombstones, run_folder_sync_cycle, write_local_device_snapshot, SyncCycleConfig,
+    SyncFlagState,
 };
 use crate::storage::legacy_migrator::{default_legacy_dir, inspect_legacy_dir, migrate_legacy_dir};
+use crate::win32::auth::{
+    check_windows_hello_available, hash_pin, verify_pin, verify_windows_hello,
+};
 use crate::win32::clipboard_monitor::{
-    current_sequence_number, read_clipboard_snapshot, write_clipboard_files, write_clipboard_image,
-    write_clipboard_text,
+    clear_system_clipboard_if_seq, current_sequence_number, read_clipboard_snapshot,
+    write_clipboard_files, write_clipboard_image, write_clipboard_text,
 };
 use crate::win32::dpapi::{dpapi_protect, dpapi_unprotect};
+use crate::win32::folder_watch::FolderWatcherHandle;
 use crate::win32::foreground::{ForegroundTarget, ForegroundTracker};
 use crate::win32::ocr::{recognize_image_bytes, OcrWorker};
 use parking_lot::{Mutex, RwLock};
@@ -114,7 +120,32 @@ impl Drop for SyncInProgressGuard<'_> {
 }
 
 pub fn summarize_history(items: &[ClipboardItem]) -> Vec<ClipboardItem> {
-    items.iter().map(ClipboardItem::to_summary).collect()
+    items
+        .iter()
+        .filter(|i| !i.vault)
+        .map(ClipboardItem::to_summary)
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct AppLockRuntime {
+    pub app_locked: bool,
+    pub vault_unlocked: bool,
+    pub last_activity_ms: i64,
+    pub failed_pin_attempts: u32,
+    pub pin_cooldown_until_ms: i64,
+}
+
+impl Default for AppLockRuntime {
+    fn default() -> Self {
+        Self {
+            app_locked: false,
+            vault_unlocked: true,
+            last_activity_ms: chrono::Utc::now().timestamp_millis(),
+            failed_pin_attempts: 0,
+            pin_cooldown_until_ms: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +156,9 @@ pub struct PrivacyRuntime {
     pub paused_application_key: Option<String>,
     pub protected_date: String,
     pub protected_today: u64,
+    pub pending_clear_seq: u32,
+    pub pending_clear_at: i64,
+    pub pending_clear_reason: Option<String>,
 }
 
 impl Default for PrivacyRuntime {
@@ -136,6 +170,9 @@ impl Default for PrivacyRuntime {
             paused_application_key: None,
             protected_date: local_date_key(),
             protected_today: 0,
+            pending_clear_seq: 0,
+            pending_clear_at: 0,
+            pending_clear_reason: None,
         }
     }
 }
@@ -151,6 +188,9 @@ pub struct AppState {
     pub settings: RwLock<Settings>,
     pub ignored_regexes: RwLock<Vec<Regex>>,
     pub privacy: RwLock<PrivacyRuntime>,
+    pub lock_runtime: RwLock<AppLockRuntime>,
+    pub folder_watcher: Mutex<Option<FolderWatcherHandle>>,
+    pub sync_wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     pub hotkey_status: RwLock<HotkeyStatus>,
     pub view_mode: RwLock<String>,
     pub last_quick_pos: Mutex<Option<(i32, i32)>>,
@@ -387,6 +427,20 @@ impl AppState {
         let init_seq = current_sequence_number();
 
         let initial_quick_pos = settings.last_quick_x.zip(settings.last_quick_y);
+        let init_lock = if settings.app_lock_enabled {
+            AppLockRuntime {
+                app_locked: !settings.app_lock_vault_only,
+                vault_unlocked: false,
+                last_activity_ms: now,
+                failed_pin_attempts: 0,
+                pin_cooldown_until_ms: 0,
+            }
+        } else {
+            AppLockRuntime {
+                last_activity_ms: now,
+                ..Default::default()
+            }
+        };
 
         Ok(Self {
             data_dir,
@@ -403,6 +457,9 @@ impl AppState {
                 protected_today: saved_count,
                 ..Default::default()
             }),
+            lock_runtime: RwLock::new(init_lock),
+            folder_watcher: Mutex::new(None),
+            sync_wake: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
             hotkey_status: RwLock::new(hotkey_status),
             view_mode: RwLock::new("library".to_string()),
             last_quick_pos: Mutex::new(initial_quick_pos),
@@ -438,20 +495,65 @@ impl AppState {
         let _ = self.db.lock().save_settings(&snapshot);
     }
 
+    pub fn is_full_app_locked(&self) -> bool {
+        let s = self.settings.read();
+        s.app_lock_enabled && !s.app_lock_vault_only && self.lock_runtime.read().app_locked
+    }
+
+    pub fn is_vault_accessible(&self) -> bool {
+        !self.settings.read().app_lock_enabled || self.lock_runtime.read().vault_unlocked
+    }
+
     pub fn get_history(&self) -> Vec<ClipboardItem> {
         self.history.read().clone()
     }
 
-    pub fn get_history_summaries(&self) -> Vec<ClipboardItem> {
+    pub fn get_public_history(&self) -> Vec<ClipboardItem> {
+        if self.is_full_app_locked() {
+            return Vec::new();
+        }
         self.history
             .read()
             .iter()
+            .filter(|i| !i.vault)
+            .cloned()
+            .collect()
+    }
+
+    pub fn get_history_summaries(&self) -> Vec<ClipboardItem> {
+        if self.is_full_app_locked() {
+            return Vec::new();
+        }
+        self.history
+            .read()
+            .iter()
+            .filter(|i| !i.vault)
             .map(ClipboardItem::to_summary)
             .collect()
     }
 
+    pub fn get_vault_items_summaries(&self) -> Result<Vec<ClipboardItem>, String> {
+        if !self.is_vault_accessible() {
+            return Err("Vault is locked".to_string());
+        }
+        Ok(self
+            .history
+            .read()
+            .iter()
+            .filter(|i| i.vault)
+            .map(ClipboardItem::to_summary)
+            .collect())
+    }
+
     pub fn get_item_detail(&self, id: &str) -> Option<ClipboardItem> {
-        self.history.read().iter().find(|i| i.id == id).cloned()
+        if self.is_full_app_locked() {
+            return None;
+        }
+        let item = self.history.read().iter().find(|i| i.id == id).cloned()?;
+        if item.vault && !self.is_vault_accessible() {
+            return None;
+        }
+        Some(item)
     }
 
     pub fn get_settings(&self) -> Settings {
@@ -459,6 +561,9 @@ impl AppState {
     }
 
     pub fn search_history_ids(&self, query: &str, limit: Option<usize>) -> Vec<String> {
+        if self.is_full_app_locked() {
+            return Vec::new();
+        }
         let tokens: Vec<String> = query
             .split_whitespace()
             .filter(|raw| {
@@ -479,6 +584,9 @@ impl AppState {
         let guard = self.history.read();
         let mut out = Vec::new();
         for item in guard.iter() {
+            if item.vault {
+                continue;
+            }
             let content_l = item.content.to_lowercase();
             let title_l = item
                 .title
@@ -632,20 +740,23 @@ impl AppState {
             }
         };
         drop(guard);
+        let public_count = retained.iter().filter(|i| !i.vault).count();
         let delta = if emit_incremental {
             let ids = changed.unwrap_or(&[]);
             let upserted: Vec<ClipboardItem> = retained
                 .iter()
-                .filter(|i| ids.iter().any(|id| id == &i.id))
+                .filter(|i| !i.vault && ids.iter().any(|id| id == &i.id))
                 .map(ClipboardItem::to_summary)
                 .collect();
             if upserted.is_empty() && !all_deleted_ids.is_empty() {
-                HistoryDelta::remove(all_deleted_ids, retained.len())
+                HistoryDelta::remove(all_deleted_ids, public_count)
             } else {
-                HistoryDelta::upsert(upserted, all_deleted_ids, retained.len())
+                HistoryDelta::upsert(upserted, all_deleted_ids, public_count)
             }
         } else {
-            HistoryDelta::reset(&retained)
+            let public_items: Vec<ClipboardItem> =
+                retained.iter().filter(|i| !i.vault).cloned().collect();
+            HistoryDelta::reset(&public_items)
         };
         *self.history.write() = retained.clone();
         (retained, delta)
@@ -716,6 +827,7 @@ mod tests {
             tags: Vec::new(),
             ocr_text: None,
             trigger_keyword: None,
+            vault: false,
             content_truncated: false,
             content_length: 0,
             ocr_truncated: false,
@@ -871,6 +983,12 @@ mod tests {
             settings: parking_lot::RwLock::new(crate::models::Settings::default()),
             ignored_regexes: parking_lot::RwLock::new(Vec::new()),
             privacy: parking_lot::RwLock::new(super::PrivacyRuntime::default()),
+            lock_runtime: parking_lot::RwLock::new(super::AppLockRuntime::default()),
+            folder_watcher: parking_lot::Mutex::new(None),
+            sync_wake: std::sync::Arc::new((
+                std::sync::Mutex::new(false),
+                std::sync::Condvar::new(),
+            )),
             hotkey_status: parking_lot::RwLock::new(crate::models::HotkeyStatus {
                 hotkey: String::new(),
                 hotkey_active: false,
@@ -913,6 +1031,7 @@ mod tests {
             .create_item(crate::models::ClipboardItemDraft {
                 title: None,
                 trigger_keyword: None,
+                vault: false,
                 content: long_text,
                 tags: vec!["tagA".to_string()],
                 pinned: false,

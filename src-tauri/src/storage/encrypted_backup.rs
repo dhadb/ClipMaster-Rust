@@ -385,6 +385,7 @@ mod tests {
                 tags: vec!["ai".to_string()],
                 ocr_text: None,
                 trigger_keyword: None,
+                vault: false,
                 content_truncated: false,
                 content_length: 0,
                 ocr_truncated: false,
@@ -414,6 +415,7 @@ mod tests {
                 tags: Vec::new(),
                 ocr_text: Some("OCR text".to_string()),
                 trigger_keyword: None,
+                vault: false,
                 content_truncated: false,
                 content_length: 0,
                 ocr_truncated: false,
@@ -437,6 +439,8 @@ mod tests {
                 device_id: "device-pc-a".to_string(),
                 scope: "all-text".to_string(),
                 interval_minutes: 10,
+                sync_favorite_images: false,
+                max_sync_image_kb: 1024,
             },
             ..Default::default()
         };
@@ -488,6 +492,8 @@ mod tests {
                 device_id: "device-pc-b".to_string(),
                 scope: "favorites-and-templates".to_string(),
                 interval_minutes: 5,
+                sync_favorite_images: false,
+                max_sync_image_kb: 1024,
             },
             ..Default::default()
         };

@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react'
-import { AlertTriangle, FolderOpen, Lock, RefreshCw } from 'lucide-react'
+import { AlertTriangle, FolderOpen, Lock, RefreshCw, Trash2 } from 'lucide-react'
 import { useClipboardStore } from '@/store/clipboardStore'
 import { clipmasterAPI, isTauriRuntime } from '@/api/bridge'
-import type { FolderSyncScope, FolderSyncStatus } from '@/types/clipboard'
+import type { FolderSyncScope, FolderSyncStatus, SyncDeviceInfo } from '@/types/clipboard'
 import { cn } from '@/lib/cn'
 import { useTx } from '@/lib/text'
 import { Badge } from '@/components/ui/badge'
@@ -15,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { SectionBlock } from './SettingsPrimitives'
 
 const FolderSyncSection: React.FC = () => {
@@ -30,7 +31,22 @@ const FolderSyncSection: React.FC = () => {
   const [syncInterval, setSyncInterval] = useState(
     String(settings.folderSync?.intervalMinutes || 5),
   )
+  const [syncFavoriteImages, setSyncFavoriteImages] = useState(
+    Boolean(settings.folderSync?.syncFavoriteImages),
+  )
+  const [maxSyncImageKb, setMaxSyncImageKb] = useState(
+    String(settings.folderSync?.maxSyncImageKb || 1024),
+  )
+  const [devices, setDevices] = useState<SyncDeviceInfo[]>([])
   const [syncBusy, setSyncBusy] = useState(false)
+
+  const refreshDevices = () => {
+    if (!isTauriRuntime()) return
+    void clipmasterAPI
+      .listSyncDevices()
+      .then(setDevices)
+      .catch(() => {})
+  }
 
   useEffect(() => {
     if (!isTauriRuntime()) return
@@ -43,6 +59,7 @@ const FolderSyncSection: React.FC = () => {
         setSyncInterval(String(st.intervalMinutes))
       })
       .catch(() => {})
+    refreshDevices()
   }, [])
 
   const handleSaveFolderSync = async () => {
@@ -74,9 +91,12 @@ const FolderSyncSection: React.FC = () => {
         passphrase: trimmedPass || undefined,
         scope: syncScope,
         intervalMinutes: Number(syncInterval) || 5,
+        syncFavoriteImages,
+        maxSyncImageKb: Number(maxSyncImageKb) || 1024,
       })
       setSyncStatus(next)
       setSyncPassphrase('')
+      refreshDevices()
       notify(
         tx('加密文件夹同步已启用并完成首次同步', 'Encrypted folder sync enabled and synced'),
         'success',
@@ -213,6 +233,35 @@ const FolderSyncSection: React.FC = () => {
               </SelectContent>
             </Select>
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-foreground/[0.02] px-3 py-2">
+            <div className="space-y-0.5">
+              <div className="text-[12px] font-medium text-foreground">
+                {tx('同步收藏/置顶的小体积图片', 'Sync favorited small images')}
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                {tx(
+                  '按内容哈希增量加密存入 blobs/*.cmblob，自动清理 7 天前孤儿块',
+                  'Content-addressed AES-GCM blobs in blobs/*.cmblob with 7-day orphan cleanup',
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Select value={maxSyncImageKb} onValueChange={setMaxSyncImageKb}>
+                <SelectTrigger className="w-24 h-7 text-[11px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="256">256 KB</SelectItem>
+                  <SelectItem value="512">512 KB</SelectItem>
+                  <SelectItem value="1024">1 MB</SelectItem>
+                  <SelectItem value="2048">2 MB</SelectItem>
+                  <SelectItem value="4096">4 MB</SelectItem>
+                </SelectContent>
+              </Select>
+              <Switch checked={syncFavoriteImages} onCheckedChange={setSyncFavoriteImages} />
+            </div>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -283,6 +332,61 @@ const FolderSyncSection: React.FC = () => {
                 <span className="break-all">{syncStatus.lastError}</span>
               </div>
             )}
+          </div>
+        )}
+
+        {devices.length > 0 && (
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>{tx('已同步设备快照', 'Synced Device Snapshots')}</span>
+              <button
+                type="button"
+                className="text-primary hover:underline normal-case font-normal"
+                onClick={refreshDevices}
+              >
+                {tx('刷新', 'Refresh')}
+              </button>
+            </div>
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {devices.map((dev) => (
+                <div
+                  key={dev.deviceId}
+                  className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11.5px]"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <code className="font-mono text-foreground">{dev.deviceId}</code>
+                    {dev.isSelf && <Badge variant="accent">{tx('本机', 'This device')}</Badge>}
+                    <span className="text-muted-foreground tabular-nums">
+                      {(dev.sizeBytes / 1024).toFixed(1)} KB
+                    </span>
+                    {dev.modifiedAt && (
+                      <span className="text-muted-foreground/80 truncate hidden sm:inline">
+                        {new Date(dev.modifiedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                  {!dev.isSelf && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      title={tx('清理离线设备快照', 'Delete offline snapshot')}
+                      onClick={() => {
+                        void clipmasterAPI
+                          .deleteSyncDeviceSnapshot(dev.deviceId)
+                          .then((next) => {
+                            setDevices(next)
+                            notify(tx('已删除旧设备快照', 'Removed peer snapshot'), 'success')
+                          })
+                          .catch((err) => notify(String(err), 'danger'))
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

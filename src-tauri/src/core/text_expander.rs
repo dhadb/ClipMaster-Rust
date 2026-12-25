@@ -154,12 +154,15 @@ pub fn set_text_expander_enabled(enabled: bool, state: Arc<AppState>, app: AppHa
                         b.as_string()
                     };
 
+                    if state.is_full_app_locked() || state.get_privacy_state().paused {
+                        continue;
+                    }
                     let triggers: Vec<(String, String)> = state
                         .history
                         .read()
                         .iter()
                         .filter_map(|i| {
-                            if i.item_type == "image" {
+                            if i.item_type == "image" || i.vault {
                                 return None;
                             }
                             i.trigger_keyword

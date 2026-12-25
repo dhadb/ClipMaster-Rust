@@ -14,7 +14,9 @@ import {
 } from '../utils/search'
 import type {
   ActiveTab,
+  AppLockStatus,
   BatchUpdateItemPatch,
+  ClipboardClearStatus,
   ClipboardItem,
   ClipboardItemDraft,
   CopyOptions,
@@ -84,6 +86,13 @@ export const defaultSettings: Settings = {
   savedFilters: [],
   autoDeleteDays: 30,
   verificationCodeTtlMinutes: 10,
+  autoClearOtpSeconds: 30,
+  autoClearRedactedSeconds: 60,
+  appLockEnabled: false,
+  appLockUseWindowsHello: true,
+  appLockIdleMinutes: 0,
+  appLockOnSessionLock: true,
+  appLockVaultOnly: false,
   autoCheckUpdates: false,
   updateCheckIntervalHours: 24,
   vibrancyEnabled: true,
@@ -124,6 +133,8 @@ export const defaultSettings: Settings = {
     deviceId: '',
     scope: 'favorites-and-templates',
     intervalMinutes: 5,
+    syncFavoriteImages: false,
+    maxSyncImageKb: 1024,
   },
 }
 
@@ -191,8 +202,11 @@ let searchIndex = createClipboardSearchIndex([])
 
 interface ClipboardStore {
   history: ClipboardItem[]
+  vaultItems: ClipboardItem[]
   filteredHistory: ClipboardItem[]
   itemDetails: Record<string, ClipboardItem>
+  appLockStatus: AppLockStatus | null
+  clipboardClearStatus: ClipboardClearStatus
   backendSearchIds: Set<string> | null
   _searchReqSeq: number
   searchQuery: string
@@ -257,6 +271,13 @@ interface ClipboardStore {
   setImageRedactorItemId: (id: string | null) => void
   setDiffItemIds: (ids: [string, string] | null) => void
   setQrModalText: (text: string | null) => void
+  setAppLockStatus: (status: AppLockStatus | null) => void
+  setClipboardClearStatus: (status: ClipboardClearStatus) => void
+  loadVaultItems: () => Promise<void>
+  lockAppNow: () => Promise<void>
+  unlockApp: (method: 'windows-hello' | 'pin', pin?: string) => Promise<void>
+  toggleItemVault: (id: string) => Promise<boolean>
+  clearSystemClipboardNow: () => Promise<boolean>
   setPendingTemplatePrompt: (prompt: { itemId: string; options?: CopyOptions } | null) => void
   setActiveTarget: (target: ForegroundTarget | null) => void
   setContextBypassOnce: (bypass: boolean) => void
@@ -337,8 +358,11 @@ function mergeSettings(base: Settings, incoming: Partial<Settings>): Settings {
 
 export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   history: [],
+  vaultItems: [],
   filteredHistory: [],
   itemDetails: {},
+  appLockStatus: null,
+  clipboardClearStatus: { active: false, clearAt: 0, reason: null },
   backendSearchIds: null,
   _searchReqSeq: 0,
   searchQuery: '',
@@ -608,6 +632,71 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setImageRedactorItemId: (imageRedactorItemId) => set({ imageRedactorItemId }),
   setDiffItemIds: (diffItemIds) => set({ diffItemIds }),
   setQrModalText: (qrModalText) => set({ qrModalText }),
+  setAppLockStatus: (appLockStatus) => set({ appLockStatus }),
+  setClipboardClearStatus: (clipboardClearStatus) => set({ clipboardClearStatus }),
+  loadVaultItems: async () => {
+    if (!isTauriRuntime()) return
+    try {
+      const items = await clipmasterAPI.getVaultItems()
+      const { activeTab, searchQuery, filterType, workspaceFilter, sortMode, timeFilter } = get()
+      set({
+        vaultItems: items,
+        ...(activeTab === 'vault'
+          ? {
+              filteredHistory: filterHistory(
+                items,
+                'vault',
+                searchQuery,
+                filterType,
+                workspaceFilter,
+                sortMode,
+                timeFilter,
+              ),
+            }
+          : {}),
+      })
+    } catch {
+      set({ vaultItems: [] })
+    }
+  },
+  lockAppNow: async () => {
+    if (!isTauriRuntime()) return
+    const status = await clipmasterAPI.lockAppNow()
+    set({ appLockStatus: status, vaultItems: [] })
+    if (status.locked) {
+      get().setHistory([])
+    }
+  },
+  unlockApp: async (method, pin) => {
+    if (!isTauriRuntime()) return
+    const status = await clipmasterAPI.unlockApp(method, pin)
+    set({ appLockStatus: status })
+    if (!status.locked) {
+      const hist = await clipmasterAPI.getHistory()
+      get().setHistory(hist)
+    }
+    if (status.vaultUnlocked) {
+      await get().loadVaultItems()
+    }
+  },
+  toggleItemVault: async (id) => {
+    if (!isTauriRuntime()) return false
+    const nowVault = await clipmasterAPI.toggleItemVault(id)
+    if (get().appLockStatus?.vaultUnlocked ?? true) {
+      await get().loadVaultItems()
+    }
+    if (!nowVault) {
+      const hist = await clipmasterAPI.getHistory()
+      get().setHistory(hist)
+    }
+    return nowVault
+  },
+  clearSystemClipboardNow: async () => {
+    if (!isTauriRuntime()) return false
+    const cleared = await clipmasterAPI.clearSystemClipboardNow()
+    set({ clipboardClearStatus: { active: false, clearAt: 0, reason: null } })
+    return cleared
+  },
   setPendingTemplatePrompt: (pendingTemplatePrompt) => set({ pendingTemplatePrompt }),
   setContextBypassOnce: (contextBypassOnce) => set({ contextBypassOnce }),
   setOcrStatus: (ocrStatus) => set({ ocrStatus }),
@@ -648,22 +737,27 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setAppVersion: (appVersion) => set({ appVersion }),
 
   setActiveTab: (activeTab) => {
-    const { history, searchQuery, filterType, workspaceFilter, sortMode, timeFilter } = get()
+    const { history, vaultItems, searchQuery, filterType, workspaceFilter, sortMode, timeFilter } =
+      get()
+    const source = activeTab === 'vault' ? vaultItems : history
     set({
       activeTab,
       selectionMode: false,
       selectedIds: [],
       filteredHistory: filterHistory(
-        history,
+        source,
         activeTab,
         searchQuery,
         filterType,
         workspaceFilter,
         sortMode,
         timeFilter,
-        searchIndex,
+        activeTab === 'vault' ? undefined : searchIndex,
       ),
     })
+    if (activeTab === 'vault' && (get().appLockStatus?.vaultUnlocked ?? true)) {
+      void get().loadVaultItems()
+    }
   },
 
   setViewMode: (viewMode) => {

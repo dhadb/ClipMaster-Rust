@@ -16,7 +16,7 @@ export const clipboardTypes = [
 
 export type ClipboardType = (typeof clipboardTypes)[number]
 export type ViewMode = 'quick' | 'library'
-export type ActiveTab = 'history' | 'favorites' | 'collections' | 'stats' | 'settings'
+export type ActiveTab = 'history' | 'favorites' | 'vault' | 'collections' | 'stats' | 'settings'
 export type SortMode = 'smart' | 'newest' | 'oldest' | 'most-used'
 export type TimeFilter = 'all' | 'today' | 'week'
 export type ThemeSetting =
@@ -38,6 +38,7 @@ export interface ClipboardItem {
   timestamp: number
   pinned: boolean
   favorited: boolean
+  vault?: boolean
   copyCount: number
   firstTimestamp: number
   copyTimestamps?: number[]
@@ -167,12 +168,40 @@ export interface ContextPasteSettings {
 
 export type FolderSyncScope = 'favorites-and-templates' | 'all-text'
 
+export interface ClipboardClearStatus {
+  active: boolean
+  clearAt: number
+  reason: string | null
+}
+
+export interface AppLockStatus {
+  enabled: boolean
+  locked: boolean
+  vaultUnlocked: boolean
+  hasPin: boolean
+  windowsHelloAvailable: boolean
+  useWindowsHello: boolean
+  vaultOnly: boolean
+  idleMinutes: number
+  lockOnSessionLock: boolean
+}
+
+export interface SyncDeviceInfo {
+  deviceId: string
+  fileName: string
+  isSelf: boolean
+  sizeBytes: number
+  modifiedAt: number | null
+}
+
 export interface FolderSyncSettings {
   enabled: boolean
   syncDir: string
   deviceId: string
   scope: FolderSyncScope
   intervalMinutes: number
+  syncFavoriteImages?: boolean
+  maxSyncImageKb?: number
 }
 
 export interface FolderSyncStatus {
@@ -223,6 +252,13 @@ export interface Settings {
   savedFilters: SavedFilter[]
   autoDeleteDays: number
   verificationCodeTtlMinutes: number
+  autoClearOtpSeconds: number
+  autoClearRedactedSeconds: number
+  appLockEnabled: boolean
+  appLockUseWindowsHello: boolean
+  appLockIdleMinutes: number
+  appLockOnSessionLock: boolean
+  appLockVaultOnly: boolean
   autoCheckUpdates: boolean
   updateCheckIntervalHours: number
   vibrancyEnabled: boolean
@@ -371,6 +407,7 @@ export interface ClipboardItemDraft {
   tags?: string[]
   pinned?: boolean
   favorited?: boolean
+  vault?: boolean
 }
 
 export interface UpdateItemPatch {
@@ -379,11 +416,13 @@ export interface UpdateItemPatch {
   content?: string
   tags?: string[]
   workspace?: string
+  vault?: boolean
 }
 
 export interface BatchUpdateItemPatch {
   pinned?: boolean
   favorited?: boolean
+  vault?: boolean
   addTags?: string[]
 }
 
@@ -393,6 +432,7 @@ export interface CopyOptions {
   applyContextTransform?: boolean
   rawTemplate?: boolean
   templateInputs?: Record<string, string>
+  clearClipboardAfterSeconds?: number
 }
 
 export interface ForegroundTarget {

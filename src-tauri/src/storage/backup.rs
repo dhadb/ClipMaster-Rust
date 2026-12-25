@@ -165,6 +165,7 @@ pub fn parse_import_payload(
                 .get("favorited")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            vault: obj.get("vault").and_then(|v| v.as_bool()).unwrap_or(false),
             copy_count,
             first_timestamp,
             copy_timestamps,
