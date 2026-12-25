@@ -250,6 +250,89 @@ pub fn retain_history_items(
     (retained, removed)
 }
 
+/// Zero-copy retention operating on `Vec<Arc<ClipboardItem>>` so untouched
+/// items are never deep-cloned during hot-path clipboard/metadata mutations.
+pub fn retain_history_arcs(
+    items: Vec<std::sync::Arc<ClipboardItem>>,
+    max_history: usize,
+    auto_delete_days: u32,
+    verification_code_ttl_minutes: u32,
+    now_ms: i64,
+) -> (
+    Vec<std::sync::Arc<ClipboardItem>>,
+    Vec<std::sync::Arc<ClipboardItem>>,
+) {
+    let normal_max_age: Option<i64> = if auto_delete_days > 0 {
+        Some((auto_delete_days as i64) * 24 * 60 * 60 * 1000)
+    } else {
+        None
+    };
+    let code_max_age: Option<i64> = if verification_code_ttl_minutes > 0 {
+        Some((verification_code_ttl_minutes as i64) * 60 * 1000)
+    } else {
+        None
+    };
+
+    let mut protected = Vec::new();
+    let mut normal = Vec::new();
+    let mut removed = Vec::new();
+
+    for item in items {
+        if item.pinned || item.favorited || item.vault {
+            protected.push(item);
+            continue;
+        }
+        let age = now_ms.saturating_sub(item.timestamp);
+        let max_age = if is_verification_code(&item.content) {
+            code_max_age
+        } else {
+            normal_max_age
+        };
+        if let Some(limit) = max_age {
+            if age > limit {
+                removed.push(item);
+                continue;
+            }
+        }
+        normal.push(item);
+    }
+
+    protected.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.favorited.cmp(&a.favorited))
+            .then_with(|| b.timestamp.cmp(&a.timestamp))
+    });
+    normal.sort_by_key(|b| std::cmp::Reverse(b.timestamp));
+
+    let max_normal = max_history.saturating_sub(protected.len());
+    if normal.len() > max_normal {
+        removed.extend(normal.drain(max_normal..));
+    }
+
+    let mut retained = Vec::with_capacity(protected.len() + normal.len());
+    let mut retained_bytes = 0usize;
+
+    for item in protected {
+        retained_bytes += item_text_bytes(&item);
+        retained.push(item);
+    }
+
+    let mut budget_hit = false;
+    for item in normal {
+        let bytes = item_text_bytes(&item);
+        if budget_hit || retained_bytes + bytes > MAX_HISTORY_TEXT_BYTES {
+            budget_hit = true;
+            removed.push(item);
+            continue;
+        }
+        retained_bytes += bytes;
+        retained.push(item);
+    }
+
+    (retained, removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +368,7 @@ mod tests {
             ocr_truncated: false,
             has_template: false,
             has_interactive_template: false,
+            ..ClipboardItem::default()
         }
     }
 

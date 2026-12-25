@@ -11,12 +11,13 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_INSERT, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_V,
+    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    VK_V,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow,
-    ShowWindowAsync, SW_RESTORE,
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SendMessageTimeoutW,
+    SetForegroundWindow, ShowWindowAsync, SMTO_ABORTIFHUNG, SW_RESTORE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +114,92 @@ pub fn send_backspaces(count: usize) -> bool {
 
 #[cfg(not(windows))]
 pub fn send_backspaces(_count: usize) -> bool {
+    false
+}
+
+/// Send `count` synthetic Left Arrow keystrokes to move the caret to `{{cursor}}`.
+#[cfg(windows)]
+pub fn send_left_arrows(count: usize) -> bool {
+    if count == 0 {
+        return true;
+    }
+    let clamped = count.min(500);
+    let mut inputs = Vec::with_capacity(clamped * 2);
+    for _ in 0..clamped {
+        inputs.push(key_input(VK_LEFT, false));
+        inputs.push(key_input(VK_LEFT, true));
+    }
+    unsafe {
+        for chunk in inputs.chunks(64) {
+            let sent = SendInput(chunk, std::mem::size_of::<INPUT>() as i32);
+            if sent != chunk.len() as u32 {
+                return false;
+            }
+            if inputs.len() > 64 {
+                std::thread::sleep(Duration::from_millis(6));
+            }
+        }
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn send_left_arrows(_count: usize) -> bool {
+    false
+}
+
+/// Cross-process check for whether the foreground window currently has an IME
+/// open in native CJK conversion mode (so Microsoft Pinyin in English mode still
+/// allows instant Text Expander triggers).
+#[cfg(windows)]
+pub fn is_foreground_ime_composing() -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::Ime::{ImmGetDefaultIMEWnd, IME_CMODE_NATIVE};
+    const WM_IME_CONTROL_MSG: u32 = 0x0283;
+    // Standard imm.h constants (not re-exported by windows 0.58)
+    const IMC_GETCONVERSIONMODE: u32 = 0x0001;
+    const IMC_GETOPENSTATUS: u32 = 0x0005;
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let ime_wnd = ImmGetDefaultIMEWnd(fg);
+        if ime_wnd.0.is_null() {
+            return false;
+        }
+        let mut open_status: usize = 0;
+        let ok = SendMessageTimeoutW(
+            ime_wnd,
+            WM_IME_CONTROL_MSG,
+            WPARAM(IMC_GETOPENSTATUS as usize),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            25,
+            Some(&mut open_status),
+        );
+        if ok.0 == 0 || open_status == 0 {
+            return false;
+        }
+        let mut conv_mode: usize = 0;
+        let ok_conv = SendMessageTimeoutW(
+            ime_wnd,
+            WM_IME_CONTROL_MSG,
+            WPARAM(IMC_GETCONVERSIONMODE as usize),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            25,
+            Some(&mut conv_mode),
+        );
+        if ok_conv.0 == 0 {
+            return false;
+        }
+        (conv_mode as u32 & IME_CMODE_NATIVE.0) != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_foreground_ime_composing() -> bool {
     false
 }
 

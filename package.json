@@ -1,6 +1,6 @@
 {
   "name": "clipmaster-rust",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "description": "Lightweight Rust + Tauri v2 Windows local-first privacy clipboard manager with legacy Electron data migration.",
@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "test:e2e:webview2": "node e2e/webview2/smoke.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

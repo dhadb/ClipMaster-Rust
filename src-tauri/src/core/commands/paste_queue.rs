@@ -40,7 +40,7 @@ pub fn start_paste_queue(
             if item.vault && !vault_ok {
                 continue;
             }
-            items.push(item.clone());
+            items.push((**item).clone());
         }
     }
     if items.is_empty() {

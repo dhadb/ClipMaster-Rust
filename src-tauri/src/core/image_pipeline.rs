@@ -3,6 +3,7 @@ use crate::models::{
     MAX_IMAGE_PIXELS, MAX_THUMBNAIL_BYTES, THUMBNAIL_EDGE,
 };
 use crate::storage::crypto::AppCipher;
+use crate::storage::vault_crypto::{VaultCipher, VAULT_MAGIC};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use image::imageops::FilterType;
@@ -83,28 +84,128 @@ impl ImagePipeline {
 
     fn write_encrypted_file(&self, path: &Path, plain_bytes: &[u8]) -> Result<(), String> {
         let enc = self.cipher.encrypt(plain_bytes)?;
-        let tmp = path.with_extension("tmp");
+        let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
         std::fs::write(&tmp, &enc).map_err(|e| format!("Failed to write image tmp: {e}"))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit image file: {e}"))?;
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Failed to commit image file: {e}"));
+        }
         Ok(())
     }
 
+    fn write_vault_encrypted_file(
+        &self,
+        path: &Path,
+        plain_bytes: &[u8],
+        vault_cipher: &VaultCipher,
+    ) -> Result<(), String> {
+        let enc = vault_cipher.encrypt(plain_bytes)?;
+        let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&tmp, &enc).map_err(|e| format!("Failed to write vault image tmp: {e}"))?;
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Failed to commit vault image file: {e}"));
+        }
+        Ok(())
+    }
+
+    pub fn clear_thumb_cache(&self) {
+        self.thumb_data_urls.lock().clear();
+    }
+
     pub fn read_image_bytes(&self, image_path: &str) -> Option<Vec<u8>> {
+        self.read_image_bytes_for_vault(image_path, None)
+    }
+
+    pub fn read_image_bytes_for_vault(
+        &self,
+        image_path: &str,
+        vault_cipher: Option<&VaultCipher>,
+    ) -> Option<Vec<u8>> {
         let resolved = self.resolve_safe_path(image_path)?;
         let raw = std::fs::read(&resolved).ok()?;
-        if raw.len() >= 5 && &raw[..5] == b"CMRS1" {
+        if raw.len() >= VAULT_MAGIC.len() && &raw[..VAULT_MAGIC.len()] == VAULT_MAGIC {
+            vault_cipher?.decrypt(&raw).ok()
+        } else if raw.len() >= 5 && &raw[..5] == b"CMRS1" {
             self.cipher.decrypt(&raw).ok()
         } else {
             Some(raw)
         }
     }
 
-    fn ensure_thumbnail(&self, image_path: &Path) -> Option<PathBuf> {
+    /// Re-encrypt an image when moving into or out of Vault. When `isolated_copy`
+    /// is true (e.g. another entry shares the same content-addressed file), writes
+    /// a dedicated copy so neither entry loses access or breaks `CMVT1` isolation.
+    pub fn reencrypt_image_between_vault_isolated(
+        &self,
+        image_path: &str,
+        to_vault: bool,
+        vault_cipher: &VaultCipher,
+        isolated_copy: bool,
+    ) -> Result<String, String> {
+        let resolved = self
+            .resolve_safe_path(image_path)
+            .ok_or_else(|| "Invalid image path".to_string())?;
+        if !resolved.exists() {
+            return Ok(image_path.to_string());
+        }
+        let plain = self
+            .read_image_bytes_for_vault(image_path, Some(vault_cipher))
+            .ok_or_else(|| "Failed to decrypt image for vault re-encryption".to_string())?;
+        let target = if isolated_copy {
+            let fname = if to_vault {
+                format!("vault-{}.png", uuid::Uuid::new_v4().simple())
+            } else {
+                let mut h = Sha256::new();
+                h.update(&plain);
+                format!("{}.png", &format!("{:x}", h.finalize())[..20])
+            };
+            self.images_dir.join(fname)
+        } else {
+            resolved.clone()
+        };
+        if to_vault {
+            self.write_vault_encrypted_file(&target, &plain, vault_cipher)?;
+        } else {
+            self.write_encrypted_file(&target, &plain)?;
+        }
+        if !isolated_copy {
+            let thumb = Self::thumbnail_path(&resolved);
+            let _ = std::fs::remove_file(&thumb);
+            self.thumb_data_urls
+                .lock()
+                .remove(&thumb.to_string_lossy().into_owned());
+        }
+        Ok(target.to_string_lossy().into_owned())
+    }
+
+    pub fn reencrypt_image_between_vault(
+        &self,
+        image_path: &str,
+        to_vault: bool,
+        vault_cipher: &VaultCipher,
+    ) -> Result<(), String> {
+        let _ =
+            self.reencrypt_image_between_vault_isolated(image_path, to_vault, vault_cipher, false)?;
+        Ok(())
+    }
+
+    fn ensure_thumbnail_with_vault(
+        &self,
+        image_path: &Path,
+        vault_cipher: Option<&VaultCipher>,
+    ) -> Option<(PathBuf, bool)> {
         let thumb_path = Self::thumbnail_path(image_path);
         if thumb_path.exists() {
-            return Some(thumb_path);
+            let is_vault = std::fs::read(&thumb_path).ok().is_some_and(|b| {
+                b.len() >= VAULT_MAGIC.len() && &b[..VAULT_MAGIC.len()] == VAULT_MAGIC
+            });
+            return Some((thumb_path, is_vault));
         }
-        let plain = self.read_image_bytes(&image_path.to_string_lossy())?;
+        let main_is_vault = std::fs::read(image_path).ok().is_some_and(|b| {
+            b.len() >= VAULT_MAGIC.len() && &b[..VAULT_MAGIC.len()] == VAULT_MAGIC
+        });
+        let plain = self.read_image_bytes_for_vault(&image_path.to_string_lossy(), vault_cipher)?;
         let img = image::load_from_memory(&plain).ok()?;
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
@@ -126,8 +227,64 @@ impl ImagePipeline {
         if jpeg_buf.len() > MAX_THUMBNAIL_BYTES {
             return None;
         }
-        let _ = self.write_encrypted_file(&thumb_path, &jpeg_buf);
-        Some(thumb_path)
+        if main_is_vault {
+            let vc = vault_cipher?;
+            let _ = self.write_vault_encrypted_file(&thumb_path, &jpeg_buf, vc);
+        } else {
+            let _ = self.write_encrypted_file(&thumb_path, &jpeg_buf);
+        }
+        Some((thumb_path, main_is_vault))
+    }
+
+    fn ensure_thumbnail(&self, image_path: &Path) -> Option<PathBuf> {
+        self.ensure_thumbnail_with_vault(image_path, None)
+            .map(|(p, _)| p)
+    }
+
+    /// Encode and encrypt a Vault image directly with `VaultCipher` under a dedicated
+    /// `vault-<uuid>.png` path (never writing `CMRS1` to disk or colliding with public images).
+    pub fn write_vault_image_bytes(
+        &self,
+        raw_bytes: &[u8],
+        vault_cipher: &VaultCipher,
+    ) -> Result<SavedImage, String> {
+        let mut img =
+            image::load_from_memory(raw_bytes).map_err(|e| format!("Invalid image data: {e}"))?;
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 {
+            return Err("Empty image dimensions".to_string());
+        }
+        let pixels = (w as u64) * (h as u64);
+        let mut scale = 1.0f64;
+        if w.max(h) > MAX_IMAGE_EDGE {
+            scale = scale.min(MAX_IMAGE_EDGE as f64 / w.max(h) as f64);
+        }
+        if pixels > MAX_IMAGE_PIXELS {
+            scale = scale.min((MAX_IMAGE_PIXELS as f64 / pixels as f64).sqrt());
+        }
+        if scale < 1.0 {
+            let nw = ((w as f64 * scale).round() as u32).max(1);
+            let nh = ((h as f64 * scale).round() as u32).max(1);
+            img = img.resize(nw, nh, FilterType::Triangle);
+        }
+        let mut png_bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .map_err(|e| format!("PNG encode failed: {e}"))?;
+        let hash = {
+            let mut hasher = Sha256::new();
+            hasher.update(&png_bytes);
+            format!("{:x}", hasher.finalize())[..16].to_string()
+        };
+        std::fs::create_dir_all(&self.images_dir)
+            .map_err(|e| format!("Failed to create images dir: {e}"))?;
+        let dest = self
+            .images_dir
+            .join(format!("vault-{}.png", uuid::Uuid::new_v4().simple()));
+        self.write_vault_encrypted_file(&dest, &png_bytes, vault_cipher)?;
+        Ok(SavedImage {
+            path: dest.to_string_lossy().into_owned(),
+            hash,
+        })
     }
 
     /// Constrain, hash, encrypt, and persist PNG bytes into ClipMaster Rust's isolated `images/` dir.
@@ -192,38 +349,47 @@ impl ImagePipeline {
     }
 
     pub fn get_data_url(&self, image_path: &str, size: &str) -> Option<String> {
+        self.get_data_url_for_vault(image_path, size, None)
+    }
+
+    pub fn get_data_url_for_vault(
+        &self,
+        image_path: &str,
+        size: &str,
+        vault_cipher: Option<&VaultCipher>,
+    ) -> Option<String> {
         let resolved = self.resolve_safe_path(image_path)?;
         if !resolved.exists() {
             return None;
         }
         if size == "thumb" {
-            let thumb = self.ensure_thumbnail(&resolved)?;
+            let (thumb, is_vault) = self.ensure_thumbnail_with_vault(&resolved, vault_cipher)?;
             let key = thumb.to_string_lossy().into_owned();
-            // Thumbnails are content-addressed (hash.thumb.jpg), so a given path
-            // always yields identical bytes; cache the encoded data URL to avoid
-            // repeating decrypt/decode/resize/JPEG/base64 on every render.
-            if let Some(cached) = self.thumb_data_urls.lock().get(&key).cloned() {
-                return Some(cached);
+            // Never serve or persist Vault thumbnails in the shared RAM cache.
+            if !is_vault {
+                if let Some(cached) = self.thumb_data_urls.lock().get(&key).cloned() {
+                    return Some(cached);
+                }
             }
-            let bytes = self.read_image_bytes(&key)?;
+            let bytes = self.read_image_bytes_for_vault(&key, vault_cipher)?;
             if bytes.len() > MAX_THUMBNAIL_BYTES {
                 return None;
             }
             let url = format!("data:image/jpeg;base64,{}", BASE64.encode(&bytes));
-            let mut cache = self.thumb_data_urls.lock();
-            if cache.len() >= 64 {
-                // Evict ~25% of entries instead of clearing the whole cache, so one
-                // overflow doesn't force re-encoding every visible thumbnail at once.
-                let drop_n = (cache.len() / 4).max(1);
-                let stale: Vec<String> = cache.keys().take(drop_n).cloned().collect();
-                for k in stale {
-                    cache.remove(&k);
+            if !is_vault {
+                let mut cache = self.thumb_data_urls.lock();
+                if cache.len() >= 64 {
+                    let drop_n = (cache.len() / 4).max(1);
+                    let stale: Vec<String> = cache.keys().take(drop_n).cloned().collect();
+                    for k in stale {
+                        cache.remove(&k);
+                    }
                 }
+                cache.insert(key, url.clone());
             }
-            cache.insert(key, url.clone());
             return Some(url);
         }
-        let bytes = self.read_image_bytes(&resolved.to_string_lossy())?;
+        let bytes = self.read_image_bytes_for_vault(&resolved.to_string_lossy(), vault_cipher)?;
         if bytes.len() > MAX_IMAGE_BYTES {
             return None;
         }
@@ -241,9 +407,17 @@ impl ImagePipeline {
     }
 
     pub fn get_image_info(&self, image_path: &str) -> Option<ImageInfoPayload> {
+        self.get_image_info_for_vault(image_path, None)
+    }
+
+    pub fn get_image_info_for_vault(
+        &self,
+        image_path: &str,
+        vault_cipher: Option<&VaultCipher>,
+    ) -> Option<ImageInfoPayload> {
         let resolved = self.resolve_safe_path(image_path)?;
         let meta = std::fs::metadata(&resolved).ok()?;
-        let bytes = self.read_image_bytes(&resolved.to_string_lossy())?;
+        let bytes = self.read_image_bytes_for_vault(&resolved.to_string_lossy(), vault_cipher)?;
         let img = image::load_from_memory(&bytes).ok()?;
         let (width, height) = img.dimensions();
         Some(ImageInfoPayload {

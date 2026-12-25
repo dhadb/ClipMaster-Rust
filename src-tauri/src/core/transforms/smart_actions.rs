@@ -2,6 +2,10 @@ use super::datetime::{
     format_timestamp_iso, format_timestamp_local, parse_datetime_to_unix, parse_unix_timestamp,
 };
 use super::decode::{decode_jwt_localized, try_decode_base64_utf8};
+use super::dev_tools::{
+    curl_to_fetch, curl_to_python_requests, explain_cron, html_to_markdown, lines_dedupe,
+    lines_sort, lines_to_sql_in, looks_like_html, parse_and_convert_color,
+};
 use super::json_codegen::{json_to_rust_struct, json_to_typescript, json_to_yaml};
 use super::text_format::{clean_pdf_and_web_text, is_han, pangu_spacing, strip_blank_lines};
 use super::url::{clean_tracking_url, url_decode, url_encode};
@@ -373,6 +377,128 @@ pub fn detect_smart_actions(
         }
     }
 
+    // 9.5. Developer micro-transforms (cURL, Cron, HTML->MD, Multiline, Colors)
+    if let Some(fetch_code) = curl_to_fetch(trimmed) {
+        actions.push(SmartActionPreview {
+            id: "curl_to_fetch".to_string(),
+            category: "cURL".to_string(),
+            title: "cURL → JavaScript fetch".to_string(),
+            subtitle: pick("解析方法、请求头与请求体", "Parses method, headers & body"),
+            preview: truncate_preview(&fetch_code, 280),
+            badge: Some("JS".to_string()),
+        });
+    }
+    if let Some(py_code) = curl_to_python_requests(trimmed) {
+        actions.push(SmartActionPreview {
+            id: "curl_to_python".to_string(),
+            category: "cURL".to_string(),
+            title: "cURL → Python requests".to_string(),
+            subtitle: pick("生成 requests 调用代码", "Generates Python requests code"),
+            preview: truncate_preview(&py_code, 280),
+            badge: Some("Py".to_string()),
+        });
+    }
+    if let Some(cron_info) = explain_cron(trimmed, is_en) {
+        actions.push(SmartActionPreview {
+            id: "cron_explain".to_string(),
+            category: "Cron".to_string(),
+            title: pick(
+                "解析 Cron 表达式并计算后续执行时间",
+                "Explain Cron & next runs",
+            ),
+            subtitle: pick("5 段标准 Cron 表达式", "5-field Cron expression"),
+            preview: truncate_preview(&cron_info, 280),
+            badge: Some("Cron".to_string()),
+        });
+    }
+    if looks_like_html(raw_text) || item.and_then(|i| i.html.as_deref()).is_some() {
+        let html_src = if looks_like_html(raw_text) {
+            raw_text
+        } else {
+            item.and_then(|i| i.html.as_deref()).unwrap_or("")
+        };
+        let md = html_to_markdown(html_src);
+        if !md.is_empty() {
+            actions.push(SmartActionPreview {
+                id: "html_to_markdown".to_string(),
+                category: pick("格式", "Format"),
+                title: "HTML → Markdown".to_string(),
+                subtitle: pick(
+                    "保留标题、链接、代码块与列表",
+                    "Preserves headings, links & code",
+                ),
+                preview: truncate_preview(&md, 260),
+                badge: Some("MD".to_string()),
+            });
+        }
+    }
+    let non_empty_lines = raw_text.lines().filter(|l| !l.trim().is_empty()).count();
+    if non_empty_lines >= 2 {
+        let deduped = lines_dedupe(raw_text);
+        if deduped != raw_text.trim_end() {
+            actions.push(SmartActionPreview {
+                id: "lines_dedupe".to_string(),
+                category: pick("行处理", "Lines"),
+                title: pick("多行去重（保留首次顺序）", "Dedupe lines (keep order)"),
+                subtitle: pick("移除重复行", "Remove duplicate lines"),
+                preview: truncate_preview(&deduped, 240),
+                badge: None,
+            });
+        }
+        actions.push(SmartActionPreview {
+            id: "lines_sort".to_string(),
+            category: pick("行处理", "Lines"),
+            title: pick("多行按字母排序", "Sort lines alphabetically"),
+            subtitle: pick("忽略大小写排序", "Case-insensitive sort"),
+            preview: truncate_preview(&lines_sort(raw_text), 240),
+            badge: None,
+        });
+        if non_empty_lines <= 200 {
+            actions.push(SmartActionPreview {
+                id: "lines_to_sql_in".to_string(),
+                category: "SQL".to_string(),
+                title: pick("转为 SQL IN (...) 列表", "Convert lines to SQL IN (...)"),
+                subtitle: pick("自动转义单引号", "Escapes single quotes"),
+                preview: truncate_preview(&lines_to_sql_in(raw_text), 240),
+                badge: Some("SQL".to_string()),
+            });
+        }
+    }
+    if let Some(col) = parse_and_convert_color(trimmed) {
+        actions.push(SmartActionPreview {
+            id: "color_to_oklch".to_string(),
+            category: pick("颜色", "Color"),
+            title: format!("{} → OKLCH", col.hex),
+            subtitle: col.oklch.clone(),
+            preview: col.oklch,
+            badge: Some("OKLCH".to_string()),
+        });
+        actions.push(SmartActionPreview {
+            id: "color_to_hex".to_string(),
+            category: pick("颜色", "Color"),
+            title: pick("颜色转为 HEX", "Color → HEX"),
+            subtitle: col.hex.clone(),
+            preview: col.hex,
+            badge: Some("HEX".to_string()),
+        });
+        actions.push(SmartActionPreview {
+            id: "color_to_rgb".to_string(),
+            category: pick("颜色", "Color"),
+            title: pick("颜色转为 RGB", "Color → RGB"),
+            subtitle: col.rgb.clone(),
+            preview: col.rgb,
+            badge: Some("RGB".to_string()),
+        });
+        actions.push(SmartActionPreview {
+            id: "color_to_hsl".to_string(),
+            category: pick("颜色", "Color"),
+            title: pick("颜色转为 HSL", "Color → HSL"),
+            subtitle: col.hsl.clone(),
+            preview: col.hsl,
+            badge: Some("HSL".to_string()),
+        });
+    }
+
     // 10. Secondary universal encoders
     if trimmed.len() <= 8192 {
         actions.push(SmartActionPreview {
@@ -534,6 +660,59 @@ pub fn execute_smart_action(
         "strip_blank_lines" => Ok((
             pick("已去除多余空行", "Stripped blank lines"),
             strip_blank_lines(raw_text),
+        )),
+        "curl_to_fetch" => Ok((
+            "cURL → fetch".to_string(),
+            curl_to_fetch(trimmed)
+                .ok_or_else(|| pick("不是有效的 cURL 命令", "Invalid cURL command"))?,
+        )),
+        "curl_to_python" => Ok((
+            "cURL → Python requests".to_string(),
+            curl_to_python_requests(trimmed)
+                .ok_or_else(|| pick("不是有效的 cURL 命令", "Invalid cURL command"))?,
+        )),
+        "cron_explain" => Ok((
+            pick("已解析 Cron 表达式", "Explained Cron expression"),
+            explain_cron(trimmed, is_en)
+                .ok_or_else(|| pick("不是有效的 5 段 Cron 表达式", "Invalid 5-field cron"))?,
+        )),
+        "html_to_markdown" => {
+            let src = if looks_like_html(raw_text) {
+                raw_text
+            } else {
+                item.and_then(|i| i.html.as_deref()).unwrap_or(raw_text)
+            };
+            Ok(("HTML → Markdown".to_string(), html_to_markdown(src)))
+        }
+        "lines_dedupe" => Ok((
+            pick("已对多行去重", "Deduplicated lines"),
+            lines_dedupe(raw_text),
+        )),
+        "lines_sort" => Ok((pick("已按字母排序", "Sorted lines"), lines_sort(raw_text))),
+        "lines_to_sql_in" => Ok(("SQL IN (...)".to_string(), lines_to_sql_in(raw_text))),
+        "color_to_hex" => Ok((
+            pick("颜色已转为 HEX", "Converted to HEX"),
+            parse_and_convert_color(trimmed)
+                .ok_or_else(|| pick("无法解析颜色", "Invalid color"))?
+                .hex,
+        )),
+        "color_to_rgb" => Ok((
+            pick("颜色已转为 RGB", "Converted to RGB"),
+            parse_and_convert_color(trimmed)
+                .ok_or_else(|| pick("无法解析颜色", "Invalid color"))?
+                .rgb,
+        )),
+        "color_to_hsl" => Ok((
+            pick("颜色已转为 HSL", "Converted to HSL"),
+            parse_and_convert_color(trimmed)
+                .ok_or_else(|| pick("无法解析颜色", "Invalid color"))?
+                .hsl,
+        )),
+        "color_to_oklch" => Ok((
+            pick("颜色已转为 OKLCH", "Converted to OKLCH"),
+            parse_and_convert_color(trimmed)
+                .ok_or_else(|| pick("无法解析颜色", "Invalid color"))?
+                .oklch,
         )),
         _ => Err(format!("Unknown smart action: {action_id}")),
     }

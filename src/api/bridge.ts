@@ -22,6 +22,7 @@ import type {
   ImageMaskRegion,
   ImageRedactionResult,
   ImportHistoryResult,
+  LanTransferStatus,
   LegacyImportOptions,
   LegacyImportResult,
   LegacyInspectResult,
@@ -29,9 +30,11 @@ import type {
   OcrStatus,
   PasteFeedbackNotice,
   PasteQueueState,
+  PinnedCardPayload,
   PrivacyState,
   RedactionResult,
   RedactorRules,
+  ScreenCaptureMode,
   ScreenCaptureResult,
   Settings,
   SmartActionExecResult,
@@ -99,6 +102,7 @@ export const clipmasterAPI = {
     idleMinutes: number
     lockOnSessionLock: boolean
     vaultOnly: boolean
+    vaultAllowWindowsHello?: boolean
   }) =>
     invoke<AppLockStatus>('configure_app_lock', {
       enabled: opts.enabled,
@@ -107,6 +111,7 @@ export const clipmasterAPI = {
       idleMinutes: opts.idleMinutes,
       lockOnSessionLock: opts.lockOnSessionLock,
       vaultOnly: opts.vaultOnly,
+      vaultAllowWindowsHello: opts.vaultAllowWindowsHello ?? false,
     }),
   lockAppNow: () => invoke<AppLockStatus>('lock_app_now'),
   unlockApp: (method: 'windows-hello' | 'pin', pin?: string) =>
@@ -119,17 +124,21 @@ export const clipmasterAPI = {
   startNativeDrag: (itemId: string) => invoke<void>('start_native_drag', { itemId }),
   generateQrSvg: (text: string) => invoke<string>('generate_qr_svg', { text }),
   decodeQrFromItem: (itemId: string) => invoke<string[]>('decode_qr_from_item', { itemId }),
-  startScreenCapture: (mode: 'ocr' | 'qr' | 'redact' = 'ocr') =>
+  startScreenCapture: (mode: ScreenCaptureMode = 'ocr') =>
     invoke<void>('start_screen_capture', { mode }),
   getCapturePreview: () => invoke<string>('get_capture_preview'),
   completeScreenCapture: (
-    mode: 'ocr' | 'qr' | 'redact',
+    mode: ScreenCaptureMode,
     nx: number,
     ny: number,
     nw: number,
     nh: number,
   ) => invoke<ScreenCaptureResult>('complete_screen_capture', { mode, nx, ny, nw, nh }),
   cancelScreenCapture: () => invoke<void>('cancel_screen_capture'),
+  pinItemToScreen: (itemId: string) => invoke<string>('pin_item_to_screen', { itemId }),
+  getPinCard: (pinId: string) => invoke<PinnedCardPayload>('get_pin_card', { pinId }),
+  copyPinCard: (pinId: string) => invoke<boolean>('copy_pin_card', { pinId }),
+  closePinWindow: (pinId: string) => invoke<void>('close_pin_window', { pinId }),
 
   exportBackupJson: () => invoke<string>('export_backup_json'),
   importHistory: (payload: unknown, mode: 'merge' | 'replace' = 'merge') =>
@@ -149,6 +158,7 @@ export const clipmasterAPI = {
     intervalMinutes?: number
     syncFavoriteImages?: boolean
     maxSyncImageKb?: number
+    syncConfig?: boolean
   }) =>
     invoke<FolderSyncStatus>('configure_folder_sync', {
       syncDir: opts.syncDir,
@@ -157,8 +167,13 @@ export const clipmasterAPI = {
       intervalMinutes: opts.intervalMinutes ?? null,
       syncFavoriteImages: opts.syncFavoriteImages ?? false,
       maxSyncImageKb: opts.maxSyncImageKb ?? 1024,
+      syncConfig: opts.syncConfig ?? false,
     }),
   runFolderSync: () => invoke<FolderSyncStatus>('run_folder_sync'),
+  startLanTransfer: (itemId?: string) =>
+    invoke<LanTransferStatus>('start_lan_transfer', { itemId: itemId ?? null }),
+  stopLanTransfer: () => invoke<void>('stop_lan_transfer'),
+  getLanTransferStatus: () => invoke<LanTransferStatus>('get_lan_transfer_status'),
   disableFolderSync: (clearPassphrase = false) =>
     invoke<FolderSyncStatus>('disable_folder_sync', { clearPassphrase }),
   detectImageSensitiveRegions: (itemId: string, rules?: RedactorRules) =>

@@ -30,8 +30,9 @@ impl AppState {
         });
 
         let (item_id, created) = if let Some(idx) = existing_idx {
-            let mut item = list.remove(idx);
-            record_item_copy(&mut item, now);
+            let mut item_arc = list.remove(idx);
+            let item = Arc::make_mut(&mut item_arc);
+            record_item_copy(item, now);
             let mut merged_tags = item.tags.clone();
             merged_tags.extend(tags);
             item.tags = normalize_tags(&merged_tags);
@@ -44,7 +45,7 @@ impl AppState {
             item.pinned = item.pinned || draft.pinned;
             item.favorited = item.favorited || draft.favorited;
             let id = item.id.clone();
-            list.insert(0, item);
+            list.insert(0, item_arc);
             (id, false)
         } else {
             let id = uuid::Uuid::new_v4().to_string();
@@ -53,32 +54,19 @@ impl AppState {
                 title,
                 item_type: classify_content(&draft.content).to_string(),
                 content: draft.content,
-                html: None,
-                rtf: None,
-                has_html: false,
-                has_rtf: false,
                 timestamp: now,
                 pinned: draft.pinned,
                 favorited: draft.favorited,
                 copy_count: 1,
                 first_timestamp: now,
                 copy_timestamps: vec![now],
-                workspace: None,
-                workspace_manual: false,
                 source_application: Some("ClipMaster".to_string()),
-                image_path: None,
-                files: None,
                 tags,
-                ocr_text: None,
                 trigger_keyword,
                 vault: draft.vault,
-                content_truncated: false,
-                content_length: 0,
-                ocr_truncated: false,
-                has_template: false,
-                has_interactive_template: false,
+                ..ClipboardItem::default()
             };
-            list.insert(0, item);
+            list.insert(0, Arc::new(item));
             (id, true)
         };
 
@@ -90,15 +78,35 @@ impl AppState {
         })
     }
 
+    fn hydrate_item_rich_if_lazy(
+        &self,
+        item: &mut ClipboardItem,
+        vc: Option<&VaultCipher>,
+    ) -> Result<(), String> {
+        if !item.rich_lazy {
+            return Ok(());
+        }
+        let (html, rtf) = self.db.lock().load_item_rich_fields_strict(&item.id, vc)?;
+        item.html = html;
+        item.rtf = rtf;
+        item.rich_lazy = false;
+        Ok(())
+    }
+
     pub fn update_item(&self, id: &str, patch: UpdateItemPatch) -> Result<HistoryDelta, String> {
         if self.is_full_app_locked() {
             return Err("App is locked".to_string());
         }
         self.touch_activity();
+        let vault_ok = self.is_vault_accessible();
+        let vc = self.current_vault_cipher();
+        let has_vc = self.has_vault_crypto();
         let mut list = self.history.read().clone();
         let mut moved_to_vault = false;
-        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
-            if item.vault && !self.is_vault_accessible() {
+        let mut reencrypt_img: Option<(String, bool)> = None;
+        if let Some(pos) = list.iter().position(|i| i.id == id) {
+            let item = Arc::make_mut(&mut list[pos]);
+            if item.vault && !vault_ok {
                 return Err("Vault is locked".to_string());
             }
             if let Some(raw_title) = patch.title {
@@ -112,10 +120,19 @@ impl AppState {
                 };
             }
             if let Some(v) = patch.vault {
-                if v && !item.vault {
-                    moved_to_vault = true;
+                if v != item.vault {
+                    if has_vc && vc.is_none() {
+                        return Err("Vault is locked; unlock with PIN first".to_string());
+                    }
+                    self.hydrate_item_rich_if_lazy(item, vc.as_ref())?;
+                    if let Some(ref p) = item.image_path {
+                        reencrypt_img = Some((p.clone(), v));
+                    }
+                    if v {
+                        moved_to_vault = true;
+                    }
+                    item.vault = v;
                 }
-                item.vault = v;
             }
             if let Some(content) = patch.content {
                 if item.item_type != "image" {
@@ -131,6 +148,8 @@ impl AppState {
                     item.rtf = None;
                     item.has_html = false;
                     item.has_rtf = false;
+                    item.rich_lazy = false;
+                    item.cached_dedupe_hash = None;
                     item.timestamp = chrono::Utc::now().timestamp_millis();
                 }
             }
@@ -142,12 +161,17 @@ impl AppState {
                 item.workspace_manual = item.workspace.is_some();
             }
         }
+        if let (Some((path, to_vault)), Some(ref vault_cipher)) = (reencrypt_img, vc) {
+            self.images
+                .reencrypt_image_between_vault(&path, to_vault, vault_cipher)?;
+        }
         let before_len = list.len();
-        let deduped = dedupe_history(list);
+        let owned: Vec<ClipboardItem> = list.iter().map(|a| (**a).clone()).collect();
+        let deduped = dedupe_history(owned);
         let (_, delta) = if deduped.len() == before_len {
-            self.apply_retention_impl(deduped, Some(&[id.to_string()]), &[])
+            self.apply_retention_impl(list, Some(&[id.to_string()]), &[])
         } else {
-            self.apply_retention_and_sync(deduped)
+            self.apply_retention_and_sync(deduped.into_iter().map(Arc::new).collect())
         };
         if moved_to_vault {
             let public_count = self.history.read().iter().filter(|i| !i.vault).count();
@@ -161,15 +185,36 @@ impl AppState {
             return Err("App is locked".to_string());
         }
         self.touch_activity();
+        let vc = self.current_vault_cipher();
+        let has_vc = self.has_vault_crypto();
         let mut list = self.history.read().clone();
-        let Some(item) = list.iter_mut().find(|i| i.id == id) else {
+        let Some(pos) = list.iter().position(|i| i.id == id) else {
             return Err("Item not found".to_string());
         };
-        if item.vault && !self.is_vault_accessible() {
+        if list[pos].vault && !self.is_vault_accessible() {
             return Err("Vault is locked".to_string());
         }
-        item.vault = !item.vault;
-        let new_vault = item.vault;
+        if has_vc && vc.is_none() {
+            return Err("Vault is locked; unlock with PIN first".to_string());
+        }
+        let item = Arc::make_mut(&mut list[pos]);
+        let new_vault = !item.vault;
+        self.hydrate_item_rich_if_lazy(item, vc.as_ref())?;
+        if let (Some(ref p), Some(ref vault_cipher)) = (&item.image_path, &vc) {
+            let cur_id = item.id.clone();
+            let shared =
+                self.history.read().iter().any(|other| {
+                    other.id != cur_id && other.image_path.as_deref() == Some(p.as_str())
+                });
+            let next_path = self.images.reencrypt_image_between_vault_isolated(
+                p,
+                new_vault,
+                vault_cipher,
+                shared,
+            )?;
+            item.image_path = Some(next_path);
+        }
+        item.vault = new_vault;
         let (_, delta) = self.apply_retention_impl(list, Some(&[id.to_string()]), &[]);
         if new_vault {
             let public_count = self.history.read().iter().filter(|i| !i.vault).count();
@@ -188,11 +233,12 @@ impl AppState {
         self.touch_activity();
         let mut list = self.history.read().clone();
         let mut changed_item = None;
-        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
-            if item.vault && !self.is_vault_accessible() {
+        if let Some(pos) = list.iter().position(|i| i.id == id) {
+            if list[pos].vault && !self.is_vault_accessible() {
                 let public_count = list.iter().filter(|i| !i.vault).count();
                 return HistoryDelta::upsert(Vec::new(), Vec::new(), public_count);
             }
+            let item = Arc::make_mut(&mut list[pos]);
             item.pinned = !item.pinned;
             changed_item = Some(item.clone());
         }
@@ -212,11 +258,12 @@ impl AppState {
         self.touch_activity();
         let mut list = self.history.read().clone();
         let mut changed_item = None;
-        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
-            if item.vault && !self.is_vault_accessible() {
+        if let Some(pos) = list.iter().position(|i| i.id == id) {
+            if list[pos].vault && !self.is_vault_accessible() {
                 let public_count = list.iter().filter(|i| !i.vault).count();
                 return HistoryDelta::upsert(Vec::new(), Vec::new(), public_count);
             }
+            let item = Arc::make_mut(&mut list[pos]);
             item.favorited = !item.favorited;
             changed_item = Some(item.clone());
         }
@@ -235,6 +282,8 @@ impl AppState {
         }
         self.touch_activity();
         let vault_ok = self.is_vault_accessible();
+        let vc = self.current_vault_cipher();
+        let has_vc = self.has_vault_crypto();
         let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
         let extra_tags = patch
             .add_tags
@@ -245,13 +294,14 @@ impl AppState {
         let mut flag_changed = Vec::new();
         let mut changed_ids = Vec::new();
         let mut moved_to_vault_ids = Vec::new();
-        for item in &mut list {
-            if !id_set.contains(item.id.as_str()) {
+        for item_arc in &mut list {
+            if !id_set.contains(item_arc.id.as_str()) {
                 continue;
             }
-            if item.vault && !vault_ok {
+            if item_arc.vault && !vault_ok {
                 continue;
             }
+            let item = Arc::make_mut(item_arc);
             changed_ids.push(item.id.clone());
             if let Some(p) = patch.pinned {
                 item.pinned = p;
@@ -260,10 +310,46 @@ impl AppState {
                 item.favorited = f;
             }
             if let Some(v) = patch.vault {
-                if v && !item.vault {
-                    moved_to_vault_ids.push(item.id.clone());
+                if v != item.vault && (!has_vc || vc.is_some()) {
+                    let mut ok = true;
+                    if let Err(e) = self.hydrate_item_rich_if_lazy(item, vc.as_ref()) {
+                        log::warn!(
+                            "batch_update_items: failed to hydrate rich fields for {}: {e}",
+                            item.id
+                        );
+                        ok = false;
+                    }
+                    if ok {
+                        if let (Some(ref p), Some(ref vault_cipher)) = (&item.image_path, &vc) {
+                            let cur_id = item.id.clone();
+                            let shared = self.history.read().iter().any(|other| {
+                                other.id != cur_id
+                                    && other.image_path.as_deref() == Some(p.as_str())
+                            });
+                            match self.images.reencrypt_image_between_vault_isolated(
+                                p,
+                                v,
+                                vault_cipher,
+                                shared,
+                            ) {
+                                Ok(next_path) => item.image_path = Some(next_path),
+                                Err(e) => {
+                                    log::warn!(
+                                        "batch_update_items: failed to re-encrypt image for {}: {e}",
+                                        item.id
+                                    );
+                                    ok = false;
+                                }
+                            }
+                        }
+                    }
+                    if ok {
+                        if v {
+                            moved_to_vault_ids.push(item.id.clone());
+                        }
+                        item.vault = v;
+                    }
                 }
-                item.vault = v;
             }
             if (patch.pinned.is_some() || patch.favorited.is_some()) && !item.vault {
                 flag_changed.push(item.clone());
@@ -305,7 +391,7 @@ impl AppState {
                 self.images
                     .schedule_delete(item.image_path.as_deref(), delay_image_ms);
                 deleted_ids.push(item.id.clone());
-                deleted.push(item);
+                deleted.push((*item).clone());
             } else {
                 remaining.push(item);
             }
@@ -334,12 +420,12 @@ impl AppState {
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
         let tombstones = self.load_sync_tombstones();
-        // Force-bump timestamps so Undo defeats both local and any peer-held tombstones.
         bump_items_past_tombstones(&mut items, &tombstones, now_ms, true);
         self.clear_tombstones_for_items(&items);
         let mut merged = items;
-        merged.extend(self.history.read().clone());
-        let deduped = dedupe_history(merged);
+        merged.extend(self.get_history());
+        let deduped: Vec<Arc<ClipboardItem>> =
+            dedupe_history(merged).into_iter().map(Arc::new).collect();
         let (_, delta) = self.apply_retention_and_sync(deduped);
         delta
     }
@@ -358,7 +444,7 @@ impl AppState {
             }
             if include_protected || (!item.pinned && !item.favorited) {
                 self.images.schedule_delete(item.image_path.as_deref(), 0);
-                cleared.push(item);
+                cleared.push((*item).clone());
             } else {
                 remaining.push(item);
             }
@@ -383,12 +469,13 @@ impl AppState {
         let mut next = serde_json::from_value::<Settings>(merged_val)
             .map_err(|e| format!("Invalid settings payload: {e}"))?
             .sanitize();
-        // Force-preserve app-lock fields so `update_settings` can never bypass `configure_app_lock`.
+        // Force-preserve app-lock and vault-crypto fields so `update_settings` can never bypass `configure_app_lock`.
         next.app_lock_enabled = old.app_lock_enabled;
         next.app_lock_use_windows_hello = old.app_lock_use_windows_hello;
         next.app_lock_idle_minutes = old.app_lock_idle_minutes;
         next.app_lock_on_session_lock = old.app_lock_on_session_lock;
         next.app_lock_vault_only = old.app_lock_vault_only;
+        next.vault_allow_windows_hello = old.vault_allow_windows_hello;
 
         let retention_changed = old.max_history != next.max_history
             || old.auto_delete_days != next.auto_delete_days
@@ -417,7 +504,6 @@ impl AppState {
     }
 
     pub fn flush_expired_image_deletes(&self) {
-        // Skip rebuilding the active-image set when nothing is queued.
         if !self.images.has_pending_deletes() {
             return;
         }
@@ -457,9 +543,14 @@ impl AppState {
             (path, item.title.clone(), en, item.vault)
         };
 
+        let vc = if source_is_vault {
+            self.current_vault_cipher()
+        } else {
+            None
+        };
         let raw_png = self
             .images
-            .read_image_bytes(&image_path)
+            .read_image_bytes_for_vault(&image_path, vc.as_ref())
             .ok_or_else(|| "Failed to read cached image".to_string())?;
         let masked_png = apply_image_masks(&raw_png, regions)?;
 
@@ -468,7 +559,16 @@ impl AppState {
 
         let mut new_item_id = None;
         if save_as_new {
-            let saved = self.images.import_raw_image_bytes(&masked_png)?;
+            let saved = if source_is_vault {
+                if let Some(ref vault_cipher) = vc {
+                    self.images
+                        .write_vault_image_bytes(&masked_png, vault_cipher)?
+                } else {
+                    self.images.import_raw_image_bytes(&masked_png)?
+                }
+            } else {
+                self.images.import_raw_image_bytes(&masked_png)?
+            };
             *self.last_image_hash.lock() = saved.hash.clone();
             let now = chrono::Utc::now().timestamp_millis();
             let id = uuid::Uuid::new_v4().to_string();
@@ -491,49 +591,32 @@ impl AppState {
             let mut list = self.history.read().clone();
             list.insert(
                 0,
-                ClipboardItem {
+                Arc::new(ClipboardItem {
                     id: id.clone(),
                     title,
                     content: format!("[图片] {}", saved.hash),
-                    html: None,
-                    rtf: None,
-                    has_html: false,
-                    has_rtf: false,
                     item_type: "image".to_string(),
                     timestamp: now,
-                    pinned: false,
-                    favorited: false,
                     copy_count: 1,
                     first_timestamp: now,
                     copy_timestamps: vec![now],
-                    workspace: None,
-                    workspace_manual: false,
                     source_application: Some("ClipMaster".to_string()),
                     image_path: Some(saved.path),
-                    files: None,
-                    tags: Vec::new(),
-                    ocr_text: None,
-                    trigger_keyword: None,
                     vault: source_is_vault,
-                    content_truncated: false,
-                    content_length: 0,
-                    ocr_truncated: false,
-                    has_template: false,
-                    has_interactive_template: false,
-                },
+                    ..ClipboardItem::default()
+                }),
             );
             let (_, delta) = self.apply_retention_impl(list, Some(std::slice::from_ref(&id)), &[]);
             new_item_id = Some(id);
             return Ok((new_item_id, delta));
         } else {
-            // Update last_image_hash to avoid re-capturing our own masked output if clipboard listener echoes.
             let mut hasher = Sha256::new();
             hasher.update(&masked_png);
             let hash = format!("{:x}", hasher.finalize())[..24].to_string();
             *self.last_image_hash.lock() = hash;
         }
 
-        let total = self.history.read().len();
+        let total = self.history.read().iter().filter(|i| !i.vault).count();
         Ok((
             new_item_id,
             HistoryDelta::upsert(Vec::new(), Vec::new(), total),
@@ -560,36 +643,19 @@ impl AppState {
         let mut list = self.history.read().clone();
         list.insert(
             0,
-            ClipboardItem {
+            Arc::new(ClipboardItem {
                 id: id.clone(),
                 title,
                 content: format!("[图片] {}", saved.hash),
-                html: None,
-                rtf: None,
-                has_html: false,
-                has_rtf: false,
                 item_type: "image".to_string(),
                 timestamp: now,
-                pinned: false,
-                favorited: false,
                 copy_count: 1,
                 first_timestamp: now,
                 copy_timestamps: vec![now],
-                workspace: None,
-                workspace_manual: false,
                 source_application: Some("ClipMaster".to_string()),
                 image_path: Some(saved.path),
-                files: None,
-                tags: Vec::new(),
-                ocr_text: None,
-                trigger_keyword: None,
-                vault: false,
-                content_truncated: false,
-                content_length: 0,
-                ocr_truncated: false,
-                has_template: false,
-                has_interactive_template: false,
-            },
+                ..ClipboardItem::default()
+            }),
         );
         let (_, delta) = self.apply_retention_impl(list, Some(std::slice::from_ref(&id)), &[]);
         Ok((id, delta))

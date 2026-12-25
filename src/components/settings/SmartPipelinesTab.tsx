@@ -393,6 +393,49 @@ const SmartPipelinesTab: React.FC<Props> = ({ patch }) => {
             onCheckedChange={(v) => patch({ textExpanderEnabled: v })}
           />
         </SettingRow>
+
+        {settings.textExpanderEnabled && (
+          <>
+            <SettingRow
+              title={tx('展开后恢复原剪贴板', 'Restore clipboard after expansion')}
+              description={tx(
+                '粘贴模板内容约 240ms 后，若未被新复制覆盖则自动还原先前剪贴板',
+                'Restore your previous clipboard ~240ms after expanding unless overwritten',
+              )}
+            >
+              <Switch
+                checked={settings.textExpanderRestoreClipboard}
+                onCheckedChange={(v) => patch({ textExpanderRestoreClipboard: v })}
+              />
+            </SettingRow>
+
+            <SettingRow
+              title={tx('需空格 / Tab 确认触发', 'Require Space / Tab delimiter')}
+              description={tx(
+                '开启后键入触发词需再按空格或 Tab 才展开，减少日常输入误触',
+                'Wait for Space or Tab after typing a trigger keyword to reduce accidental firing',
+              )}
+            >
+              <Switch
+                checked={settings.textExpanderRequireDelimiter}
+                onCheckedChange={(v) => patch({ textExpanderRequireDelimiter: v })}
+              />
+            </SettingRow>
+
+            <SettingRow
+              title={tx('中文输入法 (IME) 防误触保护', 'Chinese IME composition guard')}
+              description={tx(
+                '检测到前台处于中文/原生输入法组合状态时暂停触发词展开',
+                'Pause expansion while the active window IME is in native composition mode',
+              )}
+            >
+              <Switch
+                checked={settings.textExpanderImeGuard}
+                onCheckedChange={(v) => patch({ textExpanderImeGuard: v })}
+              />
+            </SettingRow>
+          </>
+        )}
       </SectionBlock>
 
       <SectionBlock title={tx('按进程自定义粘贴方式（终端 / 远程桌面）', 'Per-App Paste Methods')}>

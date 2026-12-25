@@ -206,6 +206,13 @@ pub(crate) fn emit_lock_side_effects(
     if let Some(cap) = app.get_webview_window("capture") {
         let _ = cap.close();
     }
+    state.pinned_cards.write().clear();
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("pin-") {
+            let _ = win.close();
+        }
+    }
+    state.lan_transfer.stop();
 }
 
 pub fn show_main_window(app: &AppHandle, state: &Arc<AppState>, mode: &str) {
@@ -801,6 +808,7 @@ pub fn run() {
                         if win_state.get_settings().minimize_to_tray =>
                     {
                         api.prevent_close();
+                        win_state.lan_transfer.stop();
                         if let Some(w) = win_handle.get_webview_window("main") {
                             let _ = w.hide();
                         }
@@ -930,7 +938,11 @@ pub fn run() {
                                 .unwrap_or_else(|e| e.into_inner());
                             *g = false;
                         }
-                        if let Some(delta) = sync_state.run_folder_sync_if_due() {
+                        let (hist_delta, cfg_changed) = sync_state.run_folder_sync_if_due();
+                        if cfg_changed {
+                            let _ = sync_handle.emit("settings-updated", sync_state.get_settings());
+                        }
+                        if let Some(delta) = hist_delta {
                             if !sync_state.is_full_app_locked() {
                                 let _ = sync_handle.emit("history-delta", &delta);
                             }
@@ -1065,6 +1077,10 @@ pub fn run() {
             commands::images_ocr::get_capture_preview,
             commands::images_ocr::complete_screen_capture,
             commands::images_ocr::cancel_screen_capture,
+            commands::pin_window::pin_item_to_screen,
+            commands::pin_window::get_pin_card,
+            commands::pin_window::copy_pin_card,
+            commands::pin_window::close_pin_window,
             commands::settings_window::get_clipboard_clear_status,
             commands::settings_window::clear_system_clipboard_now,
             commands::settings_window::get_app_lock_status,
@@ -1075,6 +1091,9 @@ pub fn run() {
             commands::history::toggle_item_vault,
             commands::backup_sync::list_sync_devices,
             commands::backup_sync::delete_sync_device_snapshot,
+            commands::lan_transfer::start_lan_transfer,
+            commands::lan_transfer::stop_lan_transfer,
+            commands::lan_transfer::get_lan_transfer_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");

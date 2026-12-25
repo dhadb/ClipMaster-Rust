@@ -172,18 +172,70 @@ pub fn expected_hash(text: &str, asset: &str) -> Option<String> {
     None
 }
 
+fn current_arch_tag() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+
+fn asset_matches_arch(name_lower: &str, arch_tag: &str) -> bool {
+    name_lower.contains(arch_tag)
+}
+
+fn pick_setup_asset_for_arch<'a>(
+    assets: &'a [serde_json::Value],
+    arch_tag: &str,
+) -> Option<&'a serde_json::Value> {
+    assets
+        .iter()
+        .find(|a| {
+            let name = a["name"].as_str().unwrap_or("").to_lowercase();
+            name.ends_with(".exe") && name.contains("setup") && asset_matches_arch(&name, arch_tag)
+        })
+        .or_else(|| {
+            if arch_tag == "x64" {
+                assets.iter().find(|a| {
+                    let name = a["name"].as_str().unwrap_or("").to_lowercase();
+                    name.ends_with(".exe") && name.contains("setup") && !name.contains("arm64")
+                })
+            } else {
+                None
+            }
+        })
+}
+
+fn pick_portable_asset_for_arch<'a>(
+    assets: &'a [serde_json::Value],
+    arch_tag: &str,
+) -> Option<&'a serde_json::Value> {
+    assets
+        .iter()
+        .find(|a| {
+            let name = a["name"].as_str().unwrap_or("").to_lowercase();
+            name.ends_with(".exe")
+                && name.contains("portable")
+                && asset_matches_arch(&name, arch_tag)
+        })
+        .or_else(|| {
+            if arch_tag == "x64" {
+                assets.iter().find(|a| {
+                    let name = a["name"].as_str().unwrap_or("").to_lowercase();
+                    name.ends_with(".exe") && name.contains("portable") && !name.contains("arm64")
+                })
+            } else {
+                None
+            }
+        })
+}
+
 fn pick_setup_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> {
-    assets.iter().find(|a| {
-        let name = a["name"].as_str().unwrap_or("").to_lowercase();
-        name.ends_with(".exe") && name.contains("setup")
-    })
+    pick_setup_asset_for_arch(assets, current_arch_tag())
 }
 
 fn pick_portable_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> {
-    assets.iter().find(|a| {
-        let name = a["name"].as_str().unwrap_or("").to_lowercase();
-        name.ends_with(".exe") && name.contains("portable")
-    })
+    pick_portable_asset_for_arch(assets, current_arch_tag())
 }
 
 fn pick_checksums_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> {
@@ -778,6 +830,28 @@ mod tests {
             info.asset_name.as_deref(),
             Some("ClipMaster_2.1.0_x64-setup.exe")
         );
+
+        let multi_assets: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+                {"name":"ClipMaster_2.4.0_arm64-setup.exe","size":3000000},
+                {"name":"ClipMaster_2.4.0_x64-setup.exe","size":3100000},
+                {"name":"ClipMaster_2.4.0_arm64-portable.exe","size":2500000},
+                {"name":"ClipMaster_2.4.0_x64-portable.exe","size":2600000}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pick_setup_asset_for_arch(&multi_assets, "arm64").and_then(|v| v["name"].as_str()),
+            Some("ClipMaster_2.4.0_arm64-setup.exe")
+        );
+        assert_eq!(
+            pick_setup_asset_for_arch(&multi_assets, "x64").and_then(|v| v["name"].as_str()),
+            Some("ClipMaster_2.4.0_x64-setup.exe")
+        );
+        assert_eq!(
+            pick_portable_asset_for_arch(&multi_assets, "arm64").and_then(|v| v["name"].as_str()),
+            Some("ClipMaster_2.4.0_arm64-portable.exe")
+        );
         assert_eq!(info.asset_size, Some(3159127));
         assert!(info.checksums_url.is_some());
         assert!(info.notes_zh.as_deref().unwrap().contains("性能优化"));
@@ -806,6 +880,28 @@ mod tests {
         assert_eq!(
             info.asset_name.as_deref(),
             Some("ClipMaster_2.1.0_x64-setup.exe")
+        );
+
+        let multi_assets: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+                {"name":"ClipMaster_2.4.0_arm64-setup.exe","size":3000000},
+                {"name":"ClipMaster_2.4.0_x64-setup.exe","size":3100000},
+                {"name":"ClipMaster_2.4.0_arm64-portable.exe","size":2500000},
+                {"name":"ClipMaster_2.4.0_x64-portable.exe","size":2600000}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pick_setup_asset_for_arch(&multi_assets, "arm64").and_then(|v| v["name"].as_str()),
+            Some("ClipMaster_2.4.0_arm64-setup.exe")
+        );
+        assert_eq!(
+            pick_setup_asset_for_arch(&multi_assets, "x64").and_then(|v| v["name"].as_str()),
+            Some("ClipMaster_2.4.0_x64-setup.exe")
+        );
+        assert_eq!(
+            pick_portable_asset_for_arch(&multi_assets, "arm64").and_then(|v| v["name"].as_str()),
+            Some("ClipMaster_2.4.0_arm64-portable.exe")
         );
         assert!(info
             .asset_url

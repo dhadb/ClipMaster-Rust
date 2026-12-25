@@ -9,6 +9,36 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-26
+
+### Added / 新增
+- 离线 stdio MCP Server（`clipmaster-cli mcp`）：暴露 `clipboard_list`、`clipboard_search`（仅匹配脱敏文本防盲探测）、`clipboard_get_redacted`、`clipboard_copy`、`template_render`（强制脱敏并屏蔽 Vault 与全应用锁状态）。
+  Offline stdio MCP server (`clipmaster-cli mcp`) exposing redacted `clipboard_list`, `clipboard_search` (redacted-only query matching to prevent blind secret probing), `clipboard_get_redacted`, `clipboard_copy`, and `template_render` (mandatory redaction, Vault exclusion, and full-app lock enforcement).
+- `clipmaster-cli` 补齐 `get`、`paste`、`watch` 与 PowerShell 补全，并正式打包进 NSIS 安装包（附可选写入 User `PATH` 钩子）、便携 `.zip` 与 Scoop `bin`。
+  Extended `clipmaster-cli` with `get`, `paste`, `watch`, and PowerShell completions; bundled it inside the NSIS installer (with opt-out User `PATH` hook), portable `.zip`, and Scoop `bin`.
+- 网页出处（`CF_HTML SourceURL`）与窗口标题（`GetWindowTextW`）零插件采集：支持检查器一键回跳原网页、Markdown 引用复制，以及按域名/窗口标题隐私排除与 Copy-Time 规则。
+  Extension-free `CF_HTML SourceURL` and window title capture with one-click reopen, Markdown citation copy, and domain/window-title privacy exclusions and Copy-Time rules.
+- 截屏贴图置顶（Pin to Screen，独立无边框置顶窗支持滚轮缩放/透明度/双击复制）与 11×11 放大镜吸管取色（联动 WCAG / OKLCH 色板）。
+  Pin-to-Screen borderless floating windows (wheel zoom, opacity, double-click copy) and an 11×11 magnifying loupe color eyedropper linked to Color Studio (WCAG + OKLCH).
+- Text Expander 增强：展开后恢复原剪贴板、`{{cursor}}` 光标回退定位、`{{date+7d}}` 日期运算、`{{snippet:...}}` 嵌套片段、空格/Tab 确认触发与中文 IME 组合态防误触。
+  Text Expander upgrades: automatic clipboard restore, `{{cursor}}` caret placement, `{{date+7d}}` arithmetic, nested `{{snippet:...}}`, optional Space/Tab delimiter confirm, and IME composition guard.
+- 结构化检查器与开发者微转换：CSV/TSV 可筛选表格（转 Markdown / SQL INSERT）、JSON 折叠树与 JSONPath 复制、带严格 CSP 的安全 HTML 沙箱预览；新增 cURL → fetch/Python requests、Cron 解析、HTML → Markdown、多行去重/排序/SQL IN、HEX/RGB/HSL/OKLCH 互转，以及 `-` 反选、时间范围、`/regex/i`、`domain:`/`url:` 高级搜索语法。
+  Structured Inspector previews (filterable CSV/TSV table, collapsible JSON tree with JSONPath copy, CSP-hardened sandboxed HTML preview), dev micro-transforms (cURL → fetch/Python requests, Cron explainer, HTML → Markdown, line dedupe/sort/SQL IN, HEX/RGB/HSL/OKLCH), and advanced search (`-` negation, time bounds, `/regex/i`, `domain:`/`url:`).
+- 按需零常驻端口手机扫码局域网快传（令牌鉴权、鉴权前不读请求体、并发上限、HTTP 回退复制、关窗/托盘/锁屏停服、10 分钟空闲自停）与 `.cmsync` 可选规则配置加密同步（LWW 合并并排除本地脚本/PIN/路径/热键）。
+  On-demand zero-persistent-port QR LAN transfer (constant-time token auth before body reads, concurrency cap, HTTP copy fallback, stop on close/hide/lock, 10-min idle auto-stop) and opt-in encrypted `.cmsync` rule config sync (LWW merge excluding local scripts, PINs, paths, and hotkeys).
+- Windows ARM64（`aarch64-pc-windows-msvc`）构建矩阵与架构感知更新器，以及基于 `tauri-driver` 的非阻塞 WebView2 E2E 冒烟任务。
+  Windows ARM64 (`aarch64-pc-windows-msvc`) release matrix with arch-aware updater asset selection, plus a non-blocking `tauri-driver` WebView2 E2E smoke suite.
+
+### Changed / 变更
+- 内存历史改为零拷贝 `Vec<Arc<ClipboardItem>>` 与增量预规范化搜索索引，超大 HTML/RTF 富文本按需懒加载。
+  Migrated in-memory history to zero-copy `Vec<Arc<ClipboardItem>>` with an incremental pre-normalized search index and lazy-loaded large HTML/RTF blobs.
+- Privacy Vault 升级为独立密钥加密隔离（`CMVT1`，PBKDF2-HMAC-SHA256 300k 轮包裹 DEK，锁定时 `Zeroizing` 擦除）；默认仅主应用门禁支持 Windows Hello，可选开启 `vaultAllowWindowsHello`。
+  Upgraded Privacy Vault to independent cryptographic key isolation (`CMVT1`, 300k-iter PBKDF2-HMAC-SHA256 wrapped DEK, `Zeroizing` on lock); Windows Hello unlocks only the main app gate by default with an opt-in `vaultAllowWindowsHello` toggle.
+
+### Fixed / 修复
+- 独立代码审查全量修复：防止全表重写与 Vault 迁移丢弃懒加载富文本、事务化 PIN/DEK 轮换防锁死、共享图片与 Vault 写入隔离、`db.rs` fail-closed、NSIS `hooks.nsh` PowerShell `-File` 稳定执行、贴图窗口 ACL（`pin-*` + `allow-set-size`）、HTML 预览 CSP 防追踪像素、吸管边缘偏移、大小写敏感正则缓存隔离、`Tab` 确认退格与 `SendFailed` 恢复保护。
+  Full review hardening: preserved lazy rich blobs across full-table rewrites and Vault transitions, atomic PIN/DEK rotation, isolated Vault image storage, fail-closed `db.rs` Vault writes, reliable NSIS `hooks.nsh` `-File` execution, `pin-*` ACL permissions (`allow-set-size`), strict CSP in `SafeHtmlPreview`, eyedropper edge sampling offset, case-sensitive regex cache keys, `Tab` delimiter backspace, and `SendFailed` clipboard restore guard.
+
 ## [2.3.0] - 2026-12-25
 
 ### Added / 新增

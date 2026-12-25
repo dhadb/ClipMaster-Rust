@@ -29,6 +29,8 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
   const [newBlockedApp, setNewBlockedApp] = useState('')
+  const [newBlockedDomain, setNewBlockedDomain] = useState('')
+  const [newBlockedTitle, setNewBlockedTitle] = useState('')
   const [newIgnoredRegex, setNewIgnoredRegex] = useState('')
   const [newRuleName, setNewRuleName] = useState('')
   const [newRulePattern, setNewRulePattern] = useState('')
@@ -42,6 +44,7 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
     idleMinutes?: number
     lockOnSessionLock?: boolean
     vaultOnly?: boolean
+    vaultAllowWindowsHello?: boolean
   }) => {
     if (!isTauriRuntime()) {
       notify(tx('仅在桌面端运行时可用', 'Available in desktop app only'), 'warning')
@@ -63,6 +66,11 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
           appLockStatus?.lockOnSessionLock ??
           settings.appLockOnSessionLock,
         vaultOnly: overrides?.vaultOnly ?? appLockStatus?.vaultOnly ?? settings.appLockVaultOnly,
+        vaultAllowWindowsHello:
+          overrides?.vaultAllowWindowsHello ??
+          appLockStatus?.vaultAllowWindowsHello ??
+          settings.vaultAllowWindowsHello ??
+          false,
       })
       setAppLockStatus(next)
       setPinDraft('')
@@ -81,6 +89,31 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
       patch({ blockedApplications: [...settings.blockedApplications, clean] })
     }
     setNewBlockedApp('')
+  }
+
+  const addBlockedDomain = () => {
+    const clean = newBlockedDomain
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .split(/[/?#]/)[0]
+      .replace(/^\*\./, '')
+    if (!clean) return
+    const list = settings.blockedDomains ?? []
+    if (!list.includes(clean)) {
+      patch({ blockedDomains: [...list, clean] })
+    }
+    setNewBlockedDomain('')
+  }
+
+  const addBlockedTitle = () => {
+    const clean = newBlockedTitle.trim()
+    if (!clean) return
+    const list = settings.blockedWindowTitles ?? []
+    if (!list.includes(clean)) {
+      patch({ blockedWindowTitles: [...list, clean] })
+    }
+    setNewBlockedTitle('')
   }
 
   const validatePattern = async (pattern: string): Promise<string | null> => {
@@ -245,6 +278,102 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
                     onClick={() =>
                       patch({
                         blockedApplications: settings.blockedApplications.filter((a) => a !== app),
+                      })
+                    }
+                    className="rounded p-0.5 hover:bg-foreground/10"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="p-4 space-y-3">
+          <div>
+            <div className="text-[13px] font-medium text-foreground">
+              {tx('域名黑名单（基于 SourceURL）', 'Blocked domains (SourceURL)')}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground">
+              {tx(
+                '仅跳过指定网页域名下的复制（含子域名），无需拉黑整个浏览器',
+                'Skip copies originating from these web domains without blocking the whole browser',
+              )}
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <Input
+              value={newBlockedDomain}
+              onChange={(e) => setNewBlockedDomain(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && addBlockedDomain()}
+              placeholder={tx('如：bank.com、1password.com', 'e.g. bank.com, 1password.com')}
+              className="flex-1 font-mono"
+            />
+            <Button type="button" variant="secondary" size="sm" onClick={addBlockedDomain}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>{tx('添加', 'Add')}</span>
+            </Button>
+          </div>
+          {(settings.blockedDomains?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {(settings.blockedDomains ?? []).map((domain) => (
+                <Badge key={domain} variant="secondary" className="py-1 pl-2 pr-1 font-mono">
+                  <span>{domain}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patch({
+                        blockedDomains: (settings.blockedDomains ?? []).filter((d) => d !== domain),
+                      })
+                    }
+                    className="rounded p-0.5 hover:bg-foreground/10"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="p-4 space-y-3">
+          <div>
+            <div className="text-[13px] font-medium text-foreground">
+              {tx('窗口标题黑名单', 'Blocked window titles')}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground">
+              {tx(
+                '当前台窗口标题包含以下关键词时自动跳过记录',
+                'Skip recording when the foreground window title contains these keywords',
+              )}
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <Input
+              value={newBlockedTitle}
+              onChange={(e) => setNewBlockedTitle(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && addBlockedTitle()}
+              placeholder={tx('如：网银、Bitwarden、InPrivate', 'e.g. Banking, Bitwarden')}
+              className="flex-1"
+            />
+            <Button type="button" variant="secondary" size="sm" onClick={addBlockedTitle}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>{tx('添加', 'Add')}</span>
+            </Button>
+          </div>
+          {(settings.blockedWindowTitles?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {(settings.blockedWindowTitles ?? []).map((title) => (
+                <Badge key={title} variant="secondary" className="py-1 pl-2 pr-1">
+                  <span>{title}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patch({
+                        blockedWindowTitles: (settings.blockedWindowTitles ?? []).filter(
+                          (t) => t !== title,
+                        ),
                       })
                     }
                     className="rounded p-0.5 hover:bg-foreground/10"
@@ -508,6 +637,21 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
             checked={appLockStatus?.vaultOnly ?? settings.appLockVaultOnly}
             disabled={lockBusy}
             onCheckedChange={(v) => void saveAppLock({ vaultOnly: v })}
+          />
+        </SettingRow>
+        <SettingRow
+          title={tx('允许 Windows Hello 便捷解锁保险箱', 'Allow Windows Hello to unlock Vault key')}
+          description={tx(
+            '默认关闭。关闭时 Vault 独立密钥（CMVT1）仅由 PIN 解封，实现严格离线隔离；开启会保存一份 DPAPI 封装副本。',
+            'Off by default for strict offline isolation (CMVT1 Vault key unwrapped by PIN only). Enabling stores a DPAPI-wrapped copy.',
+          )}
+        >
+          <Switch
+            checked={
+              appLockStatus?.vaultAllowWindowsHello ?? settings.vaultAllowWindowsHello ?? false
+            }
+            disabled={lockBusy || !(appLockStatus?.vaultCryptoActive ?? false)}
+            onCheckedChange={(v) => void saveAppLock({ vaultAllowWindowsHello: v })}
           />
         </SettingRow>
         <SettingRow

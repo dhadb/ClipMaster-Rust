@@ -118,6 +118,7 @@ pub async fn configure_folder_sync(
     interval_minutes: Option<u32>,
     sync_favorite_images: Option<bool>,
     max_sync_image_kb: Option<u32>,
+    sync_config: Option<bool>,
 ) -> Result<FolderSyncStatus, String> {
     if state.is_full_app_locked() {
         return Err("App is locked".to_string());
@@ -127,11 +128,13 @@ pub async fn configure_folder_sync(
     let iv = interval_minutes.unwrap_or(5);
     let inc_imgs = sync_favorite_images.unwrap_or(false);
     let max_kb = max_sync_image_kb.unwrap_or(1024);
-    let (status, changed) = tauri::async_runtime::spawn_blocking(move || {
-        st.configure_and_sync_folder(sync_dir, passphrase, sc, iv, inc_imgs, max_kb)
+    let inc_cfg = sync_config.unwrap_or(false);
+    let (status, changed, _cfg_changed) = tauri::async_runtime::spawn_blocking(move || {
+        st.configure_and_sync_folder(sync_dir, passphrase, sc, iv, inc_imgs, max_kb, inc_cfg)
     })
     .await
     .map_err(|e| format!("Configure folder sync task failed: {e}"))??;
+    // Always emit settings-updated so remote config bundle changes reflect immediately.
     let _ = app.emit("settings-updated", state.get_settings());
     if changed {
         let delta = HistoryDelta::reset(&state.get_public_history());
@@ -149,9 +152,13 @@ pub async fn run_folder_sync(
         return Err("App is locked".to_string());
     }
     let st = state.inner().clone();
-    let (status, changed) = tauri::async_runtime::spawn_blocking(move || st.run_folder_sync())
-        .await
-        .map_err(|e| format!("Folder sync task failed: {e}"))??;
+    let (status, changed, cfg_changed) =
+        tauri::async_runtime::spawn_blocking(move || st.run_folder_sync())
+            .await
+            .map_err(|e| format!("Folder sync task failed: {e}"))??;
+    if cfg_changed {
+        let _ = app.emit("settings-updated", state.get_settings());
+    }
     if changed && !state.is_full_app_locked() {
         let delta = HistoryDelta::reset(&state.get_public_history());
         let _ = app.emit("history-delta", &delta);

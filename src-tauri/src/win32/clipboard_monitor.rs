@@ -37,10 +37,55 @@ pub struct ClipboardSnapshot {
     pub text: String,
     pub html: Option<String>,
     pub rtf: Option<String>,
+    pub source_url: Option<String>,
     pub files: Vec<String>,
     pub image_png: Option<Vec<u8>>,
     pub sequence_number: u32,
     pub excluded_from_history: bool,
+}
+
+/// Extract a validated `http://` or `https://` `SourceURL:` header from a
+/// Windows `CF_HTML` clipboard payload (before `<html` / `<!--StartFragment-->`).
+pub fn parse_cf_html_source_url(raw_cf_html: &str) -> Option<String> {
+    for line in raw_cf_html.lines().take(32) {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("<html") || lower.starts_with("<!--startfragment") {
+            break;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("SourceURL:")
+            .or_else(|| trimmed.strip_prefix("sourceurl:"))
+            .or_else(|| {
+                trimmed
+                    .get(..10)
+                    .filter(|p| p.eq_ignore_ascii_case("sourceurl:"))
+                    .and_then(|_| trimmed.get(10..))
+            })
+        {
+            let candidate = rest.trim();
+            if candidate.is_empty()
+                || candidate.len() > 2048
+                || candidate.chars().any(|c| (c as u32) <= 0x20)
+            {
+                return None;
+            }
+            let cand_lower = candidate.to_ascii_lowercase();
+            let after_scheme = cand_lower
+                .strip_prefix("https://")
+                .or_else(|| cand_lower.strip_prefix("http://"))?;
+            let host = after_scheme
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if host.is_empty() || host.starts_with(':') || host.contains('@') {
+                return None;
+            }
+            return Some(candidate.to_string());
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -331,6 +376,7 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
             text: files.join("\n"),
             html: None,
             rtf: None,
+            source_url: None,
             files,
             image_png: None,
             sequence_number: seq,
@@ -340,6 +386,7 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
 
     let text = read_unicode_text().unwrap_or_default();
     let html = read_c_string_format(cf_html());
+    let source_url = html.as_deref().and_then(parse_cf_html_source_url);
     let rtf = read_c_string_format(cf_rtf());
     let image_png = if record_images
         && text.is_empty()
@@ -357,6 +404,7 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
         text,
         html,
         rtf,
+        source_url,
         files: Vec::new(),
         image_png,
         sequence_number: seq,
@@ -673,5 +721,36 @@ pub fn start_clipboard_listener(on_update: ClipboardCallback) {
         if let Err(e) = spawned {
             log::error!("failed to spawn clipboard listener thread: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cf_html_source_url_and_rejects_unsafe_schemes() {
+        let cf = "Version:0.9\r\nStartHTML:00000100\r\nSourceURL:https://docs.rs/tauri/latest/tauri/\r\n<html><body><!--StartFragment-->hello";
+        assert_eq!(
+            parse_cf_html_source_url(cf).as_deref(),
+            Some("https://docs.rs/tauri/latest/tauri/")
+        );
+        let lower = "Version:0.9\r\nsourceurl:http://example.com:8080/a?b=1\r\n<html>";
+        assert_eq!(
+            parse_cf_html_source_url(lower).as_deref(),
+            Some("http://example.com:8080/a?b=1")
+        );
+        assert_eq!(
+            parse_cf_html_source_url("SourceURL:javascript:alert(1)\r\n<html>"),
+            None
+        );
+        assert_eq!(
+            parse_cf_html_source_url("SourceURL:file:///C:/secret.txt\r\n<html>"),
+            None
+        );
+        assert_eq!(
+            parse_cf_html_source_url("<html><body>SourceURL:https://evil.example/</body></html>"),
+            None
+        );
     }
 }

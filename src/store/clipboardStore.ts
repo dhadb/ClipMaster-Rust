@@ -79,6 +79,8 @@ export const defaultSettings: Settings = {
     identityNumbers: true,
   },
   blockedApplications: [],
+  blockedDomains: [],
+  blockedWindowTitles: [],
   ignoredPatterns: [],
   hideAfterCopy: false,
   quickPaste: true,
@@ -93,12 +95,16 @@ export const defaultSettings: Settings = {
   appLockIdleMinutes: 0,
   appLockOnSessionLock: true,
   appLockVaultOnly: false,
+  vaultAllowWindowsHello: false,
   autoCheckUpdates: false,
   updateCheckIntervalHours: 24,
   vibrancyEnabled: true,
   ocrEnabled: true,
   ocrLanguage: 'auto',
   textExpanderEnabled: false,
+  textExpanderRestoreClipboard: true,
+  textExpanderRequireDelimiter: false,
+  textExpanderImeGuard: true,
   captureOcrHotkey: '',
   redactorRules: {
     privateKeys: true,
@@ -230,6 +236,8 @@ interface ClipboardStore {
   imageRedactorItemId: string | null
   diffItemIds: [string, string] | null
   qrModalText: string | null
+  lanTransferOpen: boolean
+  lanTransferItemId: string | null
   pendingTemplatePrompt: { itemId: string; options?: CopyOptions } | null
   activeTarget: ForegroundTarget | null
   contextBypassOnce: boolean
@@ -276,6 +284,8 @@ interface ClipboardStore {
   setImageRedactorItemId: (id: string | null) => void
   setDiffItemIds: (ids: [string, string] | null) => void
   setQrModalText: (text: string | null) => void
+  openLanTransfer: (itemId?: string | null) => void
+  closeLanTransfer: () => void
   setAppLockStatus: (status: AppLockStatus | null) => void
   setClipboardClearStatus: (status: ClipboardClearStatus) => void
   loadVaultItems: () => Promise<void>
@@ -361,6 +371,8 @@ function getActiveSource(state: Pick<ClipboardStore, 'activeTab' | 'history' | '
 const VAULT_LOCK_RESET = {
   vaultItems: [] as ClipboardItem[],
   qrModalText: null,
+  lanTransferOpen: false,
+  lanTransferItemId: null,
   diffItemIds: null,
   quickLookId: null,
   smartActionItemId: null,
@@ -416,12 +428,14 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   imageRedactorItemId: null,
   diffItemIds: null,
   qrModalText: null,
+  lanTransferOpen: false,
+  lanTransferItemId: null,
   pendingTemplatePrompt: null,
   activeTarget: null,
   contextBypassOnce: false,
   ocrStatus: null,
   pasteQueue: { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] },
-  appVersion: '2.3.0',
+  appVersion: '2.4.0',
   updateInfo: null,
   updateChecking: false,
   updateError: null,
@@ -567,12 +581,22 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     }
     const snapTs = summary.timestamp
     const snapCopies = summary.copyCount
+    const snapContent = summary.content
+    const snapTitle = summary.title
+    const snapTags = (summary.tags || []).join('\u001f')
     try {
       const full = await clipmasterAPI.getItemDetail(id)
       if (!full) return null
       const latest =
         get().history.find((i) => i.id === id) ?? get().vaultItems.find((i) => i.id === id)
-      if (!latest || latest.timestamp !== snapTs || latest.copyCount !== snapCopies) {
+      if (
+        !latest ||
+        latest.timestamp !== snapTs ||
+        latest.copyCount !== snapCopies ||
+        latest.content !== snapContent ||
+        latest.title !== snapTitle ||
+        (latest.tags || []).join('\u001f') !== snapTags
+      ) {
         return full
       }
       set((state) => ({ itemDetails: { ...state.itemDetails, [id]: full } }))
@@ -682,6 +706,8 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   setImageRedactorItemId: (imageRedactorItemId) => set({ imageRedactorItemId }),
   setDiffItemIds: (diffItemIds) => set({ diffItemIds }),
   setQrModalText: (qrModalText) => set({ qrModalText }),
+  openLanTransfer: (itemId = null) => set({ lanTransferOpen: true, lanTransferItemId: itemId }),
+  closeLanTransfer: () => set({ lanTransferOpen: false, lanTransferItemId: null }),
   setAppLockStatus: (appLockStatus) => {
     if (appLockStatus?.locked) {
       vaultSearchIndex = createClipboardSearchIndex([])

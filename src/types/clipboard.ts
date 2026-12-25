@@ -45,6 +45,8 @@ export interface ClipboardItem {
   workspace?: string
   workspaceManual?: boolean
   sourceApplication?: string
+  sourceUrl?: string
+  sourceWindowTitle?: string
   imagePath?: string
   files?: string[]
   tags?: string[]
@@ -145,8 +147,21 @@ export interface TextDiffResult {
   lines: DiffLine[]
 }
 
+export interface PinnedCardPayload {
+  id: string
+  kind: 'image' | 'text'
+  title?: string
+  text?: string
+  imageDataUrl?: string
+  width: number
+  height: number
+  fromVault?: boolean
+}
+
+export type ScreenCaptureMode = 'ocr' | 'qr' | 'redact' | 'pin' | 'eyedropper'
+
 export interface ScreenCaptureResult {
-  mode: 'ocr' | 'qr' | 'redact' | string
+  mode: ScreenCaptureMode | string
   text: string | null
   qrCodes: string[]
   savedItemId: string | null
@@ -158,6 +173,8 @@ export interface CopyRule {
   name: string
   enabled: boolean
   appPattern: string
+  domainPattern?: string
+  windowTitlePattern?: string
   itemType: string
   contentRegex: string
   addTags: string[]
@@ -223,6 +240,9 @@ export interface AppLockStatus {
   vaultOnly: boolean
   idleMinutes: number
   lockOnSessionLock: boolean
+  vaultCryptoActive?: boolean
+  vaultAllowWindowsHello?: boolean
+  vaultRequiresPinUnlock?: boolean
 }
 
 export interface SyncDeviceInfo {
@@ -233,6 +253,17 @@ export interface SyncDeviceInfo {
   modifiedAt: number | null
 }
 
+export interface LanTransferStatus {
+  running: boolean
+  url: string | null
+  port: number | null
+  qrSvg: string | null
+  receivedCount: number
+  sharedPreview: string | null
+  hasSharedImage: boolean
+  expiresAt: number | null
+}
+
 export interface FolderSyncSettings {
   enabled: boolean
   syncDir: string
@@ -241,6 +272,7 @@ export interface FolderSyncSettings {
   intervalMinutes: number
   syncFavoriteImages?: boolean
   maxSyncImageKb?: number
+  syncConfig?: boolean
 }
 
 export interface FolderSyncStatus {
@@ -254,6 +286,7 @@ export interface FolderSyncStatus {
   lastError: string | null
   remoteDevices: number
   syncedItems: number
+  syncConfig?: boolean
 }
 
 export interface Settings {
@@ -284,6 +317,8 @@ export interface Settings {
   ignoreSensitive: boolean
   sensitiveRules: SensitiveContentRules
   blockedApplications: string[]
+  blockedDomains?: string[]
+  blockedWindowTitles?: string[]
   ignoredPatterns: string[]
   hideAfterCopy: boolean
   quickPaste: boolean
@@ -298,12 +333,16 @@ export interface Settings {
   appLockIdleMinutes: number
   appLockOnSessionLock: boolean
   appLockVaultOnly: boolean
+  vaultAllowWindowsHello?: boolean
   autoCheckUpdates: boolean
   updateCheckIntervalHours: number
   vibrancyEnabled: boolean
   ocrEnabled: boolean
   ocrLanguage: string
   textExpanderEnabled: boolean
+  textExpanderRestoreClipboard?: boolean
+  textExpanderRequireDelimiter?: boolean
+  textExpanderImeGuard?: boolean
   captureOcrHotkey: string
   redactorRules: RedactorRules
   contextPaste: ContextPasteSettings
@@ -486,6 +525,7 @@ export interface ForegroundTarget {
   workspace: string
   capturedAt: number
   isElevated?: boolean
+  windowTitle?: string
 }
 
 export interface OcrStatus {

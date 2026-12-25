@@ -137,6 +137,29 @@ pub fn crop_normalized_png(
     Ok(out)
 }
 
+/// Sample the exact `#RRGGBB` pixel color at normalized coordinates `[0.0..1.0]`.
+pub fn sample_pixel_hex(
+    snapshot: &ScreenCaptureSnapshot,
+    nx: f64,
+    ny: f64,
+) -> Result<String, String> {
+    if !nx.is_finite() || !ny.is_finite() {
+        return Err("Invalid eyedropper coordinates".to_string());
+    }
+    let img = image::load_from_memory(&snapshot.png_bytes)
+        .map_err(|e| format!("Failed to decode capture PNG: {e}"))?
+        .to_rgba8();
+    let w = img.width();
+    let h = img.height();
+    if w == 0 || h == 0 {
+        return Err("Empty capture image".to_string());
+    }
+    let x = ((nx.clamp(0.0, 1.0) * (w - 1) as f64).round() as u32).min(w - 1);
+    let y = ((ny.clamp(0.0, 1.0) * (h - 1) as f64).round() as u32).min(h - 1);
+    let p = img.get_pixel(x, y).0;
+    Ok(format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +183,6 @@ mod tests {
         let decoded = image::load_from_memory(&cropped).unwrap();
         assert_eq!(decoded.width(), 50);
         assert_eq!(decoded.height(), 40);
+        assert_eq!(sample_pixel_hex(&snap, 0.5, 0.5).unwrap(), "#0A141E");
     }
 }

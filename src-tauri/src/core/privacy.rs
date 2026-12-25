@@ -129,6 +129,68 @@ pub fn matches_blocked_application(blocked: &[String], app_name: Option<&str>) -
     })
 }
 
+pub fn extract_url_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next()?.trim_start_matches('[')
+    } else {
+        host_port.split(':').next()?
+    };
+    let clean = host.trim_matches('.');
+    (!clean.is_empty()).then(|| clean.to_string())
+}
+
+pub fn domain_matches_pattern(url_or_host: &str, pattern: &str) -> bool {
+    let pat = pattern
+        .trim()
+        .to_ascii_lowercase()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches("*.")
+        .trim_matches('.')
+        .to_string();
+    if pat.is_empty() {
+        return false;
+    }
+    let host = extract_url_host(url_or_host)
+        .unwrap_or_else(|| url_or_host.trim().to_ascii_lowercase())
+        .trim_matches('.')
+        .to_string();
+    host == pat || host.ends_with(&format!(".{pat}"))
+}
+
+pub fn matches_blocked_domain(blocked: &[String], source_url: Option<&str>) -> bool {
+    let Some(url) = source_url else {
+        return false;
+    };
+    blocked
+        .iter()
+        .any(|entry| domain_matches_pattern(url, entry))
+}
+
+pub fn matches_blocked_window_title(blocked: &[String], window_title: Option<&str>) -> bool {
+    let Some(title) = window_title else {
+        return false;
+    };
+    let title_l = title.to_lowercase();
+    blocked.iter().any(|entry| {
+        let key = entry.trim().to_lowercase();
+        !key.is_empty() && title_l.contains(&key)
+    })
+}
+
 pub fn compile_ignored_regexes(patterns: &[String]) -> Vec<Regex> {
     patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()
 }
@@ -153,5 +215,29 @@ mod tests {
         assert!(is_sensitive_content("11010519491231002X", &rules));
         assert!(!is_sensitive_content("110105194912310021", &rules));
         assert!(!is_sensitive_content("Hello Rust ClipMaster", &rules));
+    }
+
+    #[test]
+    fn matches_domains_and_window_titles_safely() {
+        let blocked = vec!["bank.com".to_string(), "1password.com".to_string()];
+        assert!(matches_blocked_domain(
+            &blocked,
+            Some("https://login.bank.com/auth")
+        ));
+        assert!(matches_blocked_domain(&blocked, Some("https://bank.com/")));
+        assert!(!matches_blocked_domain(
+            &blocked,
+            Some("https://evilbank.com/login")
+        ));
+        let titles = vec!["Bitwarden".to_string(), "网银".to_string()];
+        assert!(matches_blocked_window_title(
+            &titles,
+            Some("Vault — Bitwarden - Google Chrome")
+        ));
+        assert!(matches_blocked_window_title(
+            &titles,
+            Some("招商银行网银专业版")
+        ));
+        assert!(!matches_blocked_window_title(&titles, Some("GitHub PR")));
     }
 }

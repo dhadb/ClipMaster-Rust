@@ -510,6 +510,7 @@ mod tests {
             ocr_truncated: false,
             has_template: false,
             has_interactive_template: false,
+            ..ClipboardItem::default()
         }
     }
 
@@ -522,6 +523,7 @@ mod tests {
             workspace: workspace.to_string(),
             captured_at: 1,
             is_elevated: false,
+            window_title: None,
         }
     }
 

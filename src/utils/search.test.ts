@@ -255,4 +255,60 @@ describe('search & helpers', () => {
     expect(searchClipboardIndex(idx, 'has:trigger').has('1')).toBe(false)
     expect(searchClipboardIndex(idx, ';review').has('trig-1')).toBe(true)
   })
+
+  it('supports extended template variables (date offset, cursor, snippet)', () => {
+    expect(hasTemplateVariables('Due {{date+7d}}')).toBe(true)
+    expect(hasTemplateVariables('Prev {{date-1m:YYYY/MM}}')).toBe(true)
+    expect(hasTemplateVariables('Hi {{cursor}}!')).toBe(true)
+    expect(hasTemplateVariables('{{snippet:;sig}}')).toBe(true)
+  })
+
+  it('supports negation, time filters, regex, domain/url filters, and regex highlights', () => {
+    const now = Date.now()
+    const items: ClipboardItem[] = [
+      {
+        ...sampleItems[0],
+        id: 'recent-gh',
+        content: 'ERR_404 on docs',
+        sourceApplication: 'chrome',
+        sourceUrl: 'https://docs.github.com/en/actions',
+        timestamp: now - 3600_000,
+        tags: ['work'],
+      },
+      {
+        ...sampleItems[1],
+        id: 'old-note',
+        content: 'temp draft note',
+        sourceApplication: 'notepad',
+        sourceUrl: 'https://example.org/temp',
+        timestamp: now - 10 * 86_400_000,
+        tags: ['temp'],
+      },
+    ]
+    const idx = createClipboardSearchIndex(items)
+    expect([...searchClipboardIndex(idx, '-app:chrome')]).toEqual(['old-note'])
+    expect([...searchClipboardIndex(idx, '-#temp')]).toEqual(['recent-gh'])
+    expect([...searchClipboardIndex(idx, '7d')]).toEqual(['recent-gh'])
+    expect([...searchClipboardIndex(idx, 'after:2d')]).toEqual(['recent-gh'])
+    expect([...searchClipboardIndex(idx, 'before:5d')]).toEqual(['old-note'])
+    expect([...searchClipboardIndex(idx, 'domain:github.com')]).toEqual(['recent-gh'])
+    expect([...searchClipboardIndex(idx, 'url:example.org')]).toEqual(['old-note'])
+    expect([...searchClipboardIndex(idx, '/ERR_\\d+/')]).toEqual(['recent-gh'])
+    expect([...searchClipboardIndex(idx, '/err_\\d+/i')]).toEqual(['recent-gh'])
+    expect(getHighlightIndexes('ERR_404 on docs', '/ERR_\\d+/')).toEqual([0, 1, 2, 3, 4, 5, 6])
+    expect(getHighlightIndexes('hello world', '-world 7d domain:a.com')).toEqual([])
+
+    // Case-sensitive regex cache keys must not collide (/ERR/ vs /err/)
+    expect([...searchClipboardIndex(idx, '/ERR_/')]).toEqual(['recent-gh'])
+    expect([...searchClipboardIndex(idx, '/err_/')]).toEqual([])
+
+    // CLI flags (--verbose, -rf) and negative numbers (-42) must search literally
+    const flagItems: ClipboardItem[] = [
+      { ...sampleItems[0], id: 'flag-1', content: 'git log --verbose -rf -42' },
+    ]
+    const flagIdx = createClipboardSearchIndex(flagItems)
+    expect([...searchClipboardIndex(flagIdx, '--verbose')]).toEqual(['flag-1'])
+    expect([...searchClipboardIndex(flagIdx, '-rf')]).toEqual(['flag-1'])
+    expect([...searchClipboardIndex(flagIdx, '-42')]).toEqual(['flag-1'])
+  })
 })

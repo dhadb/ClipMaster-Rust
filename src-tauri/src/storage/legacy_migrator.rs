@@ -421,6 +421,7 @@ pub fn migrate_legacy_dir(
                 ocr_truncated: false,
                 has_template: false,
                 has_interactive_template: false,
+                ..ClipboardItem::default()
             });
         }
     }

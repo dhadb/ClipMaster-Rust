@@ -14,17 +14,31 @@ impl AppState {
         let mut item_is_vault = false;
         let public_count = {
             let mut guard = self.history.write();
-            if let Some(item) = guard.iter_mut().find(|i| i.id == item_id) {
-                item_is_vault = item.vault;
-                if item.ocr_text.as_deref() != Some(cleaned.as_str()) {
+            if let Some(pos) = guard.iter().position(|i| i.id == item_id) {
+                item_is_vault = guard[pos].vault;
+                if guard[pos].ocr_text.as_deref() != Some(cleaned.as_str()) {
+                    let item = Arc::make_mut(&mut guard[pos]);
                     item.ocr_text = Some(cleaned.clone());
+                    self.search_index
+                        .write()
+                        .insert(item.id.clone(), PreNormalizedItem::from_item(item));
                     updated_summary = Some(item.to_summary());
                 }
             }
             guard.iter().filter(|i| !i.vault).count()
         };
         if let Some(summary) = updated_summary {
-            let _ = self.db.lock().update_item_ocr(item_id, &cleaned);
+            let vc = if item_is_vault {
+                self.current_vault_cipher()
+            } else {
+                None
+            };
+            let _ = self.db.lock().update_item_ocr_with_vault(
+                item_id,
+                &cleaned,
+                item_is_vault,
+                vc.as_ref(),
+            );
             if !item_is_vault && !self.is_full_app_locked() {
                 return Some(HistoryDelta::upsert(
                     vec![summary],
@@ -41,7 +55,7 @@ impl AppState {
             return Err("App is locked".to_string());
         }
         self.touch_activity();
-        let image_path = {
+        let (image_path, is_vault) = {
             let guard = self.history.read();
             let item = guard
                 .iter()
@@ -50,14 +64,21 @@ impl AppState {
             if item.vault && !self.is_vault_accessible() {
                 return Err("Vault is locked".to_string());
             }
-            item.image_path
+            let p = item
+                .image_path
                 .clone()
-                .ok_or_else(|| "找不到该图片记录".to_string())?
+                .ok_or_else(|| "找不到该图片记录".to_string())?;
+            (p, item.vault)
         };
 
+        let vc = if is_vault {
+            self.current_vault_cipher()
+        } else {
+            None
+        };
         let png_bytes = self
             .images
-            .read_image_bytes(&image_path)
+            .read_image_bytes_for_vault(&image_path, vc.as_ref())
             .ok_or_else(|| "无法读取图片缓存文件".to_string())?;
         let ocr_lang = self.settings.read().ocr_language.clone();
         let text = recognize_image_bytes(&png_bytes, Some(&ocr_lang))?;
@@ -72,16 +93,18 @@ impl AppState {
         let Some(worker) = self.ocr_worker.read().clone() else {
             return 0;
         };
-        let targets: Vec<(String, String)> = self
+        let targets: Vec<(String, String, bool)> = self
             .history
             .read()
             .iter()
             .filter(|i| i.item_type == "image" && i.ocr_text.is_none())
-            .filter_map(|i| i.image_path.clone().map(|p| (i.id.clone(), p)))
+            .filter_map(|i| i.image_path.clone().map(|p| (i.id.clone(), p, i.vault)))
             .collect();
+        let vc = self.current_vault_cipher();
         let mut queued = 0usize;
-        for (id, path) in targets {
-            if let Some(bytes) = self.images.read_image_bytes(&path) {
+        for (id, path, is_vault) in targets {
+            let key = if is_vault { vc.as_ref() } else { None };
+            if let Some(bytes) = self.images.read_image_bytes_for_vault(&path, key) {
                 worker.enqueue(id, bytes);
                 queued += 1;
             }
@@ -192,6 +215,8 @@ impl AppState {
         let (
             record_images,
             blocked_applications,
+            blocked_domains,
+            blocked_window_titles,
             ignore_sensitive,
             sensitive_rules,
             auto_clean_urls,
@@ -202,6 +227,8 @@ impl AppState {
             (
                 s.record_images,
                 s.blocked_applications.clone(),
+                s.blocked_domains.clone(),
+                s.blocked_window_titles.clone(),
                 s.ignore_sensitive,
                 s.sensitive_rules.clone(),
                 s.auto_clean_urls,
@@ -229,6 +256,8 @@ impl AppState {
         };
         let html = snapshot.html.filter(|s| s.len() <= MAX_TEXT_BYTES);
         let rtf = snapshot.rtf.filter(|s| s.len() <= MAX_TEXT_BYTES);
+        let source_url = snapshot.source_url;
+        let source_window_title = fg.as_ref().and_then(|t| t.window_title.clone());
         let files = snapshot.files;
         let fmt_hash = format_hash(&text, html.as_deref(), rtf.as_deref());
 
@@ -237,9 +266,12 @@ impl AppState {
             return (None, privacy_resumed);
         }
 
-        // Check blocked application
+        // Check blocked application, domain, or window title
         let source_app = fg.as_ref().map(|t| t.process_name.clone());
-        if matches_blocked_application(&blocked_applications, source_app.as_deref()) {
+        if matches_blocked_application(&blocked_applications, source_app.as_deref())
+            || matches_blocked_domain(&blocked_domains, source_url.as_deref())
+            || matches_blocked_window_title(&blocked_window_titles, source_window_title.as_deref())
+        {
             let mut protected = false;
             if (!text.is_empty() || html.is_some() || rtf.is_some() || !files.is_empty())
                 && *self.last_format_hash.lock() != fmt_hash
@@ -303,10 +335,12 @@ impl AppState {
                         if has_sensitive_handler {
                             let rule_input = url_cleaned_candidate.as_deref().unwrap_or(&text);
                             let init_type = classify_content(rule_input);
-                            let outcome = crate::core::rules::evaluate_copy_rules(
+                            let outcome = crate::core::rules::evaluate_copy_rules_with_context(
                                 init_type,
                                 rule_input,
                                 source_app.as_deref(),
+                                source_url.as_deref(),
+                                source_window_title.as_deref(),
                                 &copy_rules,
                                 &redactor_rules,
                             );
@@ -359,10 +393,12 @@ impl AppState {
                     };
                     if !copy_rules.is_empty() {
                         let init_type = classify_content(&text);
-                        crate::core::rules::evaluate_copy_rules(
+                        crate::core::rules::evaluate_copy_rules_with_context(
                             init_type,
                             &text,
                             source_app.as_deref(),
+                            source_url.as_deref(),
+                            source_window_title.as_deref(),
                             &copy_rules,
                             &redactor_rules,
                         )
@@ -407,6 +443,15 @@ impl AppState {
 
             *self.last_format_hash.lock() = format_hash(&text, html.as_deref(), rtf.as_deref());
 
+            // Fail closed if a rule asks to move a secret to Vault while Vault crypto key is locked.
+            if rule_outcome.move_to_vault
+                && self.has_vault_crypto()
+                && self.current_vault_cipher().is_none()
+            {
+                self.record_protected_item();
+                return (None, true);
+            }
+
             let mut list = self.history.read().clone();
             let existing_idx = list.iter().position(|item| {
                 item.vault == rule_outcome.move_to_vault
@@ -417,8 +462,9 @@ impl AppState {
             });
 
             let changed_id = if let Some(idx) = existing_idx {
-                let mut existing = list.remove(idx);
-                record_item_copy(&mut existing, now);
+                let mut existing_arc = list.remove(idx);
+                let existing = Arc::make_mut(&mut existing_arc);
+                record_item_copy(existing, now);
                 if !rule_outcome.add_tags.is_empty() {
                     let mut merged_tags = existing.tags.clone();
                     merged_tags.extend(rule_outcome.add_tags);
@@ -436,8 +482,14 @@ impl AppState {
                 if source_app.is_some() {
                     existing.source_application = source_app;
                 }
+                if existing.source_url.is_none() && source_url.is_some() {
+                    existing.source_url = source_url;
+                }
+                if existing.source_window_title.is_none() && source_window_title.is_some() {
+                    existing.source_window_title = source_window_title;
+                }
                 let id = existing.id.clone();
-                list.insert(0, existing);
+                list.insert(0, existing_arc);
                 id
             } else {
                 let item_type = if !files.is_empty() {
@@ -456,7 +508,7 @@ impl AppState {
                 let has_rtf = rtf.as_ref().is_some_and(|r| !r.is_empty());
                 list.insert(
                     0,
-                    ClipboardItem {
+                    Arc::new(ClipboardItem {
                         id: new_id.clone(),
                         title: None,
                         content: text,
@@ -474,18 +526,16 @@ impl AppState {
                         workspace: item_workspace,
                         workspace_manual,
                         source_application: source_app,
+                        source_url,
+                        source_window_title,
                         image_path: None,
                         files: if files.is_empty() { None } else { Some(files) },
                         tags: rule_outcome.add_tags,
                         ocr_text: None,
                         trigger_keyword: None,
                         vault: rule_outcome.move_to_vault,
-                        content_truncated: false,
-                        content_length: 0,
-                        ocr_truncated: false,
-                        has_template: false,
-                        has_interactive_template: false,
-                    },
+                        ..ClipboardItem::default()
+                    }),
                 );
                 new_id
             };
@@ -511,60 +561,53 @@ impl AppState {
                         item.item_type == "image" && !item.vault && item.content == content_label
                     });
 
-                    let (changed_id, ocr_job_id): (String, Option<String>) =
-                        if let Some(idx) = existing_idx {
-                            let mut existing = list.remove(idx);
-                            record_item_copy(&mut existing, now);
-                            existing.image_path = Some(saved.path);
-                            if !existing.workspace_manual && workspace.is_some() {
-                                existing.workspace = workspace;
-                            }
-                            if source_app.is_some() {
-                                existing.source_application = source_app;
-                            }
-                            let id = existing.id.clone();
-                            let ocr = if existing.ocr_text.is_none() {
-                                Some(id.clone())
-                            } else {
-                                None
-                            };
-                            list.insert(0, existing);
-                            (id, ocr)
+                    let (changed_id, ocr_job_id): (String, Option<String>) = if let Some(idx) =
+                        existing_idx
+                    {
+                        let mut existing_arc = list.remove(idx);
+                        let existing = Arc::make_mut(&mut existing_arc);
+                        record_item_copy(existing, now);
+                        existing.image_path = Some(saved.path);
+                        if !existing.workspace_manual && workspace.is_some() {
+                            existing.workspace = workspace;
+                        }
+                        if source_app.is_some() {
+                            existing.source_application = source_app;
+                        }
+                        if existing.source_url.is_none() && source_url.is_some() {
+                            existing.source_url = source_url;
+                        }
+                        if existing.source_window_title.is_none() && source_window_title.is_some() {
+                            existing.source_window_title = source_window_title;
+                        }
+                        let id = existing.id.clone();
+                        let ocr = if existing.ocr_text.is_none() {
+                            Some(id.clone())
                         } else {
-                            let new_id = uuid::Uuid::new_v4().to_string();
-                            let item = ClipboardItem {
-                                id: new_id.clone(),
-                                title: None,
-                                content: content_label,
-                                html: None,
-                                rtf: None,
-                                has_html: false,
-                                has_rtf: false,
-                                item_type: "image".to_string(),
-                                timestamp: now,
-                                pinned: false,
-                                favorited: false,
-                                copy_count: 1,
-                                first_timestamp: now,
-                                copy_timestamps: vec![now],
-                                workspace,
-                                workspace_manual: false,
-                                source_application: source_app,
-                                image_path: Some(saved.path),
-                                files: None,
-                                tags: Vec::new(),
-                                ocr_text: None,
-                                trigger_keyword: None,
-                                vault: false,
-                                content_truncated: false,
-                                content_length: 0,
-                                ocr_truncated: false,
-                                has_template: false,
-                                has_interactive_template: false,
-                            };
-                            list.insert(0, item);
-                            (new_id.clone(), Some(new_id))
+                            None
                         };
+                        list.insert(0, existing_arc);
+                        (id, ocr)
+                    } else {
+                        let new_id = uuid::Uuid::new_v4().to_string();
+                        let item = ClipboardItem {
+                            id: new_id.clone(),
+                            content: content_label,
+                            item_type: "image".to_string(),
+                            timestamp: now,
+                            copy_count: 1,
+                            first_timestamp: now,
+                            copy_timestamps: vec![now],
+                            workspace,
+                            source_application: source_app,
+                            source_url,
+                            source_window_title,
+                            image_path: Some(saved.path),
+                            ..ClipboardItem::default()
+                        };
+                        list.insert(0, Arc::new(item));
+                        (new_id.clone(), Some(new_id))
+                    };
                     let (_, delta) = self.apply_retention_impl(list, Some(&[changed_id]), &[]);
                     if ocr_enabled {
                         if let (Some(id), Some(worker)) =
@@ -646,12 +689,20 @@ impl AppState {
         if list[idx].vault && !self.is_vault_accessible() {
             return Err("Vault is locked".to_string());
         }
-        let mut item = list.remove(idx);
+        let mut item_arc = list.remove(idx);
+        let item_is_vault = item_arc.vault;
+        let mut hydrated_item = (*item_arc).clone();
+        if !opts.plain_text_only && hydrated_item.rich_lazy {
+            self.hydrate_item_if_lazy(&mut hydrated_item);
+        }
 
         let target = self.foreground.peek_quick_paste_target();
-        let mut base_text = item.content.clone();
+        let mut base_text = hydrated_item.content.clone();
         let mut template_applied = false;
-        if item.item_type != "image" && !opts.raw_template && has_template_variables(&base_text) {
+        if hydrated_item.item_type != "image"
+            && !opts.raw_template
+            && has_template_variables(&base_text)
+        {
             let live = self.read_live_clipboard_text(Some(&base_text));
             let rendered = render_template_with_inputs(
                 &base_text,
@@ -671,7 +722,7 @@ impl AppState {
         let is_en = is_english_language(&settings.language);
         let transformed = if should_apply_context && !opts.plain_text_only {
             transform_for_target(
-                &item,
+                &hydrated_item,
                 base_text,
                 opts.plain_text_only,
                 target.as_ref(),
@@ -685,21 +736,29 @@ impl AppState {
                 html: if opts.plain_text_only || template_applied {
                     None
                 } else {
-                    item.html.clone()
+                    hydrated_item.html.clone()
                 },
                 rtf: if opts.plain_text_only || template_applied {
                     None
                 } else {
-                    item.rtf.clone()
+                    hydrated_item.rtf.clone()
                 },
-                paste_as_image: item.item_type == "image" && !opts.plain_text_only,
+                paste_as_image: hydrated_item.item_type == "image" && !opts.plain_text_only,
                 applied_rule: None,
             }
         };
 
         if transformed.paste_as_image {
-            if let Some(ref img_path) = item.image_path {
-                if let Some(bytes) = self.images.read_image_bytes(img_path) {
+            if let Some(ref img_path) = hydrated_item.image_path {
+                let vc = if item_is_vault {
+                    self.current_vault_cipher()
+                } else {
+                    None
+                };
+                if let Some(bytes) = self
+                    .images
+                    .read_image_bytes_for_vault(img_path, vc.as_ref())
+                {
                     let seq = write_clipboard_image(&bytes)?;
                     self.last_self_seq.store(seq, Ordering::SeqCst);
                     if let Some(stem) = std::path::Path::new(img_path)
@@ -711,11 +770,11 @@ impl AppState {
                 }
             }
         } else {
-            let wrote_files = if item.item_type == "file-list"
+            let wrote_files = if hydrated_item.item_type == "file-list"
                 && !opts.plain_text_only
                 && transformed.applied_rule.is_none()
             {
-                if let Some(ref files) = item.files {
+                if let Some(ref files) = hydrated_item.files {
                     match write_clipboard_files(files) {
                         Ok(seq) => {
                             self.last_self_seq.store(seq, Ordering::SeqCst);
@@ -771,9 +830,10 @@ impl AppState {
             Some(transformed.text.clone())
         };
         let now = chrono::Utc::now().timestamp_millis();
-        record_item_copy(&mut item, now);
-        let changed_id = item.id.clone();
-        list.insert(0, item);
+        let item_mut = Arc::make_mut(&mut item_arc);
+        record_item_copy(item_mut, now);
+        let changed_id = item_mut.id.clone();
+        list.insert(0, item_arc);
         let (_, delta) = self.apply_retention_impl(list, Some(&[changed_id]), &[]);
         Ok((delta, notice, typing_text))
     }

@@ -221,17 +221,70 @@ impl AppState {
         let s = self.settings.read();
         let rt = self.lock_runtime.read();
         let has_pin = self.has_app_lock_pin();
+        let vault_crypto_active = self.has_vault_crypto();
+        let vault_unlocked = !s.app_lock_enabled
+            || (rt.vault_unlocked && (!vault_crypto_active || self.vault_cipher.read().is_some()));
+        let vault_requires_pin_unlock = s.app_lock_enabled
+            && vault_crypto_active
+            && !s.vault_allow_windows_hello
+            && !vault_unlocked;
         AppLockStatus {
             enabled: s.app_lock_enabled,
             locked: s.app_lock_enabled && !s.app_lock_vault_only && rt.app_locked,
-            vault_unlocked: !s.app_lock_enabled || rt.vault_unlocked,
+            vault_unlocked,
             has_pin,
             windows_hello_available: check_windows_hello_available(),
             use_windows_hello: s.app_lock_use_windows_hello,
             vault_only: s.app_lock_vault_only,
             idle_minutes: s.app_lock_idle_minutes,
             lock_on_session_lock: s.app_lock_on_session_lock,
+            vault_crypto_active,
+            vault_allow_windows_hello: s.vault_allow_windows_hello,
+            vault_requires_pin_unlock,
         }
+    }
+
+    fn evict_vault_from_memory(&self) {
+        *self.vault_cipher.write() = None;
+        self.images.clear_thumb_cache();
+        if self.has_vault_crypto() {
+            let mut h = self.history.write();
+            let mut idx = self.search_index.write();
+            h.retain(|item| {
+                if item.vault {
+                    idx.remove(&item.id);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
+    fn load_vault_into_memory(&self, vc: &VaultCipher) {
+        let vault_rows = self
+            .db
+            .lock()
+            .load_vault_items(Some(vc))
+            .unwrap_or_default();
+        if vault_rows.is_empty() {
+            return;
+        }
+        let mut h = self.history.write();
+        let mut idx = self.search_index.write();
+        let existing_ids: HashSet<String> = h.iter().map(|i| i.id.clone()).collect();
+        for item in vault_rows {
+            if !existing_ids.contains(&item.id) {
+                idx.insert(item.id.clone(), PreNormalizedItem::from_item(&item));
+                h.push(Arc::new(item));
+            }
+        }
+        h.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.favorited.cmp(&a.favorited))
+                .then_with(|| b.timestamp.cmp(&a.timestamp))
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -243,13 +296,19 @@ impl AppState {
         idle_minutes: u32,
         lock_on_session_lock: bool,
         vault_only: bool,
+        vault_allow_windows_hello: bool,
     ) -> Result<AppLockStatus, String> {
         if self.is_full_app_locked()
             || (self.settings.read().app_lock_enabled && !self.is_vault_accessible())
         {
             return Err("Unlock app/vault before changing lock settings".to_string());
         }
-        let new_pin_hash = match pin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let clean_pin = pin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let new_pin_hash = match clean_pin.as_deref() {
             Some(raw) => Some(hash_pin(raw)?),
             None => None,
         };
@@ -259,8 +318,90 @@ impl AppState {
             return Err("Set a PIN or enable Windows Hello before activating app lock".to_string());
         }
 
-        if let Some(ref hash) = new_pin_hash {
-            self.db.lock().set_meta("app_lock_pin_hash", hash)?;
+        if !enabled {
+            // Disabling app lock: downgrade CMVT1 vault rows & images back to CMRS1 so user never loses Vault access.
+            if self.has_vault_crypto() {
+                let Some(vc) = self.current_vault_cipher() else {
+                    return Err("Unlock Vault with PIN before disabling app lock".to_string());
+                };
+                self.db.lock().migrate_vault_rows_to_cmrs1(&vc)?;
+                let vault_img_paths: Vec<String> = self
+                    .history
+                    .read()
+                    .iter()
+                    .filter(|i| i.vault)
+                    .filter_map(|i| i.image_path.clone())
+                    .collect();
+                for p in vault_img_paths {
+                    self.images.reencrypt_image_between_vault(&p, false, &vc)?;
+                }
+                {
+                    let db = self.db.lock();
+                    let _ = db.delete_meta("vault_dek_pin_wrap");
+                    let _ = db.delete_meta("vault_dek_dpapi_wrap");
+                }
+                *self.vault_cipher.write() = None;
+            }
+        } else {
+            // Prepare & commit Vault DEK wrapping/migration BEFORE mutating app_lock_pin_hash
+            // so a partial failure can never leave app_lock_pin_hash and vault_dek_pin_wrap mismatched.
+            if let Some(ref raw_pin) = clean_pin {
+                let existing_wrap = self.has_vault_crypto();
+                if existing_wrap {
+                    let Some(vc) = self.current_vault_cipher() else {
+                        return Err("Unlock Vault with current PIN before rotating PIN".to_string());
+                    };
+                    let rewrapped = wrap_dek_with_pin(vc.dek_bytes(), raw_pin)?;
+                    if let Some(ref hash) = new_pin_hash {
+                        self.db.lock().set_meta_pair_tx(
+                            "app_lock_pin_hash",
+                            hash,
+                            "vault_dek_pin_wrap",
+                            &rewrapped,
+                        )?;
+                    } else {
+                        self.db.lock().set_meta("vault_dek_pin_wrap", &rewrapped)?;
+                    }
+                } else {
+                    let dek = generate_vault_dek();
+                    let wrapped = wrap_dek_with_pin(&dek, raw_pin)?;
+                    let vc = VaultCipher::from_dek(dek);
+                    self.db.lock().migrate_vault_rows_to_cmvt1(&vc)?;
+                    let vault_img_paths: Vec<String> = self
+                        .history
+                        .read()
+                        .iter()
+                        .filter(|i| i.vault)
+                        .filter_map(|i| i.image_path.clone())
+                        .collect();
+                    for p in vault_img_paths {
+                        self.images.reencrypt_image_between_vault(&p, true, &vc)?;
+                    }
+                    if let Some(ref hash) = new_pin_hash {
+                        self.db.lock().set_meta_pair_tx(
+                            "app_lock_pin_hash",
+                            hash,
+                            "vault_dek_pin_wrap",
+                            &wrapped,
+                        )?;
+                    } else {
+                        self.db.lock().set_meta("vault_dek_pin_wrap", &wrapped)?;
+                    }
+                    *self.vault_cipher.write() = Some(vc);
+                }
+            } else if let Some(ref hash) = new_pin_hash {
+                self.db.lock().set_meta("app_lock_pin_hash", hash)?;
+            }
+            if vault_allow_windows_hello && self.has_vault_crypto() {
+                if let Some(vc) = self.current_vault_cipher() {
+                    let dpapi_wrap = wrap_dek_with_dpapi(vc.dek_bytes())?;
+                    self.db
+                        .lock()
+                        .set_meta("vault_dek_dpapi_wrap", &dpapi_wrap)?;
+                }
+            } else {
+                let _ = self.db.lock().delete_meta("vault_dek_dpapi_wrap");
+            }
         }
 
         let mut next = self.settings.read().clone();
@@ -269,6 +410,8 @@ impl AppState {
         next.app_lock_idle_minutes = idle_minutes.min(240);
         next.app_lock_on_session_lock = lock_on_session_lock;
         next.app_lock_vault_only = vault_only;
+        next.vault_allow_windows_hello =
+            enabled && vault_allow_windows_hello && self.has_vault_crypto();
         let next = next.sanitize();
         self.db.lock().save_settings(&next)?;
         *self.settings.write() = next;
@@ -278,7 +421,6 @@ impl AppState {
             rt.last_activity_ms = chrono::Utc::now().timestamp_millis();
             rt.failed_pin_attempts = 0;
             rt.pin_cooldown_until_ms = 0;
-            // Stay unlocked immediately after saving settings so the user isn't locked out mid-edit.
             rt.app_locked = false;
             rt.vault_unlocked = true;
         }
@@ -299,6 +441,7 @@ impl AppState {
         };
         if enabled {
             self.paste_queue.stop();
+            self.evict_vault_from_memory();
             crate::win32::drag_drop::purge_all_drag_temp_files();
         }
         self.get_app_lock_status()
@@ -336,6 +479,7 @@ impl AppState {
         };
         if locked {
             self.paste_queue.stop();
+            self.evict_vault_from_memory();
             crate::win32::drag_drop::purge_all_drag_temp_files();
         }
         locked
@@ -366,42 +510,21 @@ impl AppState {
                     "Windows Hello 验证未通过".to_string()
                 });
             }
-        } else {
-            let _pin_guard = self.pin_verify_lock.lock();
-            {
-                let rt = self.lock_runtime.read();
-                if rt.pin_cooldown_until_ms > now {
-                    let secs = (rt.pin_cooldown_until_ms - now + 999) / 1000;
-                    return Err(if is_en {
-                        format!("Too many attempts; retry in {secs}s")
-                    } else {
-                        format!("错误次数过多，请 {secs} 秒后重试")
-                    });
+            let has_crypto = self.has_vault_crypto();
+            let mut unlocked_vault = !has_crypto;
+            if has_crypto && s.vault_allow_windows_hello {
+                if let Some(dpapi_wrap) = self.db.lock().get_meta("vault_dek_dpapi_wrap") {
+                    if let Ok(dek) = unwrap_dek_with_dpapi(&dpapi_wrap) {
+                        let vc = VaultCipher::from_dek(dek);
+                        self.load_vault_into_memory(&vc);
+                        *self.vault_cipher.write() = Some(vc);
+                        unlocked_vault = true;
+                    }
                 }
-            }
-            let stored = self
-                .db
-                .lock()
-                .get_meta("app_lock_pin_hash")
-                .ok_or_else(|| "No PIN configured".to_string())?;
-            let ok = pin.as_deref().is_some_and(|p| verify_pin(p, &stored));
-            if !ok {
-                let mut rt = self.lock_runtime.write();
-                rt.failed_pin_attempts = rt.failed_pin_attempts.saturating_add(1);
-                if rt.failed_pin_attempts >= 5 {
-                    let shift = (rt.failed_pin_attempts - 5).min(2);
-                    let cooldown_s = 15i64 << shift;
-                    rt.pin_cooldown_until_ms = now + cooldown_s * 1000;
-                }
-                return Err(if is_en {
-                    "Incorrect PIN".to_string()
-                } else {
-                    "PIN 码错误".to_string()
-                });
             }
             let mut rt = self.lock_runtime.write();
             rt.app_locked = false;
-            rt.vault_unlocked = true;
+            rt.vault_unlocked = unlocked_vault;
             rt.failed_pin_attempts = 0;
             rt.pin_cooldown_until_ms = 0;
             rt.last_activity_ms = now;
@@ -409,6 +532,86 @@ impl AppState {
             return Ok(self.get_app_lock_status());
         }
 
+        let _pin_guard = self.pin_verify_lock.lock();
+        {
+            let rt = self.lock_runtime.read();
+            if rt.pin_cooldown_until_ms > now {
+                let secs = (rt.pin_cooldown_until_ms - now + 999) / 1000;
+                return Err(if is_en {
+                    format!("Too many attempts; retry in {secs}s")
+                } else {
+                    format!("错误次数过多，请 {secs} 秒后重试")
+                });
+            }
+        }
+        let stored = self
+            .db
+            .lock()
+            .get_meta("app_lock_pin_hash")
+            .ok_or_else(|| "No PIN configured".to_string())?;
+        let raw_pin = pin.as_deref().unwrap_or("");
+        let ok = verify_pin(raw_pin, &stored);
+        if !ok {
+            let mut rt = self.lock_runtime.write();
+            rt.failed_pin_attempts = rt.failed_pin_attempts.saturating_add(1);
+            if rt.failed_pin_attempts >= 5 {
+                let shift = (rt.failed_pin_attempts - 5).min(2);
+                let cooldown_s = 15i64 << shift;
+                rt.pin_cooldown_until_ms = now + cooldown_s * 1000;
+            }
+            return Err(if is_en {
+                "Incorrect PIN".to_string()
+            } else {
+                "PIN 码错误".to_string()
+            });
+        }
+
+        // Unwrap or initialize the independent Vault DEK upon successful PIN verification.
+        let existing_wrap = self.db.lock().get_meta("vault_dek_pin_wrap");
+        let vc_to_install = if let Some(wrap) = existing_wrap.filter(|w| !w.is_empty()) {
+            let dek = unwrap_dek_with_pin(&wrap, raw_pin)?;
+            let vc = VaultCipher::from_dek(dek);
+            self.db.lock().migrate_vault_rows_to_cmvt1(&vc)?;
+            let vault_imgs: Vec<String> = self
+                .db
+                .lock()
+                .load_vault_items(Some(&vc))
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|i| i.image_path)
+                .collect();
+            for p in vault_imgs {
+                let _ = self.images.reencrypt_image_between_vault(&p, true, &vc);
+            }
+            vc
+        } else {
+            let dek = generate_vault_dek();
+            let wrapped = wrap_dek_with_pin(&dek, raw_pin)?;
+            let vc = VaultCipher::from_dek(dek);
+            self.db.lock().migrate_vault_rows_to_cmvt1(&vc)?;
+            let vault_imgs: Vec<String> = self
+                .db
+                .lock()
+                .load_vault_items(Some(&vc))
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|i| i.image_path)
+                .collect();
+            for p in vault_imgs {
+                let _ = self.images.reencrypt_image_between_vault(&p, true, &vc);
+            }
+            self.db.lock().set_meta("vault_dek_pin_wrap", &wrapped)?;
+            if s.vault_allow_windows_hello {
+                if let Ok(dpapi_wrap) = wrap_dek_with_dpapi(vc.dek_bytes()) {
+                    let _ = self.db.lock().set_meta("vault_dek_dpapi_wrap", &dpapi_wrap);
+                }
+            }
+            vc
+        };
+
+        // Load and publish Vault cipher + unlock flags atomically under lock ordering.
+        self.load_vault_into_memory(&vc_to_install);
+        *self.vault_cipher.write() = Some(vc_to_install);
         let mut rt = self.lock_runtime.write();
         rt.app_locked = false;
         rt.vault_unlocked = true;

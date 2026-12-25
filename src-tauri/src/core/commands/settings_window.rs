@@ -52,6 +52,7 @@ pub fn update_settings(
 ) -> Result<Settings, String> {
     let old = state.get_settings();
     let (next, retention_changed) = state.update_settings(patch)?;
+    state.bump_config_sync_if_changed(&old, &next);
 
     if old.hotkey != next.hotkey
         || old.search_hotkey != next.search_hotkey
@@ -169,20 +170,41 @@ pub fn resume_monitoring(app: AppHandle, state: State<'_, Arc<AppState>>) -> Pri
 }
 
 #[tauri::command]
-pub fn open_external_url(url: String) -> bool {
+pub fn open_external_url(state: State<'_, Arc<AppState>>, url: String) -> bool {
+    if state.is_full_app_locked() {
+        return false;
+    }
     let trimmed = url.trim();
-    if !(trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("mailto:"))
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed.chars().any(|c| (c as u32) < 0x20 || c == '\x7f')
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:"))
     {
         return false;
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .spawn()
-            .is_ok()
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+        let ret = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        (ret.0 as isize) > 32
     }
     #[cfg(not(windows))]
     {
@@ -243,7 +265,8 @@ pub fn show_file_in_folder(state: State<'_, Arc<AppState>>, file_path: String) -
     let trimmed = file_path.trim();
     let updates_dir = state.data_dir.join("updates");
     let allowed = if state.is_vault_accessible() {
-        is_allowed_reveal_path(trimmed, &state.history.read(), &state.images, &updates_dir)
+        let owned = state.get_history();
+        is_allowed_reveal_path(trimmed, &owned, &state.images, &updates_dir)
     } else {
         is_allowed_reveal_path(
             trimmed,
@@ -565,6 +588,7 @@ pub fn configure_app_lock(
     idle_minutes: u32,
     lock_on_session_lock: bool,
     vault_only: bool,
+    vault_allow_windows_hello: Option<bool>,
 ) -> Result<AppLockStatus, String> {
     let status = state.configure_app_lock(
         enabled,
@@ -573,6 +597,7 @@ pub fn configure_app_lock(
         idle_minutes,
         lock_on_session_lock,
         vault_only,
+        vault_allow_windows_hello.unwrap_or(false),
     )?;
     let _ = app.emit("app-lock-changed", &status);
     let _ = app.emit("settings-updated", &state.get_settings());

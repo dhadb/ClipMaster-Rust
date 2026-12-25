@@ -139,7 +139,57 @@ impl AppState {
             last_error: rt.last_error.clone(),
             remote_devices: rt.remote_devices,
             synced_items: rt.synced_items,
+            sync_config: cfg.sync_config,
         }
+    }
+
+    pub fn build_local_config_bundle(&self) -> crate::models::SyncedConfigBundle {
+        let s = self.get_settings();
+        let updated_at = self
+            .db
+            .lock()
+            .get_meta("config_sync_updated_at")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        crate::models::SyncedConfigBundle {
+            updated_at,
+            custom_redactor_rules: s.redactor_rules.custom_rules,
+            copy_rules: s.copy_rules,
+            custom_transform_chains: s.custom_transform_chains,
+            app_paste_rules: s.context_paste.app_paste_rules,
+            custom_context_rules: s.context_paste.custom_rules,
+        }
+    }
+
+    pub fn bump_config_sync_if_changed(&self, old: &Settings, next: &Settings) {
+        if old.redactor_rules.custom_rules != next.redactor_rules.custom_rules
+            || old.copy_rules != next.copy_rules
+            || old.custom_transform_chains != next.custom_transform_chains
+            || old.context_paste.app_paste_rules != next.context_paste.app_paste_rules
+            || old.context_paste.custom_rules != next.context_paste.custom_rules
+        {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let _ = self
+                .db
+                .lock()
+                .set_meta("config_sync_updated_at", &now_ms.to_string());
+        }
+    }
+
+    fn apply_remote_config_bundle(&self, bundle: &crate::models::SyncedConfigBundle) {
+        let mut settings_guard = self.settings.write();
+        let mut next = settings_guard.clone();
+        next.redactor_rules.custom_rules = bundle.custom_redactor_rules.clone();
+        next.copy_rules = bundle.copy_rules.clone();
+        next.custom_transform_chains = bundle.custom_transform_chains.clone();
+        next.context_paste.app_paste_rules = bundle.app_paste_rules.clone();
+        next.context_paste.custom_rules = bundle.custom_context_rules.clone();
+        let sanitized = next.sanitize();
+        let guard = self.db.lock();
+        let _ = guard.save_settings(&sanitized);
+        let _ = guard.set_meta("config_sync_updated_at", &bundle.updated_at.to_string());
+        drop(guard);
+        *settings_guard = sanitized;
     }
 
     pub fn list_sync_devices(&self) -> Vec<SyncDeviceInfo> {
@@ -192,6 +242,7 @@ impl AppState {
 
     /// Validate the sync directory and passphrase by completing an initial sync
     /// cycle BEFORE persisting `sync.key` or `settings.folder_sync.enabled = true`.
+    #[allow(clippy::too_many_arguments)]
     pub fn configure_and_sync_folder(
         &self,
         sync_dir: String,
@@ -200,7 +251,8 @@ impl AppState {
         interval_minutes: u32,
         sync_favorite_images: bool,
         max_sync_image_kb: u32,
-    ) -> Result<(FolderSyncStatus, bool), String> {
+        sync_config: bool,
+    ) -> Result<(FolderSyncStatus, bool, bool), String> {
         if self.is_full_app_locked() {
             return Err("App is locked".to_string());
         }
@@ -244,6 +296,7 @@ impl AppState {
         candidate.folder_sync.interval_minutes = interval_minutes.clamp(1, 1440);
         candidate.folder_sync.sync_favorite_images = sync_favorite_images;
         candidate.folder_sync.max_sync_image_kb = max_sync_image_kb.clamp(64, 4096);
+        candidate.folder_sync.sync_config = sync_config;
         let candidate = candidate.sanitize();
 
         if self
@@ -256,11 +309,16 @@ impl AppState {
         let _guard = SyncInProgressGuard(&self.sync_in_progress);
         self.restored_during_sync.lock().clear();
 
-        let local_history = self.history.read().clone();
+        let local_history = self.get_public_history_hydrated();
         let local_tombstones = self.load_sync_tombstones();
         let local_flags = self.load_sync_flag_updates();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let sync_path = Path::new(&candidate.folder_sync.sync_dir);
+        let local_cfg = if candidate.folder_sync.sync_config {
+            Some(self.build_local_config_bundle())
+        } else {
+            None
+        };
         let cycle_cfg = SyncCycleConfig {
             sync_dir: sync_path,
             device_id: &candidate.folder_sync.device_id,
@@ -272,6 +330,8 @@ impl AppState {
             sync_favorite_images: candidate.folder_sync.sync_favorite_images,
             max_sync_image_kb: candidate.folder_sync.max_sync_image_kb,
             images: Some(&self.images),
+            sync_config: candidate.folder_sync.sync_config,
+            local_config_bundle: local_cfg.as_ref(),
         };
         let outcome =
             run_folder_sync_cycle(&cycle_cfg, &local_history, &local_tombstones, &local_flags)?;
@@ -282,6 +342,11 @@ impl AppState {
         }
         self.db.lock().save_settings(&candidate)?;
         *self.settings.write() = candidate.clone();
+        if outcome.config_updated_from_remote {
+            if let Some(ref remote_cfg) = outcome.merged_config_bundle {
+                self.apply_remote_config_bundle(remote_cfg);
+            }
+        }
 
         let restored_set = std::mem::take(&mut *self.restored_during_sync.lock());
         let (final_tombstones, had_concurrent_restore) = merge_post_sync_tombstones(
@@ -307,7 +372,7 @@ impl AppState {
 
         if outcome.changed {
             let mut combined = outcome.merged_history;
-            combined.extend(self.history.read().clone());
+            combined.extend(self.get_history());
             let mut final_list: Vec<ClipboardItem> = dedupe_history(combined)
                 .into_iter()
                 .filter(|item| {
@@ -337,11 +402,11 @@ impl AppState {
                     .then_with(|| b.favorited.cmp(&a.favorited))
                     .then_with(|| b.timestamp.cmp(&a.timestamp))
             });
-            self.apply_retention_and_sync(final_list);
+            self.apply_retention_and_sync(final_list.into_iter().map(Arc::new).collect());
         }
 
         let (synced_items, final_fp) = if had_concurrent_restore {
-            let latest_history = self.history.read().clone();
+            let latest_history = self.get_public_history_hydrated();
             let count = write_local_device_snapshot(
                 &cycle_cfg,
                 &latest_history,
@@ -374,7 +439,11 @@ impl AppState {
             rt.last_written_fingerprint = Some(final_fp);
         }
         self.attach_folder_watcher();
-        Ok((self.get_sync_status(), outcome.changed))
+        Ok((
+            self.get_sync_status(),
+            outcome.changed,
+            outcome.config_updated_from_remote,
+        ))
     }
 
     pub fn disable_folder_sync(&self, clear_passphrase: bool) -> Result<FolderSyncStatus, String> {
@@ -398,13 +467,13 @@ impl AppState {
         Ok(self.get_sync_status())
     }
 
-    pub fn run_folder_sync(&self) -> Result<(FolderSyncStatus, bool), String> {
+    pub fn run_folder_sync(&self) -> Result<(FolderSyncStatus, bool, bool), String> {
         if self
             .sync_in_progress
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            return Ok((self.get_sync_status(), false));
+            return Ok((self.get_sync_status(), false, false));
         }
         let _guard = SyncInProgressGuard(&self.sync_in_progress);
         self.restored_during_sync.lock().clear();
@@ -419,11 +488,16 @@ impl AppState {
         let prev_fp = self.sync_runtime.lock().last_written_fingerprint.clone();
 
         // Snapshot state before doing filesystem I/O or PBKDF2 so no locks are held across I/O.
-        let local_history = self.history.read().clone();
+        let local_history = self.get_public_history_hydrated();
         let local_tombstones = self.load_sync_tombstones();
         let local_flags = self.load_sync_flag_updates();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let sync_path = Path::new(&cfg.sync_dir);
+        let local_cfg = if cfg.sync_config {
+            Some(self.build_local_config_bundle())
+        } else {
+            None
+        };
 
         let cycle_cfg = SyncCycleConfig {
             sync_dir: sync_path,
@@ -436,6 +510,8 @@ impl AppState {
             sync_favorite_images: cfg.sync_favorite_images,
             max_sync_image_kb: cfg.max_sync_image_kb,
             images: Some(&self.images),
+            sync_config: cfg.sync_config,
+            local_config_bundle: local_cfg.as_ref(),
         };
         let outcome = match run_folder_sync_cycle(
             &cycle_cfg,
@@ -477,7 +553,7 @@ impl AppState {
 
         if outcome.changed {
             let mut combined = outcome.merged_history;
-            combined.extend(self.history.read().clone());
+            combined.extend(self.get_history());
             let mut final_list: Vec<ClipboardItem> = dedupe_history(combined)
                 .into_iter()
                 .filter(|item| {
@@ -507,13 +583,13 @@ impl AppState {
                     .then_with(|| b.favorited.cmp(&a.favorited))
                     .then_with(|| b.timestamp.cmp(&a.timestamp))
             });
-            self.apply_retention_and_sync(final_list);
+            self.apply_retention_and_sync(final_list.into_iter().map(Arc::new).collect());
         }
 
         // Immediately rewrite own snapshot when a concurrent Undo happened so peers
         // never ingest the stale tombstone written before Undo finished.
         let (synced_items, final_fp) = if had_concurrent_restore {
-            let latest_history = self.history.read().clone();
+            let latest_history = self.get_public_history_hydrated();
             let count = write_local_device_snapshot(
                 &cycle_cfg,
                 &latest_history,
@@ -534,6 +610,12 @@ impl AppState {
             (outcome.synced_items, outcome.outbound_fingerprint)
         };
 
+        if outcome.config_updated_from_remote {
+            if let Some(ref remote_cfg) = outcome.merged_config_bundle {
+                self.apply_remote_config_bundle(remote_cfg);
+            }
+        }
+
         let remote_sig = remote_sync_state_fingerprint(sync_path, &cfg.device_id);
         {
             let mut rt = self.sync_runtime.lock();
@@ -546,17 +628,21 @@ impl AppState {
             rt.last_written_fingerprint = Some(final_fp);
         }
 
-        Ok((self.get_sync_status(), outcome.changed))
+        Ok((
+            self.get_sync_status(),
+            outcome.changed,
+            outcome.config_updated_from_remote,
+        ))
     }
 
-    pub fn run_folder_sync_if_due(&self) -> Option<HistoryDelta> {
+    pub fn run_folder_sync_if_due(&self) -> (Option<HistoryDelta>, bool) {
         let cfg = self.get_settings().folder_sync;
         if !cfg.enabled
             || cfg.sync_dir.is_empty()
             || cfg.device_id.is_empty()
             || !self.has_sync_passphrase()
         {
-            return None;
+            return (None, false);
         }
         let remote_sig = remote_sync_state_fingerprint(Path::new(&cfg.sync_dir), &cfg.device_id);
         let due = {
@@ -573,11 +659,14 @@ impl AppState {
             }
         };
         if !due {
-            return None;
+            return (None, false);
         }
         match self.run_folder_sync() {
-            Ok((_, true)) => Some(HistoryDelta::reset(&self.get_public_history())),
-            _ => None,
+            Ok((_, hist_changed, cfg_changed)) => {
+                let delta = hist_changed.then(|| HistoryDelta::reset(&self.get_public_history()));
+                (delta, cfg_changed)
+            }
+            _ => (None, false),
         }
     }
 }

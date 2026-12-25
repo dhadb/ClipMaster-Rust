@@ -63,6 +63,8 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
   // Copy-time auto rule form
   const [ruleName, setRuleName] = useState('')
   const [ruleApp, setRuleApp] = useState('')
+  const [ruleDomain, setRuleDomain] = useState('')
+  const [ruleTitle, setRuleTitle] = useState('')
   const [ruleType, setRuleType] = useState('any')
   const [ruleRegex, setRuleRegex] = useState('')
   const [ruleTags, setRuleTags] = useState('')
@@ -113,9 +115,15 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
   const addCopyRule = async () => {
     const name = ruleName.trim()
     if (!name) return
-    if (!ruleApp.trim() && ruleType === 'any' && !ruleRegex.trim()) {
+    if (
+      !ruleApp.trim() &&
+      !ruleDomain.trim() &&
+      !ruleTitle.trim() &&
+      ruleType === 'any' &&
+      !ruleRegex.trim()
+    ) {
       notify(
-        tx('请至少填写应用匹配、内容类型或正则条件之一', 'Specify at least one matcher'),
+        tx('请至少填写应用、域名、标题、内容类型或正则条件之一', 'Specify at least one matcher'),
         'warning',
       )
       return
@@ -133,6 +141,13 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
         .trim()
         .toLowerCase()
         .replace(/\.exe$/, ''),
+      domainPattern: ruleDomain
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .split(/[/?#]/)[0]
+        .replace(/^\*\./, ''),
+      windowTitlePattern: ruleTitle.trim(),
       itemType: ruleType === 'any' ? '' : ruleType,
       contentRegex: ruleRegex.trim(),
       addTags: ruleTags
@@ -149,6 +164,8 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
     patch({ copyRules: [...copyRules, next] })
     setRuleName('')
     setRuleApp('')
+    setRuleDomain('')
+    setRuleTitle('')
     setRuleRegex('')
     setRuleTags('')
     setRuleWorkspace('')
@@ -252,6 +269,10 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
                     />
                     <span className="font-medium text-foreground">{rule.name}</span>
                     {rule.appPattern && <Badge variant="subtle">{rule.appPattern}</Badge>}
+                    {rule.domainPattern && <Badge variant="subtle">{rule.domainPattern}</Badge>}
+                    {rule.windowTitlePattern && (
+                      <Badge variant="subtle">{rule.windowTitlePattern}</Badge>
+                    )}
                     {rule.itemType && <Badge variant="subtle">{rule.itemType}</Badge>}
                     {rule.transformId && <Badge variant="accent">{rule.transformId}</Badge>}
                     {rule.moveToVault && <Badge variant="warning">Vault</Badge>}
@@ -284,6 +305,18 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
               onChange={(e) => setRuleApp(e.target.value)}
               placeholder={tx('来源应用（可选，如 chrome / code）', 'Source app (optional)')}
               className="h-8 font-mono text-[11.5px]"
+            />
+            <Input
+              value={ruleDomain}
+              onChange={(e) => setRuleDomain(e.target.value)}
+              placeholder={tx('网页域名（可选，如 github.com）', 'Domain (optional)')}
+              className="h-8 font-mono text-[11.5px]"
+            />
+            <Input
+              value={ruleTitle}
+              onChange={(e) => setRuleTitle(e.target.value)}
+              placeholder={tx('窗口标题关键词（可选）', 'Window title keyword (optional)')}
+              className="h-8 text-[12px]"
             />
             <Select value={ruleType} onValueChange={setRuleType}>
               <SelectTrigger className="h-8">
@@ -585,16 +618,68 @@ const AutomationRulesTab: React.FC<Props> = ({ patch }) => {
         </div>
       </SectionBlock>
 
-      <SectionBlock title={tx('终端 CLI 工具 (clipmaster-cli)', 'Local Developer CLI')}>
-        <div className="p-4 space-y-2 text-[11.5px] font-mono text-muted-foreground">
-          <div>cat log.txt | clipmaster-cli redact</div>
-          <div>clipmaster-cli template render &quot;Hi {'{{input:name}}'}&quot; --var name=Dev</div>
-          <div>clipmaster-cli search &quot;token&quot; --limit 10 --json</div>
-          <div>echo &quot;secret&quot; | clipmaster-cli copy --redact --stdin</div>
-          <p className="pt-1 font-sans text-[11px]">
+      <SectionBlock
+        title={tx('本地 MCP Server & CLI 工具 (clipmaster-cli)', 'Local MCP Server & CLI')}
+      >
+        <div className="p-4 space-y-3 text-[11.5px]">
+          <div className="space-y-1.5 font-mono text-muted-foreground">
+            <div>cat log.txt | clipmaster-cli redact</div>
+            <div>clipmaster-cli get &lt;id&gt; --redact --json</div>
+            <div>clipmaster-cli paste --redact</div>
+            <div>clipmaster-cli watch --json --redact</div>
+          </div>
+          <div className="rounded-lg border border-border bg-foreground/[0.02] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {tx('Claude Code / Cursor stdio MCP 配置', 'Claude Code / Cursor stdio MCP config')}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  const snippet = JSON.stringify(
+                    {
+                      mcpServers: {
+                        clipmaster: { command: 'clipmaster-cli', args: ['mcp'] },
+                      },
+                    },
+                    null,
+                    2,
+                  )
+                  void navigator.clipboard?.writeText(snippet)
+                  notify(tx('已复制 MCP JSON 配置', 'Copied MCP JSON config'), 'success')
+                }}
+              >
+                {tx('复制配置', 'Copy JSON')}
+              </Button>
+            </div>
+            <pre className="overflow-x-auto font-mono text-[10.5px] text-muted-foreground">
+              {`{ "mcpServers": { "clipmaster": { "command": "clipmaster-cli", "args": ["mcp"] } } }`}
+            </pre>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-foreground/[0.02] px-3 py-2">
+            <code className="truncate font-mono text-[10.5px] text-muted-foreground">
+              clipmaster-cli completions powershell | Out-String | Invoke-Expression
+            </code>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              onClick={() => {
+                void navigator.clipboard?.writeText(
+                  'clipmaster-cli completions powershell | Out-String | Invoke-Expression',
+                )
+                notify(tx('已复制 PowerShell 补全命令', 'Copied PowerShell completion'), 'success')
+              }}
+            >
+              {tx('复制命令', 'Copy')}
+            </Button>
+          </div>
+          <p className="text-[11px] text-muted-foreground">
             {tx(
-              '自动复用本地脱敏规则与模板引擎；当启用整应用锁时自动拒绝读取历史，且始终跳过隐私保险箱条目。',
-              'Reuses local redactor rules and templates; respects full-app lock and always excludes Vault items.',
+              'MCP 与 CLI 默认强制脱敏读取，启用整应用锁时自动拒绝读历史，且绝不接触隐私保险箱条目。',
+              'MCP & CLI always redact read output, refuse access when full-app lock is active, and never access Vault items.',
             )}
           </p>
         </div>

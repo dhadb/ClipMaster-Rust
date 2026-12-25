@@ -37,6 +37,7 @@ const FolderSyncSection: React.FC = () => {
   const [maxSyncImageKb, setMaxSyncImageKb] = useState(
     String(settings.folderSync?.maxSyncImageKb || 1024),
   )
+  const [syncConfig, setSyncConfig] = useState(Boolean(settings.folderSync?.syncConfig))
   const [devices, setDevices] = useState<SyncDeviceInfo[]>([])
   const [syncBusy, setSyncBusy] = useState(false)
 
@@ -57,6 +58,7 @@ const FolderSyncSection: React.FC = () => {
         setSyncDir(st.syncDir)
         setSyncScope(st.scope)
         setSyncInterval(String(st.intervalMinutes))
+        if (typeof st.syncConfig === 'boolean') setSyncConfig(st.syncConfig)
       })
       .catch(() => {})
     refreshDevices()
@@ -93,6 +95,7 @@ const FolderSyncSection: React.FC = () => {
         intervalMinutes: Number(syncInterval) || 5,
         syncFavoriteImages,
         maxSyncImageKb: Number(maxSyncImageKb) || 1024,
+        syncConfig,
       })
       setSyncStatus(next)
       setSyncPassphrase('')
@@ -261,6 +264,21 @@ const FolderSyncSection: React.FC = () => {
               </Select>
               <Switch checked={syncFavoriteImages} onCheckedChange={setSyncFavoriteImages} />
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-foreground/[0.02] px-3 py-2">
+            <div className="space-y-0.5">
+              <div className="text-[12px] font-medium text-foreground">
+                {tx('同步规则与粘贴配置（不含本地脚本/PIN）', 'Sync rules & paste configs')}
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                {tx(
+                  '加密同步自定义脱敏规则、自动规则、转换链与按进程粘贴规则；自动排除本地脚本、口令与热键',
+                  'Encrypts custom redactor rules, copy rules, transform chains, and per-app paste rules',
+                )}
+              </div>
+            </div>
+            <Switch checked={syncConfig} onCheckedChange={setSyncConfig} />
           </div>
         </div>
 

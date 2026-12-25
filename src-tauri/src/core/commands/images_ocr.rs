@@ -7,7 +7,7 @@ use crate::models::{
 };
 use crate::spawn_paste_with_feedback;
 use crate::win32::ocr::{query_ocr_status, recognize_image_bytes};
-use crate::win32::screen_capture::{capture_virtual_screen, crop_normalized_png};
+use crate::win32::screen_capture::{capture_virtual_screen, crop_normalized_png, sample_pixel_hex};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use std::sync::Arc;
@@ -16,21 +16,24 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
-fn is_image_path_accessible(state: &AppState, image_path: &str) -> bool {
+fn resolve_accessible_image_vault(state: &AppState, image_path: &str) -> Option<bool> {
     if state.is_full_app_locked() {
-        return false;
+        return None;
     }
-    let Some(target) = state.images.resolve_safe_path(image_path) else {
-        return false;
-    };
+    let target = state.images.resolve_safe_path(image_path)?;
     let vault_ok = state.is_vault_accessible();
     let guard = state.history.read();
-    guard.iter().any(|i| {
-        (!i.vault || vault_ok)
+    guard.iter().find_map(|i| {
+        if (!i.vault || vault_ok)
             && i.image_path
                 .as_deref()
                 .and_then(|p| state.images.resolve_safe_path(p))
                 .is_some_and(|p| p == target)
+        {
+            Some(i.vault)
+        } else {
+            None
+        }
     })
 }
 
@@ -52,12 +55,17 @@ pub fn get_image_data_url(
     image_path: String,
     size: Option<String>,
 ) -> Option<String> {
-    if !is_image_path_accessible(&state, &image_path) {
-        return None;
-    }
-    state
-        .images
-        .get_data_url(&image_path, size.as_deref().unwrap_or("thumb"))
+    let is_vault = resolve_accessible_image_vault(&state, &image_path)?;
+    let vc = if is_vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
+    state.images.get_data_url_for_vault(
+        &image_path,
+        size.as_deref().unwrap_or("thumb"),
+        vc.as_ref(),
+    )
 }
 
 #[tauri::command]
@@ -65,10 +73,15 @@ pub fn get_image_info(
     state: State<'_, Arc<AppState>>,
     image_path: String,
 ) -> Option<ImageInfoPayload> {
-    if !is_image_path_accessible(&state, &image_path) {
-        return None;
-    }
-    state.images.get_image_info(&image_path)
+    let is_vault = resolve_accessible_image_vault(&state, &image_path)?;
+    let vc = if is_vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
+    state
+        .images
+        .get_image_info_for_vault(&image_path, vc.as_ref())
 }
 
 #[tauri::command]
@@ -80,12 +93,16 @@ pub fn save_image_as(
     if state.is_full_app_locked() {
         return Err("App is locked".to_string());
     }
-    if !is_image_path_accessible(&state, &image_path) {
-        return Err("Vault is locked".to_string());
-    }
+    let is_vault = resolve_accessible_image_vault(&state, &image_path)
+        .ok_or_else(|| "Vault is locked".to_string())?;
+    let vc = if is_vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
     let bytes = state
         .images
-        .read_image_bytes(&image_path)
+        .read_image_bytes_for_vault(&image_path, vc.as_ref())
         .ok_or_else(|| "Image file not found or unreadable".to_string())?;
     std::fs::write(&dest_path, bytes).map_err(|e| format!("Failed to save image: {e}"))?;
     Ok(true)
@@ -147,6 +164,11 @@ pub async fn detect_image_sensitive_regions(
     let image_path = item
         .image_path
         .ok_or_else(|| "Image item not found".to_string())?;
+    let vc = if item.vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
     let settings = state.get_settings();
     let (active_rules, is_en, ocr_lang) = (
         rules.unwrap_or(settings.redactor_rules),
@@ -155,7 +177,7 @@ pub async fn detect_image_sensitive_regions(
     );
     let png_bytes = state
         .images
-        .read_image_bytes(&image_path)
+        .read_image_bytes_for_vault(&image_path, vc.as_ref())
         .ok_or_else(|| "Failed to read cached image".to_string())?;
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -223,14 +245,21 @@ pub async fn decode_qr_from_item(
     if state.is_full_app_locked() {
         return Err("App is locked".to_string());
     }
-    let image_path = state
+    let item = state
         .get_item_detail(&item_id)
         .filter(|i| i.item_type == "image")
-        .and_then(|i| i.image_path)
         .ok_or_else(|| "Image item not found or locked".to_string())?;
+    let image_path = item
+        .image_path
+        .ok_or_else(|| "Image item not found or locked".to_string())?;
+    let vc = if item.vault {
+        state.current_vault_cipher()
+    } else {
+        None
+    };
     let bytes = state
         .images
-        .read_image_bytes(&image_path)
+        .read_image_bytes_for_vault(&image_path, vc.as_ref())
         .ok_or_else(|| "Failed to read cached image".to_string())?;
     tauri::async_runtime::spawn_blocking(move || decode_qr_from_image_bytes(&bytes))
         .await
@@ -248,6 +277,8 @@ pub fn start_screen_capture_inner(
     let normalized = match mode {
         "qr" => "qr",
         "redact" => "redact",
+        "pin" => "pin",
+        "eyedropper" => "eyedropper",
         _ => "ocr",
     };
 
@@ -383,35 +414,105 @@ pub async fn complete_screen_capture(
     let mode_norm = match mode.as_str() {
         "qr" => "qr".to_string(),
         "redact" => "redact".to_string(),
+        "pin" => "pin".to_string(),
+        "eyedropper" => "eyedropper".to_string(),
         _ => "ocr".to_string(),
     };
 
-    let result =
-        tauri::async_runtime::spawn_blocking(move || -> Result<ScreenCaptureResult, String> {
+    let pin_pos_and_size = if mode_norm == "pin" {
+        let x0 = snapshot.vx + (nx.clamp(0.0, 1.0) * snapshot.vw as f64).floor() as i32;
+        let y0 = snapshot.vy + (ny.clamp(0.0, 1.0) * snapshot.vh as f64).floor() as i32;
+        let pw = ((nw.clamp(0.0, 1.0) * snapshot.vw as f64).round() as u32).clamp(160, 1000);
+        let ph = ((nh.clamp(0.0, 1.0) * snapshot.vh as f64).round() as u32).clamp(90, 800);
+        Some(((x0, y0), (pw, ph)))
+    } else {
+        None
+    };
+
+    type PendingPin = (crate::models::PinnedCardPayload, (i32, i32));
+    let result = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(ScreenCaptureResult, Option<PendingPin>), String> {
+            if mode_norm == "eyedropper" {
+                let hex = sample_pixel_hex(&snapshot, nx, ny)?;
+                let _ = st.write_raw_text_silent(&hex);
+                let created = st.create_item(crate::models::ClipboardItemDraft {
+                    title: None,
+                    trigger_keyword: None,
+                    content: hex.clone(),
+                    tags: vec!["color".to_string()],
+                    pinned: false,
+                    favorited: false,
+                    vault: false,
+                })?;
+                return Ok((
+                    ScreenCaptureResult {
+                        mode: mode_norm,
+                        text: Some(hex),
+                        qr_codes: Vec::new(),
+                        saved_item_id: created.item_id,
+                        delta: Some(created.delta),
+                    },
+                    None,
+                ));
+            }
             let cropped = crop_normalized_png(&snapshot, nx, ny, nw, nh)?;
             match mode_norm.as_str() {
+                "pin" => {
+                    let (saved_id, delta) = st.import_captured_image(&cropped)?;
+                    let ((px, py), (pw, ph)) = pin_pos_and_size.unwrap_or(((120, 120), (360, 240)));
+                    let pin_id = uuid::Uuid::new_v4().simple().to_string();
+                    let payload = crate::models::PinnedCardPayload {
+                        id: pin_id,
+                        kind: "image".to_string(),
+                        title: None,
+                        text: None,
+                        image_data_url: Some(format!(
+                            "data:image/png;base64,{}",
+                            B64.encode(&cropped)
+                        )),
+                        width: pw,
+                        height: ph,
+                        from_vault: false,
+                    };
+                    Ok((
+                        ScreenCaptureResult {
+                            mode: mode_norm,
+                            text: None,
+                            qr_codes: Vec::new(),
+                            saved_item_id: Some(saved_id),
+                            delta: Some(delta),
+                        },
+                        Some((payload, (px, py))),
+                    ))
+                }
                 "qr" => {
                     let codes = decode_qr_from_image_bytes(&cropped)?;
                     if let Some(first) = codes.first() {
                         let _ = st.write_raw_text_silent(first);
                     }
-                    Ok(ScreenCaptureResult {
-                        mode: mode_norm,
-                        text: None,
-                        qr_codes: codes,
-                        saved_item_id: None,
-                        delta: None,
-                    })
+                    Ok((
+                        ScreenCaptureResult {
+                            mode: mode_norm,
+                            text: None,
+                            qr_codes: codes,
+                            saved_item_id: None,
+                            delta: None,
+                        },
+                        None,
+                    ))
                 }
                 "redact" => {
                     let (saved_id, delta) = st.import_captured_image(&cropped)?;
-                    Ok(ScreenCaptureResult {
-                        mode: mode_norm,
-                        text: None,
-                        qr_codes: Vec::new(),
-                        saved_item_id: Some(saved_id),
-                        delta: Some(delta),
-                    })
+                    Ok((
+                        ScreenCaptureResult {
+                            mode: mode_norm,
+                            text: None,
+                            qr_codes: Vec::new(),
+                            saved_item_id: Some(saved_id),
+                            delta: Some(delta),
+                        },
+                        None,
+                    ))
                 }
                 _ => {
                     let ocr_lang = st.settings.read().ocr_language.clone();
@@ -420,18 +521,27 @@ pub async fn complete_screen_capture(
                     if !cleaned.is_empty() {
                         let _ = st.write_raw_text_silent(&cleaned);
                     }
-                    Ok(ScreenCaptureResult {
-                        mode: mode_norm,
-                        text: Some(cleaned),
-                        qr_codes: Vec::new(),
-                        saved_item_id: None,
-                        delta: None,
-                    })
+                    Ok((
+                        ScreenCaptureResult {
+                            mode: mode_norm,
+                            text: Some(cleaned),
+                            qr_codes: Vec::new(),
+                            saved_item_id: None,
+                            delta: None,
+                        },
+                        None,
+                    ))
                 }
             }
-        })
-        .await
-        .map_err(|e| format!("Capture processing failed: {e}"))??;
+        },
+    )
+    .await
+    .map_err(|e| format!("Capture processing failed: {e}"))??;
+
+    let (result, pending_pin) = result;
+    if let Some((payload, pos)) = pending_pin {
+        super::pin_window::open_pin_window(&app, state.inner(), payload, Some(pos))?;
+    }
 
     if let Some(ref delta) = result.delta {
         let _ = app.emit("history-delta", delta);
