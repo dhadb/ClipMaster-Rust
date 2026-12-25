@@ -2,8 +2,14 @@ use super::*;
 
 impl AppState {
     pub fn create_item(&self, draft: ClipboardItemDraft) -> Result<CreateItemResult, String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
+        if draft.vault && !self.is_vault_accessible() {
+            return Err("Vault is locked".to_string());
+        }
         if draft.content.trim().is_empty() {
-            let total = self.history.read().len();
+            let total = self.history.read().iter().filter(|i| !i.vault).count();
             return Ok(CreateItemResult {
                 delta: HistoryDelta::upsert(Vec::new(), Vec::new(), total),
                 item_id: None,
@@ -18,9 +24,9 @@ impl AppState {
         let trigger_keyword = normalize_trigger_keyword(draft.trigger_keyword.as_deref());
         let now = chrono::Utc::now().timestamp_millis();
         let mut list = self.history.read().clone();
-        let existing_idx = list
-            .iter()
-            .position(|i| i.item_type != "image" && i.content == draft.content);
+        let existing_idx = list.iter().position(|i| {
+            i.item_type != "image" && i.vault == draft.vault && i.content == draft.content
+        });
 
         let (item_id, created) = if let Some(idx) = existing_idx {
             let mut item = list.remove(idx);
@@ -84,6 +90,9 @@ impl AppState {
     }
 
     pub fn update_item(&self, id: &str, patch: UpdateItemPatch) -> Result<HistoryDelta, String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
         let mut list = self.history.read().clone();
         let mut moved_to_vault = false;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
@@ -170,34 +179,56 @@ impl AppState {
     }
 
     pub fn toggle_pin(&self, id: &str) -> HistoryDelta {
+        if self.is_full_app_locked() {
+            return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
+        }
         let mut list = self.history.read().clone();
         let mut changed_item = None;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            if item.vault && !self.is_vault_accessible() {
+                let public_count = list.iter().filter(|i| !i.vault).count();
+                return HistoryDelta::upsert(Vec::new(), Vec::new(), public_count);
+            }
             item.pinned = !item.pinned;
             changed_item = Some(item.clone());
         }
         if let Some(ref updated) = changed_item {
-            self.record_flag_updates_for_items(std::slice::from_ref(updated));
+            if !updated.vault {
+                self.record_flag_updates_for_items(std::slice::from_ref(updated));
+            }
         }
         let (_, delta) = self.apply_retention_impl(list, Some(&[id.to_string()]), &[]);
         delta
     }
 
     pub fn toggle_favorite(&self, id: &str) -> HistoryDelta {
+        if self.is_full_app_locked() {
+            return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
+        }
         let mut list = self.history.read().clone();
         let mut changed_item = None;
         if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            if item.vault && !self.is_vault_accessible() {
+                let public_count = list.iter().filter(|i| !i.vault).count();
+                return HistoryDelta::upsert(Vec::new(), Vec::new(), public_count);
+            }
             item.favorited = !item.favorited;
             changed_item = Some(item.clone());
         }
         if let Some(ref updated) = changed_item {
-            self.record_flag_updates_for_items(std::slice::from_ref(updated));
+            if !updated.vault {
+                self.record_flag_updates_for_items(std::slice::from_ref(updated));
+            }
         }
         let (_, delta) = self.apply_retention_impl(list, Some(&[id.to_string()]), &[]);
         delta
     }
 
     pub fn batch_update_items(&self, ids: &[String], patch: BatchUpdateItemPatch) -> HistoryDelta {
+        if self.is_full_app_locked() {
+            return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
+        }
+        let vault_ok = self.is_vault_accessible();
         let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
         let extra_tags = patch
             .add_tags
@@ -207,8 +238,12 @@ impl AppState {
         let mut list = self.history.read().clone();
         let mut flag_changed = Vec::new();
         let mut changed_ids = Vec::new();
+        let mut moved_to_vault_ids = Vec::new();
         for item in &mut list {
             if !id_set.contains(item.id.as_str()) {
+                continue;
+            }
+            if item.vault && !vault_ok {
                 continue;
             }
             changed_ids.push(item.id.clone());
@@ -219,9 +254,12 @@ impl AppState {
                 item.favorited = f;
             }
             if let Some(v) = patch.vault {
+                if v && !item.vault {
+                    moved_to_vault_ids.push(item.id.clone());
+                }
                 item.vault = v;
             }
-            if patch.pinned.is_some() || patch.favorited.is_some() {
+            if (patch.pinned.is_some() || patch.favorited.is_some()) && !item.vault {
                 flag_changed.push(item.clone());
             }
             if !extra_tags.is_empty() {
@@ -233,18 +271,30 @@ impl AppState {
         if !flag_changed.is_empty() {
             self.record_flag_updates_for_items(&flag_changed);
         }
-        let (_, delta) = self.apply_retention_impl(list, Some(&changed_ids), &[]);
+        let (_, mut delta) = self.apply_retention_impl(list, Some(&changed_ids), &[]);
+        for vid in moved_to_vault_ids {
+            if !delta.deleted_ids.contains(&vid) {
+                delta.deleted_ids.push(vid);
+            }
+        }
         delta
     }
 
     pub fn delete_items(&self, ids: &[String], delay_image_ms: u64) -> DeleteItemsResult {
+        if self.is_full_app_locked() {
+            return DeleteItemsResult {
+                delta: HistoryDelta::upsert(Vec::new(), Vec::new(), 0),
+                deleted: Vec::new(),
+            };
+        }
+        let vault_ok = self.is_vault_accessible();
         let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
         let current = self.history.read().clone();
         let mut remaining = Vec::with_capacity(current.len());
         let mut deleted = Vec::new();
         let mut deleted_ids = Vec::new();
         for item in current {
-            if id_set.contains(item.id.as_str()) {
+            if id_set.contains(item.id.as_str()) && (!item.vault || vault_ok) {
                 self.images
                     .schedule_delete(item.image_path.as_deref(), delay_image_ms);
                 deleted_ids.push(item.id.clone());
@@ -254,11 +304,23 @@ impl AppState {
             }
         }
         let (_, delta) = self.apply_retention_impl(remaining, Some(&[]), &deleted_ids);
-        self.record_tombstones_for_items(&deleted);
+        let public_deleted: Vec<ClipboardItem> =
+            deleted.iter().filter(|i| !i.vault).cloned().collect();
+        self.record_tombstones_for_items(&public_deleted);
         DeleteItemsResult { delta, deleted }
     }
 
     pub fn restore_items(&self, mut items: Vec<ClipboardItem>) -> HistoryDelta {
+        if self.is_full_app_locked() {
+            return HistoryDelta::upsert(Vec::new(), Vec::new(), 0);
+        }
+        if !self.is_vault_accessible() {
+            items.retain(|i| !i.vault);
+        }
+        if items.is_empty() {
+            let public_count = self.history.read().iter().filter(|i| !i.vault).count();
+            return HistoryDelta::upsert(Vec::new(), Vec::new(), public_count);
+        }
         for item in &items {
             self.images.cancel_delete(item.image_path.as_deref());
         }
@@ -365,18 +427,24 @@ impl AppState {
         regions: &[ImageMaskRegion],
         save_as_new: bool,
     ) -> Result<(Option<String>, HistoryDelta), String> {
-        let (image_path, orig_title, is_en) = {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
+        let (image_path, orig_title, is_en, source_is_vault) = {
             let guard = self.history.read();
             let item = guard
                 .iter()
                 .find(|i| i.id == item_id && i.item_type == "image")
                 .ok_or_else(|| "Image record not found".to_string())?;
+            if item.vault && !self.is_vault_accessible() {
+                return Err("Vault is locked".to_string());
+            }
             let path = item
                 .image_path
                 .clone()
                 .ok_or_else(|| "Image file path missing".to_string())?;
             let en = is_english_language(&self.settings.read().language);
-            (path, item.title.clone(), en)
+            (path, item.title.clone(), en, item.vault)
         };
 
         let raw_png = self
@@ -436,7 +504,7 @@ impl AppState {
                     tags: Vec::new(),
                     ocr_text: None,
                     trigger_keyword: None,
-                    vault: false,
+                    vault: source_is_vault,
                     content_truncated: false,
                     content_length: 0,
                     ocr_truncated: false,
@@ -466,6 +534,9 @@ impl AppState {
         &self,
         png_bytes: &[u8],
     ) -> Result<(String, HistoryDelta), String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
         let saved = self.images.import_raw_image_bytes(png_bytes)?;
         *self.last_image_hash.lock() = saved.hash.clone();
         let is_en = is_english_language(&self.settings.read().language);

@@ -5,13 +5,15 @@
 <h1 align="center">ClipMaster Rust</h1>
 
 <p align="center">
-  <strong>轻量级 Windows 本地隐私剪贴板管理器 · Lightweight Local-First Clipboard Manager</strong>
+  <strong>轻量级 Windows 本地隐私剪贴板管理器 · Lightweight Local-First Privacy Clipboard Manager</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/dhadb/ClipMaster-Rust/releases/latest"><strong>下载 Windows 安装包</strong></a>
+  <a href="https://github.com/dhadb/ClipMaster-Rust/releases/latest"><strong>下载 Windows 安装包 / 便携版</strong></a>
   ·
   <a href="README.en.md">English</a>
+  ·
+  <a href="docs/DISTRIBUTION_AND_SIGNING.md">分发与签名指南</a>
   ·
   <a href="https://github.com/dhadb/ClipMaster-Rust/releases">Releases</a>
   ·
@@ -30,45 +32,62 @@
 
 ## 简介
 
-**ClipMaster Rust** 是基于 **Rust + Tauri v2 + Win32 原生 API + SQLite WAL 加密引擎** 构建的轻量级 Windows 本地优先剪贴板管理器。全程离线运行、不上传云端，在 `v2.0.0` 中全面升级为 **UI v2（Raycast × Linear 风格）** 并集成五大本地原生生产力能力。
+**ClipMaster Rust** 是基于 **Rust + Tauri v2 + Win32 / WinRT 原生 API + SQLite WAL 加密引擎** 构建的轻量级 Windows 本地优先隐私剪贴板管理器。全程离线运行、不依赖任何云端服务器，在 `v2.2.0` 及下一代演进版本中覆盖从**日常高速生产力**、**端到端零云端隐私防线**到**开发者与 AI 工作流 CLI** 的完整体验。
 
 ## 核心特性
 
-### 全新 UI v2（Raycast × Linear 桌面质感）
-- 基于 **Radix UI + Framer Motion + Sonner + Recharts + Prism** 彻底重构，无边框高信噪比列表行与粘性日期分组。
-- **内容工作室检查器**：支持代码语法高亮与行号、色板 WCAG 黑白对比度与 5 阶色带、OTP 分段码卡、Markdown 渲染预览、透明图棋盘格画布及 Recharts 24 小时活跃曲线。
-- **8 套精调主题 + 5 套强调色** + Windows 11 云母/亚克力磨砂特效，支持中英文界面自由切换。
+### 1. 高信噪比 UI v2 与流畅性能
+- **Raycast × Linear 桌面质感**：基于 Radix UI + Framer Motion + Sonner + Recharts + Prism，虚拟化长列表、粘性日期分组、8 套精调主题 + 5 套强调色 + Windows 11 云母/亚克力磨砂特效，中英文界面自由切换。
+- **内容工作室检查器**：代码语法高亮与行号、色板 WCAG 对比度与 5 阶色带、OTP 验证码卡、Markdown 实时渲染、透明图棋盘格画布、24 小时活跃曲线。
+- **增量 IPC + 摘要截断 + 后端检索**：日常变更仅推送单条 `history-delta`，超长正文/OCR 在列表摘要中自动截断（详情按需拉取），支持上万条历史流畅检索。
 
-### 五大本地原生生产力升级
-1. **零体积离线图片 OCR（搜图如搜字）**：直接调用 Windows 原生 WinRT `Media.Ocr` API，新截图后台自动提取中英文文字并 AES-256-GCM 加密索引，输入关键词或拼音即可秒搜图片（支持 `has:ocr`），支持一键复制图中文字与历史图片补全识别。
-2. **一键“脱敏复制”（Privacy Redactor）**：支持私钥、JWT、API Key、连接串密码、银行卡（Luhn）、身份证号、邮箱、手机号、IPv4 与路径用户名 10 类规则；全局快捷键 `Ctrl + Shift + R` 一键脱敏并粘贴，内建红/绿左右高亮对比弹窗，安全发给 AI 或同事。
-3. **前台应用感知“智能变形粘贴”（Context-Aware Paste）**：
-   - 微信 / 飞书 / QQ / 记事本自动剥离杂乱富文本；
-   - VS Code / Cursor / 终端自动清理 PDF 异常断行与全角标点，支持 Windows 路径自动转 `/` 或加双引号；
-   - Obsidian / Typora / Notion 粘贴图片自动落盘并贴出 `![img](assets/xxx.png)`；
-   - 支持按目标应用自动优先排名的上下文智能排序。
-4. **微型转换管道（Smart Actions · `Tab` 键直达）**：本地 Rust 瞬时计算——时间戳 ↔ 日期互转、JSON → TypeScript / Rust Struct / YAML、URL 追踪参数净化（支持复制瞬间自动净化）、JWT 解码与过期状态标注、Base64 / URL 编解码、PDF 断行修复与中英文自动加空格。
-5. **自动连填队列 + 动态 Prompt 模板**：多选条目一键开启连填模式（按需挂载 `WH_KEYBOARD_LL`），在表单中连续按 `Ctrl + V` 自动推进下一条；常用片段支持 `{{clipboard}}`、`{{clipboard_redacted}}`、`{{date}}`、`{{datetime}}`、`{{uuid}}`、`{{app}}` 动态变量，内置 AI 常用预设模板。
+### 2. 日常生产力与效率引擎
+- **全局文本扩展（Text Expander）**：为常用片段或动态模板设置触发词（如 `;email`、`;review`、`;sig`），在任意应用中键入触发词自动退格并展开（支持 `{{date}}`、`{{clipboard_redacted}}`、`{{input:...}}`、`{{choice:...}}`）；遇到黑名单应用、暂停状态或管理员提权窗口自动静默禁用。
+- **多选合并复制 / 双条目 Diff / 原生拖拽直出**：多选一键按换行 / 空行 / 逗号 / Markdown 列表拼接复制；选中正好 2 条即可进行行级 LCS 差异对比；直接将卡片（文本 / 图片 / 文件列表）通过 Win32 `DoDragDrop` 拖入微信、浏览器上传框或资源管理器。
+- **UIPI 提权检测与按进程粘贴规则**：粘贴前检测目标进程提权状态，避免静默失败并弹出轻提示；支持按进程名自定义 `Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` / `Type-as-Keys` 模拟键入及自定义 Context Paste 规则（解决 Mintty / PuTTY / 远程桌面与禁粘贴输入框痛点）。
+- **离线 OCR 语言选择 + 区域截屏取字 + 二维码互转**：调用 Windows 原生 WinRT `Media.Ocr`，支持在设置中切换已安装的简中/繁中/日/韩/英文语言包；支持全局热键区域框选截图识字/扫码/打码；检查器支持纯本地离线生成二维码 SVG 与识别截图二维码。
+- **微型转换管道（`Tab`）& 自动连填队列**：时间戳互转、JSON → TypeScript / Rust / YAML、URL 追踪参数净化、JWT 解码、Base64 / URL 编解码、PDF 断行修复与盘古空格；多选条目挂载共享 `WH_KEYBOARD_LL` 连填队列，连续 `Ctrl+V` 自动推进。
 
-### 原生内核与安全存储
-- **零轮询 Win32 内核**：`AddClipboardFormatListener` 事件驱动捕获文本、HTML、RTF、文件列表 (`CF_HDROP`) 与图片；`SetWinEventHook` 实时感知前台应用；原生 `SendInput` 毫秒级快速粘贴。
-- **独立加密存储 & 旧版只读导入**：数据加密存储于 `%AppData%\ClipMaster-Rust\`（SQLite WAL + Windows DPAPI / AES-256-GCM），支持对原 [ClipMaster (Electron 版)](https://github.com/dhadb/ClipMaster) 数据的严格只读安全导入。
+### 3. Local-First 隐私防线与零云端同步
+- **一键文本脱敏 & 截图 OCR 自动打码**：支持 10 类内置规则 + 自定义 Rust 正则脱敏规则；`Ctrl + Shift + R` 一键脱敏并回贴；截图支持 OCR 自动框选敏感区域并打码（马赛克 / 模糊 / 色块）。
+- **敏感剪贴板定时清空 & 阅后即焚**：复制 OTP 或脱敏结果后倒计时 N 秒（仅在剪贴板未被新内容覆盖时）自动 `EmptyClipboard()`，检查器提供一键「阅后即焚 (30s)」复制与状态栏倒计时立即清空入口。
+- **Windows Hello / PIN 应用锁 & 隐私保险箱（Vault）**：接入 WinRT `UserConsentVerifier` 与本地 PBKDF2-HMAC-SHA256 PIN（带失败冷却），监听 `WTS_SESSION_LOCK`（`Win+L`）与闲置自动锁定；支持「整应用锁定」或「仅锁定保险箱」，保险箱条目严格隔离于主历史、搜索、文本扩展、CLI 与同步之外。
+- **加密归档（`.cmbackup`）& 零云端同步（`.cmsync`）**：支持口令加密 `.cmbackup` 完整导入导出（含图片与元数据）；`.cmsync` 将每台设备的 AES-256-GCM 快照写入用户自选本地同步目录（OneDrive / Syncthing / Dropbox / NAS），二期支持**已同步设备列表与清理离线快照**、**收藏小图内容哈希加密增量同步（`blobs/*.cmblob`）**以及 **`ReadDirectoryChangesW` 事件监听（500ms 防抖）**。
+- **真便携模式与便携版原子自更新**：在可执行文件旁放置 `portable.flag`、存在 `portable-data/` 或传入 `--portable` 即可便携运行；内建 GitHub Releases 更新检查，支持 SHA-256 校验后的便携版原地原子替换重启。
+
+### 4. 开发者与 AI 工作流扩展
+- **复制即触发自动规则引擎（Copy-Time Rules）**：按来源应用 + 内容类型 + Rust 正则自动打标签、分工作区、置顶/收藏/移入保险箱、定时清剪贴板或执行安全内置转换。
+- **自定义转换链 & Opt-in 本地脚本**：在 `Tab` 智能转换菜单中挂载多步正则/内置转换链；可选开启（默认关闭）用户主动触发的本地可执行脚本动作（无 Shell、`CREATE_NO_WINDOW`、stdin → stdout、超时强杀与 2 MiB 输出上限）。
+- **本地开发者 CLI（`clipmaster-cli`）**：直接复用 Rust 脱敏与模板引擎到终端或 AI 脚本，自动尊重整应用锁并跳过隐私保险箱条目：
+
+```powershell
+cat log.txt | clipmaster-cli redact
+clipmaster-cli template render "Hi {{input:name}} on {{date}}" --var name=Dev
+clipmaster-cli list --limit 10 --json
+clipmaster-cli search "token" --limit 10 --json
+echo "secret" | clipmaster-cli copy --redact --stdin
+```
 
 ## 快捷键
 
 | 快捷键 | 功能 | 说明 |
 | --- | --- | --- |
-| `Alt + Shift + V` | 唤起快速粘贴面板 | 可在「设置 → 快捷键」一键切换为 `Ctrl + Shift + V` |
+| `Alt + Shift + V` | 唤起快速粘贴面板 | 可在「设置 → 快捷键」切换为 `Ctrl + Shift + V` |
 | `Alt + Shift + F` | 打开并聚焦搜索 | 可切换为 `Ctrl + Shift + F` |
-| `Ctrl + Shift + R` | 全局一键脱敏并粘贴 | 直接对当前系统剪贴板脱敏回贴 |
-| `Alt + Shift + Delete` | 清理未置顶、未收藏历史 | 可切换为 `Ctrl + Shift + Delete` |
+| `Ctrl + Shift + R` | 全局一键脱敏并粘贴 | 对当前系统剪贴板脱敏回贴并触发定时清空 |
+| `Alt + Shift + Delete` | 清理未置顶、未收藏历史 | 自动保留隐私保险箱条目 |
 | `↑` / `↓` | 上下切换选中记录 | 光标在搜索框内也可直接使用 |
-| `Enter` / `Shift + Enter` | 快速粘贴 / 无格式纯文本粘贴 | 快速粘贴模式下自动回贴原窗口 |
-| `Tab` | 呼出微型转换管道 | 实时预览并一键转换/粘贴 |
+| `Enter` / `Shift + Enter` | 快速粘贴 / 纯文本粘贴 | 快速模式下按进程规则自动回贴原窗口 |
+| `Tab` | 呼出智能转换菜单 | 内置转换 + 自定义规则链 + Opt-in 脚本 |
 | `Space` | 悬浮速览完整内容 | 再次按 `Space` 或 `Esc` 关闭 |
 | `Alt + 1` ~ `Alt + 9` | 序号直达秒贴 | 快速粘贴列表前 9 条 |
-| `Ctrl + F` / `Ctrl + K` | 聚焦搜索框 | 支持模糊、离线拼音、`#标签`、`type:`、`is:`、`has:ocr`、`has:template` |
-| `Ctrl + N` | 新建片段 / 动态模板 | 支持变量插入与 AI 预设模板 |
+| `Ctrl + F` / `Ctrl + K` | 聚焦搜索框 | 支持模糊、拼音、`#标签`、`type:`、`is:`、`has:ocr`、`has:template`、`has:trigger` |
+| `Ctrl + N` | 新建片段 / 动态模板 | 支持变量芯片、触发词与 AI 预设模板 |
+
+## 安装与分发
+
+- **GitHub Releases**：下载 `ClipMaster_x.y.z_x64-setup.exe`（安装包）或 `ClipMaster_x.y.z_x64-portable.exe`（真便携单文件），校验文件见 `checksums.sha256`。
+- **Scoop / Winget 清单与签名管道**：每次发版自动生成 Scoop 便携清单与 Winget 1.6.0 四文件清单；签名申请、Scoop bucket 与 `WINGET_TOKEN` 配置步骤见 [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md)。
 
 ## 开发与构建
 
@@ -76,18 +95,27 @@
 # 安装依赖
 pnpm install
 
-# 启动 UI v2 热更新开发模式
+# 启动开发模式
 pnpm run tauri:dev
 
-# 类型检查与前后端测试
+# 前后端检查与测试
+node scripts/check-version.mjs
+pnpm run format:check
+pnpm run lint
 pnpm run typecheck
-pnpm test
-cargo test --manifest-path .\src-tauri\Cargo.toml
+pnpm run test:coverage
+pnpm run test:e2e
+pnpm run build
+pnpm run check:bundle
+cargo fmt --manifest-path .\src-tauri\Cargo.toml --all -- --check
+cargo clippy --manifest-path .\src-tauri\Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path .\src-tauri\Cargo.toml --lib
 
-# 构建便携版可执行文件
+# 构建 CLI 工具
+cargo build --manifest-path .\src-tauri\Cargo.toml --bin clipmaster-cli
+
+# 构建便携版 / Windows NSIS 安装包
 pnpm exec tauri build --no-bundle
-
-# 构建 Windows NSIS 安装包
 pnpm run tauri:build
 ```
 

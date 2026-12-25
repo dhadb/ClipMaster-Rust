@@ -719,7 +719,9 @@ pub fn run() {
                 init_ocr_lang,
                 Arc::new(move |item_id, text| {
                     if let Some(delta) = ocr_state.set_item_ocr(&item_id, text) {
-                        let _ = ocr_handle.emit("history-delta", &delta);
+                        if !ocr_state.is_full_app_locked() {
+                            let _ = ocr_handle.emit("history-delta", &delta);
+                        }
                     }
                 }),
             );
@@ -799,7 +801,9 @@ pub fn run() {
             start_clipboard_listener(Arc::new(move || {
                 let (hist_delta, priv_changed) = clip_state.handle_clipboard_update();
                 if let Some(delta) = hist_delta {
-                    let _ = clip_handle.emit("history-delta", &delta);
+                    if !clip_state.is_full_app_locked() {
+                        let _ = clip_handle.emit("history-delta", &delta);
+                    }
                 }
                 if priv_changed {
                     let _ = clip_handle.emit("privacy-updated", clip_state.get_privacy_state());
@@ -889,7 +893,9 @@ pub fn run() {
                             *g = false;
                         }
                         if let Some(delta) = sync_state.run_folder_sync_if_due() {
-                            let _ = sync_handle.emit("history-delta", &delta);
+                            if !sync_state.is_full_app_locked() {
+                                let _ = sync_handle.emit("history-delta", &delta);
+                            }
                         }
                     }
                 })

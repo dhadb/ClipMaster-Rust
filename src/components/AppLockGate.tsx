@@ -55,7 +55,7 @@ const AppLockGate: React.FC<Props> = ({ mode }) => {
     <div
       className={
         mode === 'app'
-          ? 'fixed inset-0 z-50 flex items-center justify-center bg-background/95 backdrop-blur-xl p-6'
+          ? 'fixed inset-0 z-[100] flex items-center justify-center bg-background/95 backdrop-blur-xl p-6'
           : 'flex h-full w-full items-center justify-center bg-background/80 p-6'
       }
     >

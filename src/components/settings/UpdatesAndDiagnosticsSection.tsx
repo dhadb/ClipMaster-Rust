@@ -266,39 +266,37 @@ const UpdatesAndDiagnosticsSection: React.FC<Props> = ({ patch }) => {
                     {updateResult.path}
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {!updateInfo.isPortableAsset && (
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        disabled={!updateResult.verified}
-                        onClick={() => void launchInstaller()}
-                      >
-                        <DownloadCloud className="h-3.5 w-3.5" />
-                        <span>{tx('运行安装程序', 'Run installer')}</span>
-                      </Button>
-                    )}
                     <Button
                       type="button"
-                      variant={updateInfo.isPortableAsset ? 'primary' : 'outline'}
+                      variant="primary"
+                      size="sm"
+                      disabled={!updateResult.verified}
+                      onClick={() => void launchInstaller()}
+                    >
+                      <DownloadCloud className="h-3.5 w-3.5" />
+                      <span>
+                        {updateInfo.isPortableAsset
+                          ? tx('立即替换并重启', 'Replace & restart')
+                          : tx('运行安装程序', 'Run installer')}
+                      </span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
                       size="sm"
                       onClick={() =>
                         void clipmasterAPI.showFileInFolder(updateResult.path).catch(() => {})
                       }
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
-                      <span>
-                        {updateInfo.isPortableAsset
-                          ? tx('打开目录替换便携版', 'Open folder to replace')
-                          : tx('打开所在文件夹', 'Show in folder')}
-                      </span>
+                      <span>{tx('打开所在文件夹', 'Show in folder')}</span>
                     </Button>
                   </div>
                   <div className="text-[11px] text-muted-foreground">
                     {updateInfo.isPortableAsset
                       ? tx(
-                          '当前为便携模式：已下载便携版可执行文件，退出后替换即可完成升级。',
-                          'Portable mode: replace the executable after quitting to finish upgrading.',
+                          '便携模式：通过 SHA-256 校验后可原地原子替换并自动重启，也可打开目录手动替换。',
+                          'Portable mode: replaces the executable atomically after SHA-256 check and restarts, or open folder to swap manually.',
                         )
                       : tx(
                           '不会静默安装：运行后请按安装向导完成。',

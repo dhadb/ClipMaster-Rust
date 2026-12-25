@@ -216,15 +216,15 @@ const ClipboardInspector: React.FC = memo(() => {
         .then((info) => setImgInfo(info))
         .catch(() => {})
     }
-  }, [
-    item?.id,
-    item?.title,
-    item?.triggerKeyword,
-    item?.content,
-    item?.workspace,
-    item?.type,
-    item?.imagePath,
-  ])
+  }, [item?.id, item?.type, item?.imagePath])
+
+  useEffect(() => {
+    if (editing) return
+    setDraftContent(item?.content ?? '')
+    setTitleInput(item?.title ?? '')
+    setTriggerInput(item?.triggerKeyword ?? '')
+    setWsInput(item?.workspace ?? '')
+  }, [item?.content, item?.title, item?.triggerKeyword, item?.workspace, editing])
 
   const formatter = useMemo(
     () => new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }),
@@ -295,14 +295,22 @@ const ClipboardInspector: React.FC = memo(() => {
 
   const saveEdit = async () => {
     if (!draftContent.trim()) return
-    await updateItem(item.id, draftContent, item.tags || [])
-    setEditing(false)
-    notify(t('toast.saved'), 'success')
+    try {
+      await updateItem(item.id, draftContent, item.tags || [])
+      setEditing(false)
+      notify(t('toast.saved'), 'success')
+    } catch (err) {
+      notify(String(err), 'danger')
+    }
   }
 
-  const saveWorkspace = () => {
-    void updateItemWorkspace(item.id, wsInput)
-    notify(t('toast.saved'), 'success')
+  const saveWorkspace = async () => {
+    try {
+      await updateItemWorkspace(item.id, wsInput)
+      notify(t('toast.saved'), 'success')
+    } catch (err) {
+      notify(String(err), 'danger')
+    }
   }
 
   return (
@@ -439,14 +447,16 @@ const ClipboardInspector: React.FC = memo(() => {
               variant="ghost"
               size="icon-xs"
               onClick={() => {
-                void toggleItemVault(item.id).then((nowVault) => {
-                  notify(
-                    nowVault
-                      ? tx('已移入隐私保险箱', 'Moved to Vault')
-                      : tx('已移出隐私保险箱', 'Removed from Vault'),
-                    'success',
-                  )
-                })
+                void toggleItemVault(item.id)
+                  .then((nowVault) => {
+                    notify(
+                      nowVault
+                        ? tx('已移入隐私保险箱', 'Moved to Vault')
+                        : tx('已移出隐私保险箱', 'Removed from Vault'),
+                      'success',
+                    )
+                  })
+                  .catch((err) => notify(String(err), 'danger'))
               }}
               className={item.vault ? 'text-warning bg-warning/15' : undefined}
             >
@@ -697,9 +707,12 @@ const ClipboardInspector: React.FC = memo(() => {
                       variant="secondary"
                       size="xs"
                       onClick={() => {
-                        void clipmasterAPI.saveImageAs(item.imagePath!).then((ok) => {
-                          if (ok) notify(tx('图片已保存', 'Image saved'), 'success')
-                        })
+                        void clipmasterAPI
+                          .saveImageAs(item.imagePath!)
+                          .then((ok) => {
+                            if (ok) notify(tx('图片已保存', 'Image saved'), 'success')
+                          })
+                          .catch((err) => notify(String(err), 'danger'))
                       }}
                     >
                       <Download className="h-3 w-3" />
@@ -748,9 +761,18 @@ const ClipboardInspector: React.FC = memo(() => {
                         type="button"
                         variant="secondary"
                         size="xs"
-                        onClick={() =>
-                          copyRawAndFlash(item.ocrText!, tx('已复制图中文字', 'Copied OCR text'))
-                        }
+                        onClick={() => {
+                          void (async () => {
+                            const full =
+                              item.ocrTruncated && !detailLoaded
+                                ? await ensureItemDetail(item.id)
+                                : item
+                            copyRawAndFlash(
+                              full?.ocrText ?? item.ocrText!,
+                              tx('已复制图中文字', 'Copied OCR text'),
+                            )
+                          })()
+                        }}
                       >
                         <Copy className="h-3 w-3" />
                         <span>{tx('复制文字', 'Copy')}</span>
@@ -994,7 +1016,8 @@ const ClipboardInspector: React.FC = memo(() => {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   void updateItemTitle(item.id, titleInput)
-                  notify(t('toast.saved'), 'success')
+                    .then(() => notify(t('toast.saved'), 'success'))
+                    .catch((err) => notify(String(err), 'danger'))
                 }
               }}
               placeholder={tx(
@@ -1010,7 +1033,8 @@ const ClipboardInspector: React.FC = memo(() => {
               disabled={titleInput.trim() === (item.title ?? '')}
               onClick={() => {
                 void updateItemTitle(item.id, titleInput)
-                notify(t('toast.saved'), 'success')
+                  .then(() => notify(t('toast.saved'), 'success'))
+                  .catch((err) => notify(String(err), 'danger'))
               }}
             >
               {tx('保存', 'Save')}
@@ -1030,7 +1054,8 @@ const ClipboardInspector: React.FC = memo(() => {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     void updateItemTrigger(item.id, triggerInput)
-                    notify(t('toast.saved'), 'success')
+                      .then(() => notify(t('toast.saved'), 'success'))
+                      .catch((err) => notify(String(err), 'danger'))
                   }
                 }}
                 placeholder={tx(
@@ -1046,7 +1071,8 @@ const ClipboardInspector: React.FC = memo(() => {
                 disabled={triggerInput.trim() === (item.triggerKeyword ?? '')}
                 onClick={() => {
                   void updateItemTrigger(item.id, triggerInput)
-                  notify(t('toast.saved'), 'success')
+                    .then(() => notify(t('toast.saved'), 'success'))
+                    .catch((err) => notify(String(err), 'danger'))
                 }}
               >
                 {tx('保存', 'Save')}
@@ -1104,11 +1130,16 @@ const ClipboardInspector: React.FC = memo(() => {
             <Input
               value={wsInput}
               onChange={(e) => setWsInput(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && saveWorkspace()}
+              onKeyDown={(e) => e.key === 'Enter' && void saveWorkspace()}
               placeholder={t('inspector.workspacePlaceholder')}
               className="h-7 flex-1 text-[11.5px]"
             />
-            <Button type="button" variant="secondary" size="xs" onClick={saveWorkspace}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              onClick={() => void saveWorkspace()}
+            >
               {tx('保存', 'Save')}
             </Button>
           </div>

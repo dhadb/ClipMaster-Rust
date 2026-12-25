@@ -80,7 +80,9 @@ pub fn create_item(
     draft: ClipboardItemDraft,
 ) -> Result<CreateItemResult, String> {
     let res = state.create_item(draft)?;
-    if !res.delta.upserted.is_empty() || !res.delta.deleted_ids.is_empty() {
+    if !state.is_full_app_locked()
+        && (!res.delta.upserted.is_empty() || !res.delta.deleted_ids.is_empty())
+    {
         let _ = app.emit("history-delta", &res.delta);
     }
     Ok(res)
@@ -94,7 +96,9 @@ pub fn update_item(
     patch: UpdateItemPatch,
 ) -> Result<HistoryDelta, String> {
     let delta = state.update_item(&id, patch)?;
-    let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &delta);
+    }
     Ok(delta)
 }
 
@@ -116,14 +120,18 @@ pub fn update_item_tags(
             workspace: None,
         },
     )?;
-    let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &delta);
+    }
     Ok(delta)
 }
 
 #[tauri::command]
 pub fn toggle_pin(app: AppHandle, state: State<'_, Arc<AppState>>, id: String) -> HistoryDelta {
     let delta = state.toggle_pin(&id);
-    let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &delta);
+    }
     delta
 }
 
@@ -134,7 +142,9 @@ pub fn toggle_favorite(
     id: String,
 ) -> HistoryDelta {
     let delta = state.toggle_favorite(&id);
-    let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &delta);
+    }
     delta
 }
 
@@ -146,14 +156,18 @@ pub fn batch_update_items(
     patch: BatchUpdateItemPatch,
 ) -> HistoryDelta {
     let delta = state.batch_update_items(&ids, patch);
-    let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &delta);
+    }
     delta
 }
 
 #[tauri::command]
 pub fn delete_item(app: AppHandle, state: State<'_, Arc<AppState>>, id: String) -> HistoryDelta {
     let res = state.delete_items(&[id], 8000);
-    let _ = app.emit("history-delta", &res.delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &res.delta);
+    }
     res.delta
 }
 
@@ -164,7 +178,9 @@ pub fn delete_items(
     ids: Vec<String>,
 ) -> DeleteItemsResult {
     let res = state.delete_items(&ids, 8000);
-    let _ = app.emit("history-delta", &res.delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &res.delta);
+    }
     res
 }
 
@@ -175,21 +191,27 @@ pub fn restore_items(
     items: Vec<ClipboardItem>,
 ) -> HistoryDelta {
     let delta = state.restore_items(items);
-    let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &delta);
+    }
     delta
 }
 
 #[tauri::command]
 pub fn clear_history(app: AppHandle, state: State<'_, Arc<AppState>>) -> HistoryDelta {
     let delta = state.clear_history(false);
-    let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &delta);
+    }
     delta
 }
 
 #[tauri::command]
 pub fn clear_all_history(app: AppHandle, state: State<'_, Arc<AppState>>) -> HistoryDelta {
     let delta = state.clear_history(true);
-    let _ = app.emit("history-delta", &delta);
+    if !state.is_full_app_locked() {
+        let _ = app.emit("history-delta", &delta);
+    }
     delta
 }
 

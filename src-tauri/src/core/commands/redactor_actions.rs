@@ -266,7 +266,11 @@ pub fn render_template_preview(
     template_inputs: Option<std::collections::HashMap<String, String>>,
 ) -> TemplateRenderResult {
     let settings = state.get_settings();
-    let live = state.read_live_clipboard_text(Some(&template));
+    let live = if state.is_full_app_locked() {
+        String::new()
+    } else {
+        state.read_live_clipboard_text(Some(&template))
+    };
     let active_app = state
         .foreground
         .peek_quick_paste_target()

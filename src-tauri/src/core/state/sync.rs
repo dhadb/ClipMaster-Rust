@@ -154,6 +154,9 @@ impl AppState {
         &self,
         device_id: &str,
     ) -> Result<Vec<SyncDeviceInfo>, String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
         let cfg = self.get_settings().folder_sync;
         if cfg.sync_dir.trim().is_empty() {
             return Err("Sync directory is not configured".to_string());
@@ -198,6 +201,9 @@ impl AppState {
         sync_favorite_images: bool,
         max_sync_image_kb: u32,
     ) -> Result<(FolderSyncStatus, bool), String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
         let trimmed = sync_dir.trim();
         if trimmed.is_empty() {
             return Err("Sync directory is required".to_string());
@@ -305,6 +311,9 @@ impl AppState {
             let mut final_list: Vec<ClipboardItem> = dedupe_history(combined)
                 .into_iter()
                 .filter(|item| {
+                    if item.vault {
+                        return true;
+                    }
                     let h = compute_dedupe_hash(item);
                     match final_tombstones.get(&h) {
                         Some(&deleted_at) => item.timestamp > deleted_at,
@@ -312,10 +321,12 @@ impl AppState {
                     }
                 })
                 .map(|mut item| {
-                    let h = compute_dedupe_hash(&item);
-                    if let Some(flag) = final_flags.get(&h) {
-                        item.pinned = flag.pinned;
-                        item.favorited = flag.favorited;
+                    if !item.vault {
+                        let h = compute_dedupe_hash(&item);
+                        if let Some(flag) = final_flags.get(&h) {
+                            item.pinned = flag.pinned;
+                            item.favorited = flag.favorited;
+                        }
                     }
                     item
                 })
@@ -367,6 +378,9 @@ impl AppState {
     }
 
     pub fn disable_folder_sync(&self, clear_passphrase: bool) -> Result<FolderSyncStatus, String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
         let mut next = self.settings.read().clone();
         next.folder_sync.enabled = false;
         self.db.lock().save_settings(&next)?;
@@ -467,6 +481,9 @@ impl AppState {
             let mut final_list: Vec<ClipboardItem> = dedupe_history(combined)
                 .into_iter()
                 .filter(|item| {
+                    if item.vault {
+                        return true;
+                    }
                     let h = compute_dedupe_hash(item);
                     match final_tombstones.get(&h) {
                         Some(&deleted_at) => item.timestamp > deleted_at,
@@ -474,10 +491,12 @@ impl AppState {
                     }
                 })
                 .map(|mut item| {
-                    let h = compute_dedupe_hash(&item);
-                    if let Some(flag) = final_flags.get(&h) {
-                        item.pinned = flag.pinned;
-                        item.favorited = flag.favorited;
+                    if !item.vault {
+                        let h = compute_dedupe_hash(&item);
+                        if let Some(flag) = final_flags.get(&h) {
+                            item.pinned = flag.pinned;
+                            item.favorited = flag.favorited;
+                        }
                     }
                     item
                 })

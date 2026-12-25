@@ -195,7 +195,7 @@ pub fn start_session_lock_listener(on_lock: Arc<dyn Fn() + Send + Sync>) {
                 let registered =
                     WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok();
                 let mut msg = MSG::default();
-                while GetMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0).into() {
+                while GetMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0).0 > 0 {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }

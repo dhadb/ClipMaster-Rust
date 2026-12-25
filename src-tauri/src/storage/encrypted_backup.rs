@@ -303,10 +303,18 @@ pub fn import_encrypted_backup_from_bytes(
     merged_settings.redact_hotkey = current_settings.redact_hotkey.clone();
     merged_settings.plain_paste_hotkey = current_settings.plain_paste_hotkey.clone();
     merged_settings.pause_toggle_hotkey = current_settings.pause_toggle_hotkey.clone();
+    merged_settings.capture_ocr_hotkey = current_settings.capture_ocr_hotkey.clone();
     merged_settings.auto_start = current_settings.auto_start;
     merged_settings.folder_sync = current_settings.folder_sync.clone();
     merged_settings.last_quick_x = current_settings.last_quick_x;
     merged_settings.last_quick_y = current_settings.last_quick_y;
+    merged_settings.app_lock_enabled = current_settings.app_lock_enabled;
+    merged_settings.app_lock_use_windows_hello = current_settings.app_lock_use_windows_hello;
+    merged_settings.app_lock_idle_minutes = current_settings.app_lock_idle_minutes;
+    merged_settings.app_lock_on_session_lock = current_settings.app_lock_on_session_lock;
+    merged_settings.app_lock_vault_only = current_settings.app_lock_vault_only;
+    merged_settings.custom_scripts_enabled = current_settings.custom_scripts_enabled;
+    merged_settings.local_script_actions = current_settings.local_script_actions.clone();
     merged_settings.context_paste.markdown_assets_dir =
         current_settings.context_paste.markdown_assets_dir.clone();
 

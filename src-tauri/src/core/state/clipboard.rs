@@ -11,32 +11,48 @@ impl AppState {
             return None;
         }
         let mut updated_summary = None;
-        let total = {
+        let mut item_is_vault = false;
+        let public_count = {
             let mut guard = self.history.write();
             if let Some(item) = guard.iter_mut().find(|i| i.id == item_id) {
+                item_is_vault = item.vault;
                 if item.ocr_text.as_deref() != Some(cleaned.as_str()) {
                     item.ocr_text = Some(cleaned.clone());
                     updated_summary = Some(item.to_summary());
                 }
             }
-            guard.len()
+            guard.iter().filter(|i| !i.vault).count()
         };
         if let Some(summary) = updated_summary {
             let _ = self.db.lock().update_item_ocr(item_id, &cleaned);
-            return Some(HistoryDelta::upsert(vec![summary], Vec::new(), total));
+            if !item_is_vault && !self.is_full_app_locked() {
+                return Some(HistoryDelta::upsert(
+                    vec![summary],
+                    Vec::new(),
+                    public_count,
+                ));
+            }
         }
         None
     }
 
     pub fn run_ocr_for_item(&self, item_id: &str) -> Result<String, String> {
+        if self.is_full_app_locked() {
+            return Err("App is locked".to_string());
+        }
         let image_path = {
             let guard = self.history.read();
-            guard
+            let item = guard
                 .iter()
                 .find(|i| i.id == item_id && i.item_type == "image")
-                .and_then(|i| i.image_path.clone())
-        }
-        .ok_or_else(|| "找不到该图片记录".to_string())?;
+                .ok_or_else(|| "找不到该图片记录".to_string())?;
+            if item.vault && !self.is_vault_accessible() {
+                return Err("Vault is locked".to_string());
+            }
+            item.image_path
+                .clone()
+                .ok_or_else(|| "找不到该图片记录".to_string())?
+        };
 
         let png_bytes = self
             .images
@@ -73,16 +89,19 @@ impl AppState {
     }
 
     pub fn read_live_clipboard_text(&self, exclude_content: Option<&str>) -> String {
+        if self.is_full_app_locked() {
+            return String::new();
+        }
         if let Ok(snap) = read_clipboard_snapshot(false) {
             let t = snap.text;
             if !t.trim().is_empty() && exclude_content.map(|e| e != t).unwrap_or(true) {
                 return t;
             }
         }
-        // Fallback to most recent non-image, non-template item in history
+        // Fallback to most recent non-image, non-vault, non-template item in history
         let guard = self.history.read();
         for item in guard.iter() {
-            if item.item_type == "image" {
+            if item.item_type == "image" || item.vault {
                 continue;
             }
             if exclude_content.map(|e| e == item.content).unwrap_or(false) {
@@ -240,6 +259,7 @@ impl AppState {
         // Check ignored patterns & sensitive content rules. Only build the joined
         // scan string when the content actually differs from the last processed
         // snapshot, so duplicate copies skip the allocation + regex scan entirely.
+        let mut pre_eval_outcome: Option<crate::core::rules::CopyRuleOutcome> = None;
         if *self.last_format_hash.lock() != fmt_hash {
             let scan_text = [
                 text.as_str(),
@@ -258,12 +278,45 @@ impl AppState {
                     .read()
                     .iter()
                     .any(|re| re.is_match(&scan_text));
-                if ignored
-                    || (ignore_sensitive && is_sensitive_content(&scan_text, &sensitive_rules))
-                {
+                if ignored {
                     *self.last_format_hash.lock() = fmt_hash;
                     self.record_protected_item();
                     return (None, true);
+                }
+                if ignore_sensitive && is_sensitive_content(&scan_text, &sensitive_rules) {
+                    let mut allowed_by_rule = false;
+                    if files.is_empty() && !text.trim().is_empty() {
+                        let (copy_rules, redactor_rules) = {
+                            let s = self.settings.read();
+                            (s.copy_rules.clone(), s.redactor_rules.clone())
+                        };
+                        let has_sensitive_handler = copy_rules
+                            .iter()
+                            .any(|r| r.enabled && (r.transform_id == "redact" || r.move_to_vault));
+                        if has_sensitive_handler {
+                            let init_type = classify_content(&text);
+                            let outcome = crate::core::rules::evaluate_copy_rules(
+                                init_type,
+                                &text,
+                                source_app.as_deref(),
+                                &copy_rules,
+                                &redactor_rules,
+                            );
+                            let scrubbed_safe = outcome
+                                .transformed_text
+                                .as_deref()
+                                .is_some_and(|s| !is_sensitive_content(s, &sensitive_rules));
+                            if outcome.move_to_vault || scrubbed_safe {
+                                pre_eval_outcome = Some(outcome);
+                                allowed_by_rule = true;
+                            }
+                        }
+                    }
+                    if !allowed_by_rule {
+                        *self.last_format_hash.lock() = fmt_hash;
+                        self.record_protected_item();
+                        return (None, true);
+                    }
                 }
             }
         }
@@ -275,34 +328,85 @@ impl AppState {
         if (!text.trim().is_empty() || !files.is_empty())
             && *self.last_format_hash.lock() != fmt_hash
         {
-            // Optional Auto-Purify URL on copy: strip utm_*, spm, vd_source and write clean URL back to clipboard
+            // Apply Auto-Purify URL and copy-time rules BEFORE dedupe lookup,
+            // writing back to the OS clipboard at most once.
             let mut text = text;
             let mut html = html;
             let mut rtf = rtf;
-            let mut active_fmt_hash = fmt_hash;
+            let mut text_rewritten = false;
             if auto_clean_urls && files.is_empty() {
                 if let Some(cleaned_url) = clean_tracking_url(&text) {
                     text = cleaned_url;
                     html = None;
                     rtf = None;
-                    active_fmt_hash = format_hash(&text, None, None);
-                    if let Ok(new_seq) = write_clipboard_text(&text, None, None) {
-                        self.last_self_seq.store(new_seq, Ordering::SeqCst);
-                    }
+                    text_rewritten = true;
                 }
             }
-            if files.is_empty() && auto_clear_otp_seconds > 0 && is_verification_code(&text) {
+
+            let rule_outcome = if files.is_empty() {
+                if let Some(outcome) = pre_eval_outcome.take() {
+                    outcome
+                } else {
+                    let (copy_rules, redactor_rules) = {
+                        let s = self.settings.read();
+                        (s.copy_rules.clone(), s.redactor_rules.clone())
+                    };
+                    if !copy_rules.is_empty() {
+                        let init_type = classify_content(&text);
+                        crate::core::rules::evaluate_copy_rules(
+                            init_type,
+                            &text,
+                            source_app.as_deref(),
+                            &copy_rules,
+                            &redactor_rules,
+                        )
+                    } else {
+                        crate::core::rules::CopyRuleOutcome::default()
+                    }
+                }
+            } else {
+                crate::core::rules::CopyRuleOutcome::default()
+            };
+
+            if let Some(next_text) = rule_outcome.transformed_text {
+                text = next_text;
+                html = None;
+                rtf = None;
+                text_rewritten = true;
+            }
+
+            if text_rewritten {
+                if let Ok(new_seq) = write_clipboard_text(&text, None, None) {
+                    self.last_self_seq.store(new_seq, Ordering::SeqCst);
+                }
+            }
+
+            let otp_clear_secs =
+                if files.is_empty() && auto_clear_otp_seconds > 0 && is_verification_code(&text) {
+                    auto_clear_otp_seconds
+                } else {
+                    0
+                };
+            let clear_secs = otp_clear_secs.max(rule_outcome.auto_clear_seconds);
+            if clear_secs > 0 {
+                let clear_reason = if otp_clear_secs >= rule_outcome.auto_clear_seconds {
+                    "otp"
+                } else {
+                    "rule"
+                };
                 self.schedule_clipboard_clear(
                     self.last_self_seq.load(Ordering::SeqCst).max(seq),
-                    auto_clear_otp_seconds,
-                    "otp",
+                    clear_secs,
+                    clear_reason,
                 );
             }
-            *self.last_format_hash.lock() = active_fmt_hash;
+
+            *self.last_format_hash.lock() = format_hash(&text, html.as_deref(), rtf.as_deref());
 
             let mut list = self.history.read().clone();
             let existing_idx = list.iter().position(|item| {
-                item.content == text
+                item.vault == rule_outcome.move_to_vault
+                    && item.content == text
                     && item.html == html
                     && item.rtf == rtf
                     && item.files.as_deref().unwrap_or(&[]) == files.as_slice()
@@ -311,9 +415,20 @@ impl AppState {
             let changed_id = if let Some(idx) = existing_idx {
                 let mut existing = list.remove(idx);
                 record_item_copy(&mut existing, now);
-                if !existing.workspace_manual && workspace.is_some() {
+                if !rule_outcome.add_tags.is_empty() {
+                    let mut merged_tags = existing.tags.clone();
+                    merged_tags.extend(rule_outcome.add_tags);
+                    existing.tags = normalize_tags(&merged_tags);
+                }
+                if let Some(ws) = rule_outcome.set_workspace {
+                    existing.workspace = Some(ws);
+                    existing.workspace_manual = true;
+                } else if !existing.workspace_manual && workspace.is_some() {
                     existing.workspace = workspace;
                 }
+                existing.pinned |= rule_outcome.auto_pin;
+                existing.favorited |= rule_outcome.auto_favorite;
+                existing.vault |= rule_outcome.move_to_vault;
                 if source_app.is_some() {
                     existing.source_application = source_app;
                 }
@@ -321,81 +436,34 @@ impl AppState {
                 list.insert(0, existing);
                 id
             } else {
-                let mut item_type = if !files.is_empty() {
+                let item_type = if !files.is_empty() {
                     "file-list".to_string()
                 } else {
                     classify_content(&text).to_string()
                 };
-                let mut final_text = text;
-                let mut final_html = html;
-                let mut final_rtf = rtf;
-                let mut item_workspace = workspace;
-                let mut workspace_manual = false;
-                let mut item_tags = Vec::new();
-                let mut auto_pin = false;
-                let mut auto_favorite = false;
-                let mut move_to_vault = false;
-
-                if files.is_empty() {
-                    let (copy_rules, redactor_rules) = {
-                        let s = self.settings.read();
-                        (s.copy_rules.clone(), s.redactor_rules.clone())
+                let (item_workspace, workspace_manual) =
+                    if let Some(ws) = rule_outcome.set_workspace {
+                        (Some(ws), true)
+                    } else {
+                        (workspace, false)
                     };
-                    if !copy_rules.is_empty() {
-                        let outcome = crate::core::rules::evaluate_copy_rules(
-                            &item_type,
-                            &final_text,
-                            source_app.as_deref(),
-                            &copy_rules,
-                            &redactor_rules,
-                        );
-                        if let Some(next_text) = outcome.transformed_text {
-                            final_text = next_text;
-                            final_html = None;
-                            final_rtf = None;
-                            item_type = classify_content(&final_text).to_string();
-                            *self.last_format_hash.lock() = format_hash(&final_text, None, None);
-                            if let Ok(new_seq) = write_clipboard_text(&final_text, None, None) {
-                                self.last_self_seq.store(new_seq, Ordering::SeqCst);
-                            }
-                        }
-                        if !outcome.add_tags.is_empty() {
-                            item_tags = outcome.add_tags;
-                        }
-                        if let Some(ws) = outcome.set_workspace {
-                            item_workspace = Some(ws);
-                            workspace_manual = true;
-                        }
-                        auto_pin = outcome.auto_pin;
-                        auto_favorite = outcome.auto_favorite;
-                        move_to_vault = outcome.move_to_vault;
-                        if outcome.auto_clear_seconds > 0 {
-                            self.schedule_clipboard_clear(
-                                self.last_self_seq.load(Ordering::SeqCst).max(seq),
-                                outcome.auto_clear_seconds,
-                                "rule",
-                            );
-                        }
-                    }
-                }
-
                 let new_id = uuid::Uuid::new_v4().to_string();
-                let has_html = final_html.as_ref().is_some_and(|h| !h.is_empty());
-                let has_rtf = final_rtf.as_ref().is_some_and(|r| !r.is_empty());
+                let has_html = html.as_ref().is_some_and(|h| !h.is_empty());
+                let has_rtf = rtf.as_ref().is_some_and(|r| !r.is_empty());
                 list.insert(
                     0,
                     ClipboardItem {
                         id: new_id.clone(),
                         title: None,
-                        content: final_text,
-                        html: final_html,
-                        rtf: final_rtf,
+                        content: text,
+                        html,
+                        rtf,
                         has_html,
                         has_rtf,
                         item_type,
                         timestamp: now,
-                        pinned: auto_pin,
-                        favorited: auto_favorite,
+                        pinned: rule_outcome.auto_pin,
+                        favorited: rule_outcome.auto_favorite,
                         copy_count: 1,
                         first_timestamp: now,
                         copy_timestamps: vec![now],
@@ -404,10 +472,10 @@ impl AppState {
                         source_application: source_app,
                         image_path: None,
                         files: if files.is_empty() { None } else { Some(files) },
-                        tags: item_tags,
+                        tags: rule_outcome.add_tags,
                         ocr_text: None,
                         trigger_keyword: None,
-                        vault: move_to_vault,
+                        vault: rule_outcome.move_to_vault,
                         content_truncated: false,
                         content_length: 0,
                         ocr_truncated: false,

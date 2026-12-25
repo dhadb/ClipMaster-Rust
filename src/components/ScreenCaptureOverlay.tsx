@@ -13,6 +13,9 @@ const ScreenCaptureOverlay: React.FC = () => {
   const rawMode = params.get('mode')
   const mode: 'ocr' | 'qr' | 'redact' =
     rawMode === 'qr' ? 'qr' : rawMode === 'redact' ? 'redact' : 'ocr'
+  const langParam = params.get('lang')
+  const isEn =
+    langParam === 'en' || (langParam !== 'zh' && navigator.language.toLowerCase().startsWith('en'))
 
   const [bgUrl, setBgUrl] = useState<string | null>(null)
   const [rect, setRect] = useState<Rect | null>(null)
@@ -58,20 +61,25 @@ const ScreenCaptureOverlay: React.FC = () => {
     setRect({ x: x0, y: y0, w, h })
   }
 
-  const onMouseUp = () => {
+  const onMouseUp = (e: React.MouseEvent) => {
     const s = startRef.current
     startRef.current = null
-    if (!s || !rect || submitting) return
-    if (rect.w < 8 || rect.h < 8) {
+    if (!s || submitting) return
+    const x0 = Math.min(s.x, e.clientX)
+    const y0 = Math.min(s.y, e.clientY)
+    const w = Math.abs(e.clientX - s.x)
+    const h = Math.abs(e.clientY - s.y)
+    if (w < 8 || h < 8) {
       setRect(null)
       return
     }
+    setRect({ x: x0, y: y0, w, h })
     const vw = Math.max(1, window.innerWidth)
     const vh = Math.max(1, window.innerHeight)
-    const nx = rect.x / vw
-    const ny = rect.y / vh
-    const nw = rect.w / vw
-    const nh = rect.h / vh
+    const nx = x0 / vw
+    const ny = y0 / vh
+    const nw = w / vw
+    const nh = h / vh
     setSubmitting(true)
     if (isTauriRuntime()) {
       void clipmasterAPI.completeScreenCapture(mode, nx, ny, nw, nh).catch(() => {
@@ -80,8 +88,17 @@ const ScreenCaptureOverlay: React.FC = () => {
     }
   }
 
-  const modeLabel =
-    mode === 'qr' ? '扫码识别区域 (QR)' : mode === 'redact' ? '截图打码区域' : '截屏识字区域 (OCR)'
+  const modeLabel = isEn
+    ? mode === 'qr'
+      ? 'QR code region'
+      : mode === 'redact'
+        ? 'screenshot redaction region'
+        : 'OCR text region'
+    : mode === 'qr'
+      ? '扫码识别区域 (QR)'
+      : mode === 'redact'
+        ? '截图打码区域'
+        : '截屏识字区域 (OCR)'
 
   return (
     <div
@@ -136,7 +153,13 @@ const ScreenCaptureOverlay: React.FC = () => {
       )}
 
       <div className="pointer-events-none fixed left-1/2 top-4 -translate-x-1/2 rounded-full border border-white/20 bg-black/75 px-4 py-1.5 text-[12px] font-medium text-white shadow-lg backdrop-blur-md">
-        {submitting ? '正在处理...' : `拖动框选${modeLabel} · 右键 / Esc 取消`}
+        {submitting
+          ? isEn
+            ? 'Processing...'
+            : '正在处理...'
+          : isEn
+            ? `Drag to select ${modeLabel} · Right-click / Esc to cancel`
+            : `拖动框选${modeLabel} · 右键 / Esc 取消`}
       </div>
     </div>
   )

@@ -136,7 +136,7 @@ fn ensure_hook_state_locked() {
                     HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
                     let _ = ready_tx.send(tid);
 
-                    while GetMessageW(&mut msg, None, 0, 0).into() {
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }

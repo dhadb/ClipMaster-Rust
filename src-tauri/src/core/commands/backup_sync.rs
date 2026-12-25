@@ -22,6 +22,9 @@ pub fn import_history(
     payload: serde_json::Value,
     mode: Option<String>,
 ) -> Result<ImportHistoryResult, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let res = state.import_history_json(payload, mode.as_deref().unwrap_or("merge"))?;
     let settings = state.get_settings();
     apply_restored_settings_effects(&app, &settings);
@@ -41,6 +44,9 @@ pub fn import_legacy_electron_data(
     state: State<'_, Arc<AppState>>,
     options: Option<LegacyImportOptions>,
 ) -> Result<LegacyImportResult, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let res = state.import_legacy_electron(options.unwrap_or_default())?;
     apply_restored_settings_effects(&app, &res.settings);
     let _ = app.emit("history-delta", &res.delta);
@@ -74,6 +80,9 @@ pub async fn import_encrypted_backup(
     passphrase: String,
     mode: Option<String>,
 ) -> Result<ImportHistoryResult, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let st = state.inner().clone();
     let m = mode.unwrap_or_else(|| "merge".to_string());
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -110,6 +119,9 @@ pub async fn configure_folder_sync(
     sync_favorite_images: Option<bool>,
     max_sync_image_kb: Option<u32>,
 ) -> Result<FolderSyncStatus, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let st = state.inner().clone();
     let sc = scope.unwrap_or_else(|| "favorites-and-templates".to_string());
     let iv = interval_minutes.unwrap_or(5);
@@ -133,11 +145,14 @@ pub async fn run_folder_sync(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<FolderSyncStatus, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let st = state.inner().clone();
     let (status, changed) = tauri::async_runtime::spawn_blocking(move || st.run_folder_sync())
         .await
         .map_err(|e| format!("Folder sync task failed: {e}"))??;
-    if changed {
+    if changed && !state.is_full_app_locked() {
         let delta = HistoryDelta::reset(&state.get_public_history());
         let _ = app.emit("history-delta", &delta);
     }
@@ -154,6 +169,9 @@ pub fn delete_sync_device_snapshot(
     state: State<'_, Arc<AppState>>,
     device_id: String,
 ) -> Result<Vec<SyncDeviceInfo>, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     state.delete_sync_device_snapshot(&device_id)
 }
 
@@ -163,6 +181,9 @@ pub fn disable_folder_sync(
     state: State<'_, Arc<AppState>>,
     clear_passphrase: Option<bool>,
 ) -> Result<FolderSyncStatus, String> {
+    if state.is_full_app_locked() {
+        return Err("App is locked".to_string());
+    }
     let status = state.disable_folder_sync(clear_passphrase.unwrap_or(false))?;
     let _ = app.emit("settings-updated", state.get_settings());
     Ok(status)

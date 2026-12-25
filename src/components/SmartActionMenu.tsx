@@ -20,20 +20,29 @@ const SmartActionMenu: React.FC = () => {
   const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
   const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
   const history = useClipboardStore((s) => s.history)
+  const vaultItems = useClipboardStore((s) => s.vaultItems)
   const viewMode = useClipboardStore((s) => s.viewMode)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
 
   const item = useMemo(
-    () => (itemId ? (history.find((i) => i.id === itemId) ?? null) : null),
-    [history, itemId],
+    () =>
+      itemId
+        ? (history.find((i) => i.id === itemId) ?? vaultItems.find((i) => i.id === itemId) ?? null)
+        : null,
+    [history, vaultItems, itemId],
   )
 
   const [actions, setActions] = useState<SmartActionPreview[]>([])
   const [loading, setLoading] = useState(false)
   const [activeIdx, setActiveIdx] = useState(0)
+  const [pendingScriptConfirm, setPendingScriptConfirm] = useState<{
+    action: SmartActionPreview
+    pasteAfter: boolean
+  } | null>(null)
 
   useEffect(() => {
+    setPendingScriptConfirm(null)
     if (!item || !isTauriRuntime()) {
       setActions([])
       return
@@ -60,8 +69,17 @@ const SmartActionMenu: React.FC = () => {
     }
   }, [item])
 
+  useEffect(() => {
+    setPendingScriptConfirm(null)
+  }, [activeIdx])
+
   const execute = async (action: SmartActionPreview, pasteAfter: boolean) => {
     if (!item || !isTauriRuntime()) return
+    if (action.id.startsWith('script:') && pendingScriptConfirm?.action.id !== action.id) {
+      setPendingScriptConfirm({ action, pasteAfter })
+      return
+    }
+    setPendingScriptConfirm(null)
     try {
       const res = await clipmasterAPI.runSmartAction({
         itemId: item.id,
@@ -78,7 +96,17 @@ const SmartActionMenu: React.FC = () => {
   useEffect(() => {
     if (!item) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Tab') {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (pendingScriptConfirm) {
+          setPendingScriptConfirm(null)
+        } else {
+          setSmartActionItemId(null)
+        }
+        return
+      }
+      if (e.key === 'Tab') {
         e.preventDefault()
         e.stopPropagation()
         setSmartActionItemId(null)
@@ -96,6 +124,10 @@ const SmartActionMenu: React.FC = () => {
       } else if (e.key === 'Enter') {
         e.preventDefault()
         e.stopPropagation()
+        if (pendingScriptConfirm) {
+          void execute(pendingScriptConfirm.action, pendingScriptConfirm.pasteAfter)
+          return
+        }
         const target = actions[activeIdx]
         if (target) {
           void execute(target, viewMode === 'quick' && !e.shiftKey)
@@ -104,7 +136,7 @@ const SmartActionMenu: React.FC = () => {
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [actions, activeIdx, item, setSmartActionItemId, viewMode])
+  }, [actions, activeIdx, item, pendingScriptConfirm, setSmartActionItemId, viewMode])
 
   if (!item) return null
   const activeAction = actions[activeIdx] ?? null
@@ -204,10 +236,45 @@ const SmartActionMenu: React.FC = () => {
             )}
           </div>
 
-          <div className="sm:w-[46%] flex flex-col min-h-[180px] bg-surface/50 p-3">
-            <div className="text-[11px] font-semibold text-muted-foreground mb-2">
-              {tx('实时输出预览（本地 Rust 计算）', 'Live Preview (Local Rust)')}
+          <div className="sm:w-[46%] flex flex-col min-h-[180px] bg-surface/50 p-3 space-y-2">
+            <div className="text-[11px] font-semibold text-muted-foreground">
+              {pendingScriptConfirm
+                ? tx('确认执行本地脚本', 'Confirm Local Script Execution')
+                : tx('实时输出预览（本地 Rust 计算）', 'Live Preview (Local Rust)')}
             </div>
+            {pendingScriptConfirm && (
+              <div className="rounded-lg border border-warning/40 bg-warning/10 p-2.5 space-y-2 text-[11.5px]">
+                <div className="font-medium text-warning">
+                  {tx(
+                    '即将直接运行以下本地命令（无 Shell）：',
+                    'About to execute this local command directly (no shell):',
+                  )}
+                </div>
+                <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-foreground">
+                  {pendingScriptConfirm.action.preview}
+                </pre>
+                <div className="flex items-center justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setPendingScriptConfirm(null)}
+                  >
+                    {tx('取消', 'Cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    onClick={() =>
+                      void execute(pendingScriptConfirm.action, pendingScriptConfirm.pasteAfter)
+                    }
+                  >
+                    {tx('确认运行脚本', 'Confirm & Run')}
+                  </Button>
+                </div>
+              </div>
+            )}
             <div className="flex-1 overflow-auto rounded-lg border border-border bg-background/70 p-2.5 selectable-text">
               <pre className="text-[11.5px] font-mono leading-relaxed whitespace-pre-wrap break-all text-foreground">
                 {activeAction?.preview ||

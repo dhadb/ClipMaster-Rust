@@ -18,17 +18,10 @@ use crate::models::{
     CLIPBOARD_TYPES, MAX_COPY_TIMESTAMPS, MAX_TEXT_BYTES,
 };
 use crate::storage::db::compute_dedupe_hash;
-use crate::storage::encrypted_backup::{
-    decrypt_with_passphrase, encrypt_with_passphrase, pbkdf2_hmac_sha256,
-};
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
-use rand::RngCore;
+use crate::storage::encrypted_backup::{decrypt_with_passphrase, encrypt_with_passphrase};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -146,71 +139,6 @@ pub fn delete_sync_device_snapshot(
             .map_err(|e| format!("Failed to remove device snapshot: {e}"))?;
     }
     Ok(())
-}
-
-fn load_or_create_blob_salt(blobs_dir: &Path) -> Result<[u8; 16], String> {
-    std::fs::create_dir_all(blobs_dir)
-        .map_err(|e| format!("Failed to create sync blobs directory: {e}"))?;
-    let salt_path = blobs_dir.join("blob.salt");
-    if let Ok(existing) = std::fs::read(&salt_path) {
-        if existing.len() == 16 {
-            let mut s = [0u8; 16];
-            s.copy_from_slice(&existing);
-            return Ok(s);
-        }
-    }
-    let mut salt = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut salt);
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&salt_path)
-    {
-        Ok(mut f) => {
-            f.write_all(&salt)
-                .map_err(|e| format!("Failed to write blob.salt: {e}"))?;
-            Ok(salt)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let existing = std::fs::read(&salt_path)
-                .map_err(|err| format!("Failed to read blob.salt: {err}"))?;
-            if existing.len() != 16 {
-                return Err("Corrupted blob.salt in sync directory".to_string());
-            }
-            let mut s = [0u8; 16];
-            s.copy_from_slice(&existing);
-            Ok(s)
-        }
-        Err(e) => Err(format!("Failed to create blob.salt: {e}")),
-    }
-}
-
-fn encrypt_blob(key: &[u8], plain: &[u8]) -> Result<Vec<u8>, String> {
-    let mut nonce_bytes = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
-    let cipher =
-        Aes256Gcm::new_from_slice(key).map_err(|_| "Invalid blob cipher key".to_string())?;
-    let ct = cipher
-        .encrypt(&Nonce::from(nonce_bytes), plain)
-        .map_err(|_| "Blob encryption failed".to_string())?;
-    let mut out = Vec::with_capacity(5 + 12 + ct.len());
-    out.extend_from_slice(BLOB_MAGIC);
-    out.extend_from_slice(&nonce_bytes);
-    out.extend_from_slice(&ct);
-    Ok(out)
-}
-
-fn decrypt_blob(key: &[u8], raw: &[u8]) -> Result<Vec<u8>, String> {
-    if raw.len() < 17 + 16 || &raw[..5] != BLOB_MAGIC {
-        return Err("Invalid encrypted blob header".to_string());
-    }
-    let mut nonce_bytes = [0u8; 12];
-    nonce_bytes.copy_from_slice(&raw[5..17]);
-    let cipher =
-        Aes256Gcm::new_from_slice(key).map_err(|_| "Invalid blob cipher key".to_string())?;
-    cipher
-        .decrypt(&Nonce::from(nonce_bytes), &raw[17..])
-        .map_err(|_| "Failed to decrypt image blob".to_string())
 }
 
 fn cleanup_orphan_blobs(blobs_dir: &Path, referenced: &HashSet<String>, now_ms: i64) {
@@ -459,7 +387,6 @@ fn export_favorite_image_blobs(
     cfg: &SyncCycleConfig<'_>,
     items: &[ClipboardItem],
     blobs_dir: &Path,
-    blob_key: &[u8],
 ) -> (HashMap<String, String>, HashSet<String>) {
     let mut map = HashMap::new();
     let mut kept_item_hashes = HashSet::new();
@@ -483,10 +410,13 @@ fn export_favorite_image_blobs(
         let digest = sha256_hex(&png);
         let blob_path = blobs_dir.join(format!("{digest}.cmblob"));
         if !blob_path.exists() {
-            if let Ok(enc) = encrypt_blob(blob_key, &png) {
-                let tmp = blobs_dir.join(format!("{digest}.cmblob.tmp"));
-                if std::fs::write(&tmp, &enc).is_ok() {
-                    let _ = std::fs::rename(&tmp, &blob_path);
+            if let Ok(enc) =
+                encrypt_with_passphrase(BLOB_MAGIC, &png, cfg.passphrase, cfg.iterations)
+            {
+                let tmp = blobs_dir.join(format!("{digest}.{}.cmblob.tmp", cfg.device_id));
+                if std::fs::write(&tmp, &enc).is_ok() && std::fs::rename(&tmp, &blob_path).is_err()
+                {
+                    let _ = std::fs::remove_file(&tmp);
                 }
             }
         }
@@ -510,9 +440,9 @@ pub fn write_local_device_snapshot(
     let blobs_dir = cfg.sync_dir.join("blobs");
     let (image_blob_hashes, allowed_img_hashes) =
         if cfg.sync_favorite_images && cfg.images.is_some() {
-            let salt = load_or_create_blob_salt(&blobs_dir)?;
-            let key = pbkdf2_hmac_sha256(cfg.passphrase.as_bytes(), &salt, cfg.iterations, 32);
-            export_favorite_image_blobs(cfg, items, &blobs_dir, &key[..])
+            std::fs::create_dir_all(&blobs_dir)
+                .map_err(|e| format!("Failed to create sync blobs directory: {e}"))?;
+            export_favorite_image_blobs(cfg, items, &blobs_dir)
         } else {
             (HashMap::new(), HashSet::new())
         };
@@ -569,7 +499,6 @@ pub fn run_folder_sync_cycle(
 
     let own_name = device_snapshot_filename(cfg.device_id);
     let blobs_dir = cfg.sync_dir.join("blobs");
-    let mut cached_blob_key: Option<zeroize::Zeroizing<Vec<u8>>> = None;
     let mut referenced_blobs: HashSet<String> = HashSet::new();
     let local_existing_hashes: HashSet<String> = local_history
         .iter()
@@ -653,27 +582,15 @@ pub fn run_folder_sync_cycle(
                     if !is_valid_sha256_hex(blob_hash) {
                         continue;
                     }
-                    if cached_blob_key.is_none() {
-                        if let Ok(salt) = load_or_create_blob_salt(&blobs_dir) {
-                            cached_blob_key = Some(pbkdf2_hmac_sha256(
-                                cfg.passphrase.as_bytes(),
-                                &salt,
-                                cfg.iterations,
-                                32,
-                            ));
-                        }
-                    }
-                    let Some(ref key) = cached_blob_key else {
-                        continue;
-                    };
                     let blob_path = blobs_dir.join(format!("{blob_hash}.cmblob"));
                     let Ok(raw) = std::fs::read(&blob_path) else {
                         continue;
                     };
-                    if raw.len() > MAX_SYNC_BLOB_BYTES + 64 {
+                    if raw.len() > MAX_SYNC_BLOB_BYTES + 128 {
                         continue;
                     }
-                    let Ok(plain) = decrypt_blob(&key[..], &raw) else {
+                    let Ok(plain) = decrypt_with_passphrase(BLOB_MAGIC, &raw, cfg.passphrase)
+                    else {
                         continue;
                     };
                     if sha256_hex(&plain) != *blob_hash {
@@ -707,6 +624,9 @@ pub fn run_folder_sync_cycle(
     let mut merged_history: Vec<ClipboardItem> = deduped
         .into_iter()
         .filter(|item| {
+            if item.vault {
+                return true;
+            }
             let h = compute_dedupe_hash(item);
             match merged_tombstones.get(&h) {
                 Some(&deleted_at) => item.timestamp > deleted_at,
@@ -714,10 +634,12 @@ pub fn run_folder_sync_cycle(
             }
         })
         .map(|mut item| {
-            let h = compute_dedupe_hash(&item);
-            if let Some(flag) = merged_flag_updates.get(&h) {
-                item.pinned = flag.pinned;
-                item.favorited = flag.favorited;
+            if !item.vault {
+                let h = compute_dedupe_hash(&item);
+                if let Some(flag) = merged_flag_updates.get(&h) {
+                    item.pinned = flag.pinned;
+                    item.favorited = flag.favorited;
+                }
             }
             item
         })
@@ -1212,5 +1134,66 @@ mod tests {
         assert_eq!(list_sync_devices(&sync_dir, "devA").len(), 1);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn vault_items_are_immune_to_remote_tombstones_and_flag_updates() {
+        let dir = std::env::temp_dir().join(format!("cm-sync-vault-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pass = "vault-immunity-secret";
+
+        let mut local_vault = mk("v1", "shared secret note", 1000, true);
+        local_vault.vault = true;
+        let h = compute_dedupe_hash(&local_vault);
+
+        let mut peer_tombs = HashMap::new();
+        peer_tombs.insert(h.clone(), 9000);
+        let mut peer_flags = HashMap::new();
+        peer_flags.insert(
+            h,
+            SyncFlagState {
+                pinned: true,
+                favorited: false,
+                updated_at: 9000,
+            },
+        );
+        let peer_snap = DeviceSyncSnapshot {
+            version: 1,
+            device_id: "peer".to_string(),
+            updated_at: 9000,
+            items: Vec::new(),
+            tombstones: peer_tombs,
+            flag_updates: peer_flags,
+            image_blob_hashes: HashMap::new(),
+        };
+        let enc = encrypt_with_passphrase(
+            SYNC_MAGIC,
+            &serde_json::to_vec(&peer_snap).unwrap(),
+            pass,
+            10_000,
+        )
+        .unwrap();
+        std::fs::write(dir.join(device_snapshot_filename("peer")), enc).unwrap();
+
+        let cfg = SyncCycleConfig {
+            sync_dir: &dir,
+            device_id: "local",
+            scope: "all-text",
+            passphrase: pass,
+            iterations: 10_000,
+            now_ms: 9500,
+            last_written_fingerprint: None,
+            sync_favorite_images: false,
+            max_sync_image_kb: 1024,
+            images: None,
+        };
+        let out =
+            run_folder_sync_cycle(&cfg, &[local_vault], &HashMap::new(), &HashMap::new()).unwrap();
+        assert_eq!(out.merged_history.len(), 1);
+        assert!(out.merged_history[0].vault);
+        assert!(out.merged_history[0].favorited);
+        assert!(!out.merged_history[0].pinned);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

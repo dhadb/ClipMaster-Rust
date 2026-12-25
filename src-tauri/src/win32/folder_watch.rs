@@ -86,6 +86,16 @@ impl FolderWatcherHandle {
             let join = std::thread::Builder::new()
                 .name("clipmaster-cmsync-watcher".to_string())
                 .spawn(move || {
+                    unsafe fn cancel_and_wait(
+                        dir_h: windows::Win32::Foundation::HANDLE,
+                        overlapped: &OVERLAPPED,
+                    ) {
+                        if CancelIoEx(dir_h, Some(overlapped)).is_ok() {
+                            let mut transferred = 0u32;
+                            let _ = GetOverlappedResult(dir_h, overlapped, &mut transferred, true);
+                        }
+                    }
+
                     let dir_h = dir_bg.raw();
                     let io_h = io_bg.raw();
                     let stop_h = stop_bg.raw();
@@ -93,6 +103,7 @@ impl FolderWatcherHandle {
                     let filter = FILE_NOTIFY_CHANGE_FILE_NAME
                         | FILE_NOTIFY_CHANGE_LAST_WRITE
                         | FILE_NOTIFY_CHANGE_SIZE;
+                    let mut first_dirty: Option<Instant> = None;
                     let mut pending_fire: Option<Instant> = None;
 
                     while !stop_flag_bg.load(Ordering::SeqCst) {
@@ -124,9 +135,10 @@ impl FolderWatcherHandle {
                                 Some(deadline) => {
                                     let now = Instant::now();
                                     if now >= deadline {
+                                        first_dirty = None;
                                         pending_fire = None;
                                         on_change();
-                                        u32::MAX
+                                        1000
                                     } else {
                                         deadline.duration_since(now).as_millis().clamp(1, 500)
                                             as u32
@@ -138,34 +150,32 @@ impl FolderWatcherHandle {
                             let status =
                                 unsafe { WaitForMultipleObjects(&handles, false, wait_ms) };
                             if status == WAIT_OBJECT_0 {
-                                unsafe {
-                                    let _ = CancelIoEx(dir_h, Some(&overlapped));
-                                }
+                                unsafe { cancel_and_wait(dir_h, &overlapped) };
                                 break;
                             } else if status.0 == WAIT_OBJECT_0.0 + 1 {
                                 let mut transferred = 0u32;
                                 let _ = unsafe {
                                     GetOverlappedResult(dir_h, &overlapped, &mut transferred, false)
                                 };
-                                pending_fire = Some(Instant::now() + Duration::from_millis(500));
+                                let now = Instant::now();
+                                let first = *first_dirty.get_or_insert(now);
+                                let cap = first + Duration::from_millis(2000);
+                                pending_fire = Some((now + Duration::from_millis(500)).min(cap));
                                 break;
                             } else if status == WAIT_TIMEOUT {
                                 if let Some(deadline) = pending_fire {
                                     if Instant::now() >= deadline {
+                                        first_dirty = None;
                                         pending_fire = None;
                                         on_change();
                                     }
                                 }
                                 if stop_flag_bg.load(Ordering::SeqCst) {
-                                    unsafe {
-                                        let _ = CancelIoEx(dir_h, Some(&overlapped));
-                                    }
+                                    unsafe { cancel_and_wait(dir_h, &overlapped) };
                                     break;
                                 }
                             } else {
-                                unsafe {
-                                    let _ = CancelIoEx(dir_h, Some(&overlapped));
-                                }
+                                unsafe { cancel_and_wait(dir_h, &overlapped) };
                                 break;
                             }
                         }

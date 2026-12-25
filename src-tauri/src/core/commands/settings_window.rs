@@ -110,7 +110,7 @@ pub fn update_settings(
 
     let _ = app.emit("settings-updated", &next);
     if retention_changed {
-        let delta = crate::models::HistoryDelta::reset(&state.get_history());
+        let delta = crate::models::HistoryDelta::reset(&state.get_public_history());
         let _ = app.emit("history-delta", &delta);
     }
     Ok(next)
@@ -224,10 +224,21 @@ pub fn is_allowed_reveal_path(
 
 #[tauri::command]
 pub fn show_file_in_folder(state: State<'_, Arc<AppState>>, file_path: String) -> bool {
+    if state.is_full_app_locked() {
+        return false;
+    }
     let trimmed = file_path.trim();
     let updates_dir = state.data_dir.join("updates");
-    let allowed =
-        is_allowed_reveal_path(trimmed, &state.history.read(), &state.images, &updates_dir);
+    let allowed = if state.is_vault_accessible() {
+        is_allowed_reveal_path(trimmed, &state.history.read(), &state.images, &updates_dir)
+    } else {
+        is_allowed_reveal_path(
+            trimmed,
+            &state.get_public_history(),
+            &state.images,
+            &updates_dir,
+        )
+    };
     if !allowed {
         return false;
     }
@@ -503,8 +514,11 @@ pub fn clear_system_clipboard_now(
 }
 
 #[tauri::command]
-pub fn get_app_lock_status(state: State<'_, Arc<AppState>>) -> AppLockStatus {
-    state.get_app_lock_status()
+pub async fn get_app_lock_status(state: State<'_, Arc<AppState>>) -> Result<AppLockStatus, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || st.get_app_lock_status())
+        .await
+        .map_err(|e| format!("Failed to read app lock status: {e}"))
 }
 
 #[tauri::command]

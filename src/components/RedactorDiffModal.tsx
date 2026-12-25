@@ -71,6 +71,7 @@ const RedactorDiffModal: React.FC = () => {
   const itemId = useClipboardStore((s) => s.redactorModalItemId)
   const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
   const history = useClipboardStore((s) => s.history)
+  const vaultItems = useClipboardStore((s) => s.vaultItems)
   const itemDetails = useClipboardStore((s) => s.itemDetails)
   const ensureItemDetail = useClipboardStore((s) => s.ensureItemDetail)
   const defaultRules = useClipboardStore((s) => s.settings.redactorRules)
@@ -79,8 +80,11 @@ const RedactorDiffModal: React.FC = () => {
   const tx = useTx()
 
   const summaryItem = useMemo(
-    () => (itemId ? (history.find((i) => i.id === itemId) ?? null) : null),
-    [history, itemId],
+    () =>
+      itemId
+        ? (history.find((i) => i.id === itemId) ?? vaultItems.find((i) => i.id === itemId) ?? null)
+        : null,
+    [history, vaultItems, itemId],
   )
   const item = summaryItem ? (itemDetails[summaryItem.id] ?? summaryItem) : null
   const sourceText = item ? (item.type === 'image' ? item.ocrText || '' : item.content) : ''

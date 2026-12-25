@@ -39,8 +39,9 @@ mod win_impl {
     use std::ffi::c_void;
     use windows::core::{implement, HRESULT, PCWSTR};
     use windows::Win32::Foundation::{
-        BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_DVASPECT,
-        DV_E_FORMATETC, DV_E_TYMED, E_NOTIMPL, E_POINTER, HANDLE, HGLOBAL, POINT, S_OK,
+        GlobalFree, BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+        DV_E_DVASPECT, DV_E_FORMATETC, DV_E_TYMED, E_NOTIMPL, E_POINTER, HANDLE, HGLOBAL, POINT,
+        S_OK,
     };
     use windows::Win32::System::Com::{
         IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DATADIR_GET,
@@ -90,6 +91,7 @@ mod win_impl {
             GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|_| HRESULT(0x8007000E_u32 as i32))?;
         let ptr = GlobalLock(hg);
         if ptr.is_null() {
+            let _ = GlobalFree(hg);
             return Err(HRESULT(0x8007000E_u32 as i32));
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
