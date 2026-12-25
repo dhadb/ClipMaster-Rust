@@ -9,6 +9,28 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-25
+
+### Added / 新增
+- 支持识别 Windows 密码管理器剪贴板隐私标记并在读取正文前跳过；支持 `CF_HDROP` 原生文件列表复制（附纯文本回退）。
+  Honour Windows password-manager privacy clipboard markers before reading payload bytes; support `CF_HDROP` file-list copy with plain-text fallback.
+- 新增多显示器混合 DPI 感知的快捷粘贴窗口定位模式、可视化快捷键录制器及纯文本粘贴/暂停监控可选全局热键。
+  Add multi-monitor mixed-DPI quick-paste window positioning modes, an interactive hotkey recorder, and optional plain-paste / pause-toggle global hotkeys.
+- 新增条目自定义标题（支持 `has:title` 搜索）、交互式动态模板弹窗（`{{input:...}}` / `{{choice:...}}`）与自定义脱敏正则规则（Rust `regex` 校验与数量/长度上限）。
+  Add custom item titles (`has:title` search), interactive dynamic template prompts (`{{input:...}}` / `{{choice:...}}`), and custom redaction regex rules (validated with Rust `regex` plus length/rule caps).
+- 新增截图 OCR 敏感区域检测与非破坏式马赛克/模糊/遮挡脱敏弹窗、口令加密 `.cmbackup` 备份恢复（PBKDF2-HMAC-SHA256 + AES-256-GCM），以及真便携模式（`--portable` / `portable.flag` / `clipmaster-portable.flag` 隔离数据、日志与 WebView2 目录）。
+  Add screenshot OCR sensitive-region detection with non-destructive mosaic/blur/solid masking, passphrase-encrypted `.cmbackup` export/import (PBKDF2-HMAC-SHA256 + AES-256-GCM), and true portable mode (`--portable` / flag files isolating data, logs and WebView2 data).
+- 新增零云端加密文件夹同步（`.cmsync`，支持 DPAPI 密钥存储、LWW 置顶/收藏/墓碑收敛与稳态免重写）及零依赖虚拟化剪贴板列表（移除 300 条显示上限）。
+  Add zero-cloud encrypted folder sync (`.cmsync` with DPAPI key storage, LWW pin/favorite/tombstone convergence and steady-state skip) and a zero-dependency virtualized clipboard list removing the 300-item cap.
+
+### Changed / 变更
+- 收紧文件定位路径白名单并校验目标存在；瘦身列表 IPC 摘要并按需拉取详情；补全后端错误与事件的中英文国际化。
+  Tighten reveal-path allowlist with existence check, slim list IPC summaries with on-demand detail fetching, and complete backend/event bilingual i18n.
+
+### CI / 构建
+- 发布工作流接入可选 Authenticode 代码签名（含 `always()` 证书清理）、Scoop/Winget 清单生成、正式发布后的 Winget 自动提交任务，并新增签名与分发文档。
+  Wire optional Authenticode signing (with guaranteed PFX cleanup), Scoop/Winget manifest generation, a published-release Winget submission job, and signing/distribution docs.
+
 ## [2.1.3] - 2026-12-25
 
 ### Added / 新增
@@ -83,7 +105,8 @@ All notable changes to this project are documented here. The format is based on
 - ClipMaster Rust 首个版本：Rust + Tauri v2 + Win32 原生 API + SQLite WAL 加密引擎的本地优先剪贴板管理器。
   Initial release of ClipMaster Rust: a local-first clipboard manager built with Rust + Tauri v2, native Win32 APIs and an encrypted SQLite WAL engine.
 
-[Unreleased]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.3...HEAD
+[Unreleased]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.3...v2.2.0
 [2.1.3]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/dhadb/ClipMaster-Rust/compare/v2.1.0...v2.1.1

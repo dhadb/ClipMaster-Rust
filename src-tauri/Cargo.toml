@@ -1,6 +1,6 @@
 [package]
 name = "clipmaster-rust"
-version = "2.1.3"
+version = "2.2.0"
 description = "Lightweight Rust + Tauri v2 Windows local-first privacy clipboard manager"
 authors = ["ClipMaster Team"]
 license = "MIT"
