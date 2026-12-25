@@ -234,11 +234,8 @@ pub fn register_app_hotkeys(app: &AppHandle, settings: &Settings) -> HotkeyStatu
             .on_shortcut(clear_hk.as_str(), move |_app, _shortcut, event| {
                 if event.state == ShortcutState::Pressed {
                     if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
-                        let history = st.clear_history(false);
-                        let _ = app_handle.emit(
-                            "history-updated",
-                            crate::core::state::summarize_history(&history),
-                        );
+                        let delta = st.clear_history(false);
+                        let _ = app_handle.emit("history-delta", &delta);
                     }
                 }
             })
@@ -551,6 +548,7 @@ fn install_panic_hook(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    updater::cleanup_stale_portable_old_exe();
     let (boot_data_dir, boot_portable) = crate::core::state::resolve_data_dir();
     if boot_portable && std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
         let wv2_dir = boot_data_dir.join("webview2");
@@ -621,8 +619,8 @@ pub fn run() {
             let ocr_handle = handle.clone();
             let ocr_state = state.clone();
             let ocr_worker = OcrWorker::start(Arc::new(move |item_id, text| {
-                if ocr_state.set_item_ocr(&item_id, text) {
-                    let _ = ocr_handle.emit("history-updated", ocr_state.get_history_summaries());
+                if let Some(delta) = ocr_state.set_item_ocr(&item_id, text) {
+                    let _ = ocr_handle.emit("history-delta", &delta);
                 }
             }));
             state.attach_ocr_worker(ocr_worker);
@@ -691,9 +689,9 @@ pub fn run() {
             let clip_handle = handle.clone();
             let clip_state = state.clone();
             start_clipboard_listener(Arc::new(move || {
-                let (hist_changed, priv_changed) = clip_state.handle_clipboard_update();
-                if hist_changed {
-                    let _ = clip_handle.emit("history-updated", clip_state.get_history_summaries());
+                let (hist_delta, priv_changed) = clip_state.handle_clipboard_update();
+                if let Some(delta) = hist_delta {
+                    let _ = clip_handle.emit("history-delta", &delta);
                 }
                 if priv_changed {
                     let _ = clip_handle.emit("privacy-updated", clip_state.get_privacy_state());
@@ -728,8 +726,8 @@ pub fn run() {
                 .name("clipmaster-folder-sync".to_string())
                 .spawn(move || loop {
                     std::thread::sleep(std::time::Duration::from_secs(5));
-                    if let Some(summaries) = sync_state.run_folder_sync_if_due() {
-                        let _ = sync_handle.emit("history-updated", &summaries);
+                    if let Some(delta) = sync_state.run_folder_sync_if_due() {
+                        let _ = sync_handle.emit("history-delta", &delta);
                     }
                 })
                 .ok();
@@ -784,73 +782,74 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::get_history,
-            commands::get_item_detail,
-            commands::get_settings,
-            commands::get_privacy_state,
-            commands::get_app_version,
-            commands::check_update,
-            commands::download_update,
-            commands::launch_installer,
-            commands::get_data_security_status,
-            commands::get_storage_health,
-            commands::get_hotkey_status,
-            commands::update_settings,
-            commands::apply_hotkey_preset,
-            commands::copy_to_clipboard,
-            commands::create_item,
-            commands::update_item,
-            commands::update_item_tags,
-            commands::toggle_pin,
-            commands::toggle_favorite,
-            commands::batch_update_items,
-            commands::delete_item,
-            commands::delete_items,
-            commands::restore_items,
-            commands::clear_history,
-            commands::clear_all_history,
-            commands::export_backup_json,
-            commands::import_history,
-            commands::pause_monitoring,
-            commands::resume_monitoring,
-            commands::get_image_data_url,
-            commands::get_image_info,
-            commands::save_image_as,
-            commands::cleanup_image_cache,
-            commands::inspect_legacy_electron_data,
-            commands::import_legacy_electron_data,
-            commands::open_external_url,
-            commands::show_file_in_folder,
-            commands::set_window_mode,
-            commands::minimize_window,
-            commands::close_window,
-            commands::toggle_maximize,
-            commands::get_ocr_status,
-            commands::run_ocr_for_item,
-            commands::backfill_image_ocr,
-            commands::preview_redaction,
-            commands::copy_redacted,
-            commands::get_active_target,
-            commands::get_smart_actions,
-            commands::run_smart_action,
-            commands::render_template_preview,
-            commands::get_paste_queue_state,
-            commands::start_paste_queue,
-            commands::advance_paste_queue,
-            commands::step_back_paste_queue,
-            commands::stop_paste_queue,
-            commands::get_log_dir,
-            commands::open_log_dir,
-            commands::export_diagnostics,
-            commands::validate_regex,
-            commands::detect_image_sensitive_regions,
-            commands::apply_image_redaction,
-            commands::export_encrypted_backup,
-            commands::import_encrypted_backup,
-            commands::get_sync_status,
-            commands::configure_folder_sync,
-            commands::run_folder_sync,
-            commands::disable_folder_sync,
+            commands::history::get_history,
+            commands::history::get_item_detail,
+            commands::history::search_history_ids,
+            commands::settings_window::get_settings,
+            commands::settings_window::get_privacy_state,
+            commands::settings_window::get_app_version,
+            commands::updater::check_update,
+            commands::updater::download_update,
+            commands::updater::launch_installer,
+            commands::settings_window::get_data_security_status,
+            commands::settings_window::get_storage_health,
+            commands::settings_window::get_hotkey_status,
+            commands::settings_window::update_settings,
+            commands::settings_window::apply_hotkey_preset,
+            commands::history::copy_to_clipboard,
+            commands::history::create_item,
+            commands::history::update_item,
+            commands::history::update_item_tags,
+            commands::history::toggle_pin,
+            commands::history::toggle_favorite,
+            commands::history::batch_update_items,
+            commands::history::delete_item,
+            commands::history::delete_items,
+            commands::history::restore_items,
+            commands::history::clear_history,
+            commands::history::clear_all_history,
+            commands::backup_sync::export_backup_json,
+            commands::backup_sync::import_history,
+            commands::settings_window::pause_monitoring,
+            commands::settings_window::resume_monitoring,
+            commands::images_ocr::get_image_data_url,
+            commands::images_ocr::get_image_info,
+            commands::images_ocr::save_image_as,
+            commands::images_ocr::cleanup_image_cache,
+            commands::backup_sync::inspect_legacy_electron_data,
+            commands::backup_sync::import_legacy_electron_data,
+            commands::settings_window::open_external_url,
+            commands::settings_window::show_file_in_folder,
+            commands::settings_window::set_window_mode,
+            commands::settings_window::minimize_window,
+            commands::settings_window::close_window,
+            commands::settings_window::toggle_maximize,
+            commands::images_ocr::get_ocr_status,
+            commands::images_ocr::run_ocr_for_item,
+            commands::images_ocr::backfill_image_ocr,
+            commands::redactor_actions::preview_redaction,
+            commands::redactor_actions::copy_redacted,
+            commands::settings_window::get_active_target,
+            commands::redactor_actions::get_smart_actions,
+            commands::redactor_actions::run_smart_action,
+            commands::redactor_actions::render_template_preview,
+            commands::paste_queue::get_paste_queue_state,
+            commands::paste_queue::start_paste_queue,
+            commands::paste_queue::advance_paste_queue,
+            commands::paste_queue::step_back_paste_queue,
+            commands::paste_queue::stop_paste_queue,
+            commands::settings_window::get_log_dir,
+            commands::settings_window::open_log_dir,
+            commands::settings_window::export_diagnostics,
+            commands::settings_window::validate_regex,
+            commands::images_ocr::detect_image_sensitive_regions,
+            commands::images_ocr::apply_image_redaction,
+            commands::backup_sync::export_encrypted_backup,
+            commands::backup_sync::import_encrypted_backup,
+            commands::backup_sync::get_sync_status,
+            commands::backup_sync::configure_folder_sync,
+            commands::backup_sync::run_folder_sync,
+            commands::backup_sync::disable_folder_sync,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipMaster Rust");

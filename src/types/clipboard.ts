@@ -47,6 +47,18 @@ export interface ClipboardItem {
   files?: string[]
   tags?: string[]
   ocrText?: string
+  contentTruncated?: boolean
+  contentLength?: number
+  ocrTruncated?: boolean
+  hasTemplate?: boolean
+  hasInteractiveTemplate?: boolean
+}
+
+export interface HistoryDelta {
+  kind: 'upsert' | 'remove' | 'reset'
+  upserted: ClipboardItem[]
+  deletedIds: string[]
+  totalCount: number
 }
 
 export interface SavedFilter {
@@ -243,7 +255,7 @@ export interface LegacyImportOptions {
 }
 
 export interface LegacyImportResult {
-  history: ClipboardItem[]
+  delta: HistoryDelta
   settings: Settings
   importedItems: number
   importedImages: number
@@ -280,18 +292,18 @@ export interface ImageCacheCleanupResult {
 }
 
 export interface CreateItemResult {
-  history: ClipboardItem[]
+  delta: HistoryDelta
   itemId: string | null
   created: boolean
 }
 
 export interface DeleteItemsResult {
-  history: ClipboardItem[]
+  delta: HistoryDelta
   deleted: ClipboardItem[]
 }
 
 export interface ImportHistoryResult {
-  history: ClipboardItem[]
+  delta: HistoryDelta
   imported: number
 }
 
@@ -432,5 +444,5 @@ export interface ImageRedactionResult {
   copied: boolean
   pasted: boolean
   newItemId: string | null
-  history: ClipboardItem[]
+  delta: HistoryDelta
 }

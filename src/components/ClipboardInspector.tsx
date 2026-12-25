@@ -133,6 +133,8 @@ function getFileExt(path: string): string {
 
 const ClipboardInspector: React.FC = memo(() => {
   const history = useClipboardStore((s) => s.history)
+  const itemDetails = useClipboardStore((s) => s.itemDetails)
+  const ensureItemDetail = useClipboardStore((s) => s.ensureItemDetail)
   const selectedId = useClipboardStore((s) => s.selectedId)
   const copiedId = useClipboardStore((s) => s.copiedId)
   const themeSetting = useClipboardStore((s) => s.settings.theme)
@@ -155,9 +157,14 @@ const ClipboardInspector: React.FC = memo(() => {
   const { t, typeLabel, language } = useI18n()
   const tx = useTx()
 
-  const item = useMemo(
+  const summaryItem = useMemo(
     () => history.find((e) => e.id === selectedId) ?? null,
     [history, selectedId],
+  )
+  const detailLoaded = summaryItem ? Boolean(itemDetails[summaryItem.id]) : false
+  const item = summaryItem ? (itemDetails[summaryItem.id] ?? summaryItem) : null
+  const needsDetailLoad = Boolean(
+    summaryItem && summaryItem.contentTruncated && !detailLoaded && isTauriRuntime(),
   )
   const isLight = isLightTheme(
     resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches),
@@ -171,6 +178,16 @@ const ClipboardInspector: React.FC = memo(() => {
   const [mdMode, setMdMode] = useState<'raw' | 'preview'>('preview')
   const [imgInfo, setImgInfo] = useState<ImageInfoPayload | null>(null)
   const [flashFormat, setFlashFormat] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (
+      summaryItem &&
+      (summaryItem.contentTruncated || summaryItem.ocrTruncated) &&
+      !itemDetails[summaryItem.id]
+    ) {
+      void ensureItemDetail(summaryItem.id)
+    }
+  }, [summaryItem, itemDetails, ensureItemDetail])
 
   useEffect(() => {
     setEditing(false)
@@ -332,12 +349,20 @@ const ClipboardInspector: React.FC = memo(() => {
             </Button>
           </ActionTooltip>
           {item.type !== 'image' && item.type !== 'file-list' && (
-            <ActionTooltip label={t('inspector.editContent')}>
+            <ActionTooltip
+              label={
+                needsDetailLoad
+                  ? tx('正在加载全文…', 'Loading full text…')
+                  : t('inspector.editContent')
+              }
+            >
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
+                disabled={needsDetailLoad}
                 onClick={() => {
+                  if (needsDetailLoad) return
                   setDraftContent(item.content)
                   setEditing((v) => !v)
                 }}
@@ -947,7 +972,8 @@ const ClipboardInspector: React.FC = memo(() => {
             <div>
               <dt className="text-muted-foreground">{tx('字符 / 行数', 'Chars / Lines')}</dt>
               <dd className="mt-0.5 font-medium tabular-nums text-foreground">
-                {item.content.length} / {lineCount}
+                {detailLoaded ? item.content.length : (item.contentLength ?? item.content.length)} /{' '}
+                {lineCount}
               </dd>
             </div>
           )}

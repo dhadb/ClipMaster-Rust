@@ -20,16 +20,25 @@ const TemplatePromptModal: React.FC = () => {
   const pending = useClipboardStore((s) => s.pendingTemplatePrompt)
   const setPending = useClipboardStore((s) => s.setPendingTemplatePrompt)
   const history = useClipboardStore((s) => s.history)
+  const itemDetails = useClipboardStore((s) => s.itemDetails)
+  const ensureItemDetail = useClipboardStore((s) => s.ensureItemDetail)
   const viewMode = useClipboardStore((s) => s.viewMode)
   const copyItem = useClipboardStore((s) => s.copyItem)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
 
-  const item = useMemo(
+  const summaryItem = useMemo(
     () => (pending ? (history.find((i) => i.id === pending.itemId) ?? null) : null),
     [history, pending],
   )
+  const item = summaryItem ? (itemDetails[summaryItem.id] ?? summaryItem) : null
   const fields = useMemo(() => (item ? extractInteractiveTemplateFields(item.content) : []), [item])
+
+  useEffect(() => {
+    if (summaryItem && summaryItem.contentTruncated) {
+      void ensureItemDetail(summaryItem.id)
+    }
+  }, [summaryItem, ensureItemDetail])
 
   const itemId = item?.id ?? null
   const itemContent = item?.content ?? ''

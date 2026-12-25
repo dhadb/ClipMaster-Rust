@@ -145,18 +145,25 @@ describe('setHistory reconciles selection state', () => {
 })
 
 describe('store adopts backend retention & dedupe results (mocked IPC)', () => {
-  it('copyItem mirrors the backend-retained history (max-history prune reflected)', async () => {
+  it('copyItem applies incremental HistoryDelta (retention prune reflected)', async () => {
     useClipboardStore
       .getState()
       .setHistory([
         makeItem({ id: 'a', content: 'first entry' }),
         makeItem({ id: 'b', content: 'second entry' }),
       ])
-    // Backend applied retention (dropped 'a') and bumped the copy counter.
-    const retained = [
-      makeItem({ id: 'b', content: 'second entry', copyCount: 2, timestamp: Date.now() + 10 }),
-    ]
-    invokeMock.mockResolvedValueOnce(retained)
+    const updatedB = makeItem({
+      id: 'b',
+      content: 'second entry',
+      copyCount: 2,
+      timestamp: Date.now() + 10,
+    })
+    invokeMock.mockResolvedValueOnce({
+      kind: 'upsert',
+      upserted: [updatedB],
+      deletedIds: ['a'],
+      totalCount: 1,
+    })
 
     const ok = await useClipboardStore.getState().copyItem('b', { pasteAfterCopy: true })
 
@@ -166,15 +173,19 @@ describe('store adopts backend retention & dedupe results (mocked IPC)', () => {
       rawText: null,
       options: { pasteAfterCopy: true },
     })
-    // Store shows exactly what the backend kept — no phantom duplicate of 'a'.
     expect(useClipboardStore.getState().history.map((i) => i.id)).toEqual(['b'])
     expect(useClipboardStore.getState().copiedId).toBe('b')
   })
 
-  it('addItem reflects a backend dedupe (duplicate collapsed, not doubled)', async () => {
+  it('addItem reflects a backend dedupe via HistoryDelta', async () => {
     useClipboardStore.getState().setHistory([makeItem({ id: 'x', content: 'dup content' })])
     invokeMock.mockResolvedValueOnce({
-      history: [makeItem({ id: 'x', content: 'dup content', copyCount: 2 })],
+      delta: {
+        kind: 'upsert',
+        upserted: [makeItem({ id: 'x', content: 'dup content', copyCount: 2 })],
+        deletedIds: [],
+        totalCount: 1,
+      },
       itemId: 'x',
       created: false,
     })
@@ -195,11 +206,14 @@ describe('store adopts backend retention & dedupe results (mocked IPC)', () => {
     expect(useClipboardStore.getState().activeTab).toBe('history')
   })
 
-  it('deleteItems applies the backend history and reports the count', async () => {
+  it('deleteItems applies remove delta and reports the count', async () => {
     const keep = makeItem({ id: 'keep', content: 'keep me' })
     const doomed = makeItem({ id: 'gone', content: 'delete me' })
     useClipboardStore.getState().setHistory([keep, doomed])
-    invokeMock.mockResolvedValueOnce({ history: [keep], deleted: [doomed] })
+    invokeMock.mockResolvedValueOnce({
+      delta: { kind: 'remove', upserted: [], deletedIds: ['gone'], totalCount: 1 },
+      deleted: [doomed],
+    })
 
     const count = await useClipboardStore.getState().deleteItems(['gone'])
 
@@ -207,6 +221,38 @@ describe('store adopts backend retention & dedupe results (mocked IPC)', () => {
     expect(invokeMock).toHaveBeenCalledWith('delete_items', { ids: ['gone'] })
     expect(useClipboardStore.getState().lastDeleted.map((i) => i.id)).toEqual(['gone'])
     expect(useClipboardStore.getState().history.map((i) => i.id)).toEqual(['keep'])
+  })
+
+  it('ensureItemDetail fetches full truncated item and invalidates on delta upsert/reset', async () => {
+    const summary = makeItem({
+      id: 'long-1',
+      content: 'truncated prefix',
+      contentTruncated: true,
+      contentLength: 5000,
+      timestamp: 1000,
+      copyCount: 1,
+    })
+    const full = { ...summary, content: 'full untruncated body', contentTruncated: false }
+    useClipboardStore.getState().setHistory([summary])
+    invokeMock.mockResolvedValueOnce(full)
+
+    const first = await useClipboardStore.getState().ensureItemDetail('long-1')
+    expect(first?.content).toBe('full untruncated body')
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+
+    // Subsequent call hits cache.
+    const cached = await useClipboardStore.getState().ensureItemDetail('long-1')
+    expect(cached?.content).toBe('full untruncated body')
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+
+    // Delta upsert invalidates cached detail.
+    useClipboardStore.getState().applyHistoryDelta({
+      kind: 'upsert',
+      upserted: [{ ...summary, timestamp: 2000, copyCount: 2 }],
+      deletedIds: [],
+      totalCount: 1,
+    })
+    expect(useClipboardStore.getState().itemDetails['long-1']).toBeUndefined()
   })
 })
 

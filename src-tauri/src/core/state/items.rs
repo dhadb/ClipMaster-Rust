@@ -1,0 +1,392 @@
+use super::*;
+
+impl AppState {
+    pub fn create_item(&self, draft: ClipboardItemDraft) -> Result<CreateItemResult, String> {
+        if draft.content.trim().is_empty() {
+            let total = self.history.read().len();
+            return Ok(CreateItemResult {
+                delta: HistoryDelta::upsert(Vec::new(), Vec::new(), total),
+                item_id: None,
+                created: false,
+            });
+        }
+        if draft.content.len() > MAX_TEXT_BYTES {
+            return Err("Clipboard item is too large".to_string());
+        }
+        let tags = normalize_tags(&draft.tags);
+        let title = normalize_title(draft.title.as_deref());
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut list = self.history.read().clone();
+        let existing_idx = list
+            .iter()
+            .position(|i| i.item_type != "image" && i.content == draft.content);
+
+        let (item_id, created) = if let Some(idx) = existing_idx {
+            let mut item = list.remove(idx);
+            record_item_copy(&mut item, now);
+            let mut merged_tags = item.tags.clone();
+            merged_tags.extend(tags);
+            item.tags = normalize_tags(&merged_tags);
+            if title.is_some() {
+                item.title = title;
+            }
+            item.pinned = item.pinned || draft.pinned;
+            item.favorited = item.favorited || draft.favorited;
+            let id = item.id.clone();
+            list.insert(0, item);
+            (id, false)
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            let item = ClipboardItem {
+                id: id.clone(),
+                title,
+                item_type: classify_content(&draft.content).to_string(),
+                content: draft.content,
+                html: None,
+                rtf: None,
+                has_html: false,
+                has_rtf: false,
+                timestamp: now,
+                pinned: draft.pinned,
+                favorited: draft.favorited,
+                copy_count: 1,
+                first_timestamp: now,
+                copy_timestamps: vec![now],
+                workspace: None,
+                workspace_manual: false,
+                source_application: Some("ClipMaster".to_string()),
+                image_path: None,
+                files: None,
+                tags,
+                ocr_text: None,
+                content_truncated: false,
+                content_length: 0,
+                ocr_truncated: false,
+                has_template: false,
+                has_interactive_template: false,
+            };
+            list.insert(0, item);
+            (id, true)
+        };
+
+        let (_, delta) = self.apply_retention_impl(list, Some(std::slice::from_ref(&item_id)), &[]);
+        Ok(CreateItemResult {
+            delta,
+            item_id: Some(item_id),
+            created,
+        })
+    }
+
+    pub fn update_item(&self, id: &str, patch: UpdateItemPatch) -> Result<HistoryDelta, String> {
+        let mut list = self.history.read().clone();
+        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            if let Some(raw_title) = patch.title {
+                item.title = normalize_title(Some(&raw_title));
+            }
+            if let Some(content) = patch.content {
+                if item.item_type != "image" {
+                    if content.trim().is_empty() {
+                        return Err("Clipboard item cannot be empty".to_string());
+                    }
+                    if content.len() > MAX_TEXT_BYTES {
+                        return Err("Clipboard item is too large".to_string());
+                    }
+                    item.item_type = classify_content(&content).to_string();
+                    item.content = content;
+                    item.html = None;
+                    item.rtf = None;
+                    item.has_html = false;
+                    item.has_rtf = false;
+                    item.timestamp = chrono::Utc::now().timestamp_millis();
+                }
+            }
+            if let Some(tags) = patch.tags {
+                item.tags = normalize_tags(&tags);
+            }
+            if let Some(ws) = patch.workspace {
+                item.workspace = normalize_workspace(Some(&ws));
+                item.workspace_manual = item.workspace.is_some();
+            }
+        }
+        let before_len = list.len();
+        let deduped = dedupe_history(list);
+        let (_, delta) = if deduped.len() == before_len {
+            self.apply_retention_impl(deduped, Some(&[id.to_string()]), &[])
+        } else {
+            self.apply_retention_and_sync(deduped)
+        };
+        Ok(delta)
+    }
+
+    pub fn toggle_pin(&self, id: &str) -> HistoryDelta {
+        let mut list = self.history.read().clone();
+        let mut changed_item = None;
+        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            item.pinned = !item.pinned;
+            changed_item = Some(item.clone());
+        }
+        if let Some(ref updated) = changed_item {
+            self.record_flag_updates_for_items(std::slice::from_ref(updated));
+        }
+        let (_, delta) = self.apply_retention_impl(list, Some(&[id.to_string()]), &[]);
+        delta
+    }
+
+    pub fn toggle_favorite(&self, id: &str) -> HistoryDelta {
+        let mut list = self.history.read().clone();
+        let mut changed_item = None;
+        if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+            item.favorited = !item.favorited;
+            changed_item = Some(item.clone());
+        }
+        if let Some(ref updated) = changed_item {
+            self.record_flag_updates_for_items(std::slice::from_ref(updated));
+        }
+        let (_, delta) = self.apply_retention_impl(list, Some(&[id.to_string()]), &[]);
+        delta
+    }
+
+    pub fn batch_update_items(&self, ids: &[String], patch: BatchUpdateItemPatch) -> HistoryDelta {
+        let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
+        let extra_tags = patch
+            .add_tags
+            .as_deref()
+            .map(normalize_tags)
+            .unwrap_or_default();
+        let mut list = self.history.read().clone();
+        let mut flag_changed = Vec::new();
+        let mut changed_ids = Vec::new();
+        for item in &mut list {
+            if !id_set.contains(item.id.as_str()) {
+                continue;
+            }
+            changed_ids.push(item.id.clone());
+            if let Some(p) = patch.pinned {
+                item.pinned = p;
+            }
+            if let Some(f) = patch.favorited {
+                item.favorited = f;
+            }
+            if patch.pinned.is_some() || patch.favorited.is_some() {
+                flag_changed.push(item.clone());
+            }
+            if !extra_tags.is_empty() {
+                let mut merged = item.tags.clone();
+                merged.extend(extra_tags.clone());
+                item.tags = normalize_tags(&merged);
+            }
+        }
+        if !flag_changed.is_empty() {
+            self.record_flag_updates_for_items(&flag_changed);
+        }
+        let (_, delta) = self.apply_retention_impl(list, Some(&changed_ids), &[]);
+        delta
+    }
+
+    pub fn delete_items(&self, ids: &[String], delay_image_ms: u64) -> DeleteItemsResult {
+        let id_set: HashSet<&str> = ids.iter().take(500).map(String::as_str).collect();
+        let current = self.history.read().clone();
+        let mut remaining = Vec::with_capacity(current.len());
+        let mut deleted = Vec::new();
+        let mut deleted_ids = Vec::new();
+        for item in current {
+            if id_set.contains(item.id.as_str()) {
+                self.images
+                    .schedule_delete(item.image_path.as_deref(), delay_image_ms);
+                deleted_ids.push(item.id.clone());
+                deleted.push(item);
+            } else {
+                remaining.push(item);
+            }
+        }
+        let (_, delta) = self.apply_retention_impl(remaining, Some(&[]), &deleted_ids);
+        self.record_tombstones_for_items(&deleted);
+        DeleteItemsResult { delta, deleted }
+    }
+
+    pub fn restore_items(&self, mut items: Vec<ClipboardItem>) -> HistoryDelta {
+        for item in &items {
+            self.images.cancel_delete(item.image_path.as_deref());
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let tombstones = self.load_sync_tombstones();
+        // Force-bump timestamps so Undo defeats both local and any peer-held tombstones.
+        bump_items_past_tombstones(&mut items, &tombstones, now_ms, true);
+        self.clear_tombstones_for_items(&items);
+        let mut merged = items;
+        merged.extend(self.history.read().clone());
+        let deduped = dedupe_history(merged);
+        let (_, delta) = self.apply_retention_and_sync(deduped);
+        delta
+    }
+
+    pub fn clear_history(&self, include_protected: bool) -> HistoryDelta {
+        let current = self.history.read().clone();
+        let mut remaining = Vec::new();
+        let mut cleared = Vec::new();
+        for item in current {
+            if include_protected || (!item.pinned && !item.favorited) {
+                self.images.schedule_delete(item.image_path.as_deref(), 0);
+                cleared.push(item);
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.record_tombstones_for_items(&cleared);
+        let (_, delta) = self.apply_retention_and_sync(remaining);
+        delta
+    }
+
+    pub fn update_settings(&self, patch: serde_json::Value) -> Result<(Settings, bool), String> {
+        let old = self.settings.read().clone();
+        let mut merged_val = serde_json::to_value(&old).map_err(|e| e.to_string())?;
+        if let (Some(dst), Some(src)) = (merged_val.as_object_mut(), patch.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let next = serde_json::from_value::<Settings>(merged_val)
+            .map_err(|e| format!("Invalid settings payload: {e}"))?
+            .sanitize();
+
+        let retention_changed = old.max_history != next.max_history
+            || old.auto_delete_days != next.auto_delete_days
+            || old.verification_code_ttl_minutes != next.verification_code_ttl_minutes;
+
+        self.db.lock().save_settings(&next)?;
+        *self.ignored_regexes.write() = compile_ignored_regexes(&next.ignored_patterns);
+        *self.settings.write() = next.clone();
+
+        if retention_changed {
+            let cur = self.history.read().clone();
+            self.apply_retention_and_sync(cur);
+        }
+
+        Ok((next, retention_changed))
+    }
+
+    pub fn cleanup_image_cache(&self) -> ImageCacheCleanupResult {
+        let active: HashSet<String> = self
+            .history
+            .read()
+            .iter()
+            .filter_map(|i| i.image_path.clone())
+            .collect();
+        self.images.cleanup_unused(&active)
+    }
+
+    pub fn flush_expired_image_deletes(&self) {
+        // Skip rebuilding the active-image set when nothing is queued.
+        if !self.images.has_pending_deletes() {
+            return;
+        }
+        let active: HashSet<String> = self
+            .history
+            .read()
+            .iter()
+            .filter_map(|i| i.image_path.clone())
+            .collect();
+        self.images.flush_expired_deletes(&active);
+    }
+
+    pub fn apply_redacted_image(
+        &self,
+        item_id: &str,
+        regions: &[ImageMaskRegion],
+        save_as_new: bool,
+    ) -> Result<(Option<String>, HistoryDelta), String> {
+        let (image_path, orig_title, is_en) = {
+            let guard = self.history.read();
+            let item = guard
+                .iter()
+                .find(|i| i.id == item_id && i.item_type == "image")
+                .ok_or_else(|| "Image record not found".to_string())?;
+            let path = item
+                .image_path
+                .clone()
+                .ok_or_else(|| "Image file path missing".to_string())?;
+            let en = is_english_language(&self.settings.read().language);
+            (path, item.title.clone(), en)
+        };
+
+        let raw_png = self
+            .images
+            .read_image_bytes(&image_path)
+            .ok_or_else(|| "Failed to read cached image".to_string())?;
+        let masked_png = apply_image_masks(&raw_png, regions)?;
+
+        let seq = write_clipboard_image(&masked_png)?;
+        self.last_self_seq.store(seq, Ordering::SeqCst);
+
+        let mut new_item_id = None;
+        if save_as_new {
+            let saved = self.images.import_raw_image_bytes(&masked_png)?;
+            *self.last_image_hash.lock() = saved.hash.clone();
+            let now = chrono::Utc::now().timestamp_millis();
+            let id = uuid::Uuid::new_v4().to_string();
+            let suffix = if is_en {
+                " (Redacted)"
+            } else {
+                "（已打码）"
+            };
+            let title = Some(match orig_title {
+                Some(t) => normalize_title(Some(&format!("{t}{suffix}")))
+                    .unwrap_or_else(|| suffix.trim().to_string()),
+                None => {
+                    if is_en {
+                        "Redacted Screenshot".to_string()
+                    } else {
+                        "已打码截图".to_string()
+                    }
+                }
+            });
+            let mut list = self.history.read().clone();
+            list.insert(
+                0,
+                ClipboardItem {
+                    id: id.clone(),
+                    title,
+                    content: format!("[图片] {}", saved.hash),
+                    html: None,
+                    rtf: None,
+                    has_html: false,
+                    has_rtf: false,
+                    item_type: "image".to_string(),
+                    timestamp: now,
+                    pinned: false,
+                    favorited: false,
+                    copy_count: 1,
+                    first_timestamp: now,
+                    copy_timestamps: vec![now],
+                    workspace: None,
+                    workspace_manual: false,
+                    source_application: Some("ClipMaster".to_string()),
+                    image_path: Some(saved.path),
+                    files: None,
+                    tags: Vec::new(),
+                    ocr_text: None,
+                    content_truncated: false,
+                    content_length: 0,
+                    ocr_truncated: false,
+                    has_template: false,
+                    has_interactive_template: false,
+                },
+            );
+            let (_, delta) = self.apply_retention_impl(list, Some(std::slice::from_ref(&id)), &[]);
+            new_item_id = Some(id);
+            return Ok((new_item_id, delta));
+        } else {
+            // Update last_image_hash to avoid re-capturing our own masked output if clipboard listener echoes.
+            let mut hasher = Sha256::new();
+            hasher.update(&masked_png);
+            let hash = format!("{:x}", hasher.finalize())[..24].to_string();
+            *self.last_image_hash.lock() = hash;
+        }
+
+        let total = self.history.read().len();
+        Ok((
+            new_item_id,
+            HistoryDelta::upsert(Vec::new(), Vec::new(), total),
+        ))
+    }
+}

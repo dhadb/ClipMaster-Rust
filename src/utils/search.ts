@@ -160,7 +160,8 @@ function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
     if (token === 'has:title') return Boolean(item.title?.trim())
     if (token === 'has:image') return Boolean(item.imagePath)
     if (token === 'has:ocr') return Boolean(item.ocrText?.trim())
-    if (token === 'has:template') return hasTemplateVariables(item.content)
+    if (token === 'has:template')
+      return Boolean(item.hasTemplate ?? hasTemplateVariables(item.content))
     if (token === 'has:files') return Boolean(item.files?.length)
     if (token === 'has:html') return Boolean(item.html || item.hasHtml)
     if (token === 'has:rtf') return Boolean(item.rtf || item.hasRtf)
@@ -169,10 +170,42 @@ function matchesDoc(doc: SearchDocument, tokens: string[]): boolean {
   })
 }
 
+function isStructuredToken(token: string): boolean {
+  return (
+    token.startsWith('#') ||
+    token.startsWith('type:') ||
+    token.startsWith('workspace:') ||
+    token.startsWith('app:') ||
+    token.startsWith('is:') ||
+    token.startsWith('has:')
+  )
+}
+
+export function hasFreeTextTokens(rawQuery: string): boolean {
+  return getTokens(rawQuery).some((t) => !isStructuredToken(t))
+}
+
+export function matchesStructuredFilters(item: ClipboardItem, rawQuery: string): boolean {
+  const structured = getTokens(rawQuery).filter(isStructuredToken)
+  if (structured.length === 0) return true
+  return matchesDoc(buildDoc(item), structured)
+}
+
 export function createClipboardSearchIndex(items: ClipboardItem[]): ClipboardSearchIndex {
   return {
     documents: new Map(items.map((item) => [item.id, buildDoc(item)])),
     queryCache: new Map(),
+  }
+}
+
+export function upsertSearchDocument(index: ClipboardSearchIndex, item: ClipboardItem): void {
+  index.documents.set(item.id, buildDoc(item))
+  index.queryCache.clear()
+}
+
+export function removeSearchDocument(index: ClipboardSearchIndex, id: string): void {
+  if (index.documents.delete(id)) {
+    index.queryCache.clear()
   }
 }
 

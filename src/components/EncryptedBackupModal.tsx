@@ -22,7 +22,7 @@ interface EncryptedBackupModalProps {
 }
 
 const EncryptedBackupModal: React.FC<EncryptedBackupModalProps> = ({ mode, onClose }) => {
-  const setHistory = useClipboardStore((s) => s.setHistory)
+  const applyHistoryDelta = useClipboardStore((s) => s.applyHistoryDelta)
   const refreshStorageHealth = useClipboardStore((s) => s.refreshStorageHealth)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
@@ -82,7 +82,7 @@ const EncryptedBackupModal: React.FC<EncryptedBackupModalProps> = ({ mode, onClo
     setBusy(true)
     try {
       const res = await clipmasterAPI.importEncryptedBackup(src, passphrase, importMode)
-      setHistory(res.history)
+      applyHistoryDelta(res.delta)
       void refreshStorageHealth()
       notify(
         tx(`已从加密备份恢复 ${res.imported} 条记录`, `Restored ${res.imported} item(s)`),

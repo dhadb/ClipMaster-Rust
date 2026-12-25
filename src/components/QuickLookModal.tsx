@@ -20,6 +20,8 @@ const QuickLookModal: React.FC = () => {
   const quickLookId = useClipboardStore((s) => s.quickLookId)
   const setQuickLookId = useClipboardStore((s) => s.setQuickLookId)
   const history = useClipboardStore((s) => s.history)
+  const itemDetails = useClipboardStore((s) => s.itemDetails)
+  const ensureItemDetail = useClipboardStore((s) => s.ensureItemDetail)
   const copyItem = useClipboardStore((s) => s.copyItem)
   const copyRawText = useClipboardStore((s) => s.copyRawText)
   const setSmartActionItemId = useClipboardStore((s) => s.setSmartActionItemId)
@@ -31,7 +33,14 @@ const QuickLookModal: React.FC = () => {
   const { t, typeLabel } = useI18n()
   const tx = useTx()
 
-  const item = quickLookId ? (history.find((i) => i.id === quickLookId) ?? null) : null
+  const summaryItem = quickLookId ? (history.find((i) => i.id === quickLookId) ?? null) : null
+  const item = summaryItem ? (itemDetails[summaryItem.id] ?? summaryItem) : null
+
+  useEffect(() => {
+    if (summaryItem && (summaryItem.contentTruncated || summaryItem.ocrTruncated)) {
+      void ensureItemDetail(summaryItem.id)
+    }
+  }, [summaryItem, ensureItemDetail])
   const isLight = isLightTheme(
     resolveTheme(themeSetting, window.matchMedia('(prefers-color-scheme: dark)').matches),
   )

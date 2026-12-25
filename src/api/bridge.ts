@@ -13,6 +13,7 @@ import type {
   FolderSyncScope,
   FolderSyncStatus,
   ForegroundTarget,
+  HistoryDelta,
   HotkeyStatus,
   ImageCacheCleanupResult,
   ImageInfoPayload,
@@ -47,6 +48,8 @@ export function isTauriRuntime(): boolean {
 export const clipmasterAPI = {
   getHistory: () => invoke<ClipboardItem[]>('get_history'),
   getItemDetail: (id: string) => invoke<ClipboardItem | null>('get_item_detail', { id }),
+  searchHistoryIds: (query: string, limit?: number) =>
+    invoke<string[]>('search_history_ids', { query, limit: limit ?? null }),
   getSettings: () => invoke<Settings>('get_settings'),
   getPrivacyState: () => invoke<PrivacyState>('get_privacy_state'),
   getAppVersion: () => invoke<string>('get_app_version'),
@@ -58,7 +61,7 @@ export const clipmasterAPI = {
     invoke<[Settings, HotkeyStatus]>('apply_hotkey_preset', { preset }),
 
   copyToClipboard: (itemId?: string, rawText?: string, options?: CopyOptions) =>
-    invoke<ClipboardItem[]>('copy_to_clipboard', {
+    invoke<HistoryDelta>('copy_to_clipboard', {
       itemId: itemId ?? null,
       rawText: rawText ?? null,
       options: options ?? null,
@@ -66,18 +69,18 @@ export const clipmasterAPI = {
 
   createItem: (draft: ClipboardItemDraft) => invoke<CreateItemResult>('create_item', { draft }),
   updateItem: (id: string, patch: UpdateItemPatch) =>
-    invoke<ClipboardItem[]>('update_item', { id, patch }),
+    invoke<HistoryDelta>('update_item', { id, patch }),
   updateItemTags: (id: string, tags: string[]) =>
-    invoke<ClipboardItem[]>('update_item_tags', { id, tags }),
-  togglePin: (id: string) => invoke<ClipboardItem[]>('toggle_pin', { id }),
-  toggleFavorite: (id: string) => invoke<ClipboardItem[]>('toggle_favorite', { id }),
+    invoke<HistoryDelta>('update_item_tags', { id, tags }),
+  togglePin: (id: string) => invoke<HistoryDelta>('toggle_pin', { id }),
+  toggleFavorite: (id: string) => invoke<HistoryDelta>('toggle_favorite', { id }),
   batchUpdateItems: (ids: string[], patch: BatchUpdateItemPatch) =>
-    invoke<ClipboardItem[]>('batch_update_items', { ids, patch }),
-  deleteItem: (id: string) => invoke<ClipboardItem[]>('delete_item', { id }),
+    invoke<HistoryDelta>('batch_update_items', { ids, patch }),
+  deleteItem: (id: string) => invoke<HistoryDelta>('delete_item', { id }),
   deleteItems: (ids: string[]) => invoke<DeleteItemsResult>('delete_items', { ids }),
-  restoreItems: (items: ClipboardItem[]) => invoke<ClipboardItem[]>('restore_items', { items }),
-  clearHistory: () => invoke<ClipboardItem[]>('clear_history'),
-  clearAllHistory: () => invoke<ClipboardItem[]>('clear_all_history'),
+  restoreItems: (items: ClipboardItem[]) => invoke<HistoryDelta>('restore_items', { items }),
+  clearHistory: () => invoke<HistoryDelta>('clear_history'),
+  clearAllHistory: () => invoke<HistoryDelta>('clear_all_history'),
 
   exportBackupJson: () => invoke<string>('export_backup_json'),
   importHistory: (payload: unknown, mode: 'merge' | 'replace' = 'merge') =>
@@ -249,8 +252,8 @@ export const clipmasterAPI = {
   stepBackPasteQueue: () => invoke<PasteQueueState>('step_back_paste_queue'),
   stopPasteQueue: () => invoke<PasteQueueState>('stop_paste_queue'),
 
-  onHistoryUpdated: (cb: (history: ClipboardItem[]) => void): Promise<UnlistenFn> =>
-    listen<ClipboardItem[]>('history-updated', (e) => cb(e.payload)),
+  onHistoryDelta: (cb: (delta: HistoryDelta) => void): Promise<UnlistenFn> =>
+    listen<HistoryDelta>('history-delta', (e) => cb(e.payload)),
   onSettingsUpdated: (cb: (settings: Settings) => void): Promise<UnlistenFn> =>
     listen<Settings>('settings-updated', (e) => cb(e.payload)),
   onPrivacyUpdated: (cb: (state: PrivacyState) => void): Promise<UnlistenFn> =>

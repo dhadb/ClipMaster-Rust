@@ -4,8 +4,12 @@ import {
   computeContextRelevance,
   createClipboardSearchIndex,
   extractInteractiveTemplateFields,
+  hasFreeTextTokens,
+  matchesStructuredFilters,
   normalizeTags,
+  removeSearchDocument,
   searchClipboardIndex,
+  upsertSearchDocument,
   type ClipboardSearchIndex,
 } from '../utils/search'
 import type {
@@ -15,6 +19,7 @@ import type {
   ClipboardItemDraft,
   CopyOptions,
   ForegroundTarget,
+  HistoryDelta,
   HotkeyStatus,
   LegacyImportOptions,
   LegacyImportResult,
@@ -127,6 +132,7 @@ export function filterHistory(
   timeFilter: TimeFilter,
   index?: ClipboardSearchIndex,
   activeTarget: ForegroundTarget | null = null,
+  extraMatchedIds?: Set<string> | null,
 ): ClipboardItem[] {
   let filtered = history
   if (activeTab === 'favorites') {
@@ -136,9 +142,15 @@ export function filterHistory(
     filtered = filtered.filter((i) => i.workspace === workspaceFilter)
   }
   if (searchQuery.trim()) {
-    const matchedIds = index ? searchClipboardIndex(index, searchQuery) : null
-    if (matchedIds) {
-      filtered = filtered.filter((i) => matchedIds.has(i.id))
+    const localIds = index ? searchClipboardIndex(index, searchQuery) : null
+    if (localIds) {
+      filtered = filtered.filter((i) => {
+        if (localIds.has(i.id)) return true
+        if (extraMatchedIds && extraMatchedIds.has(i.id)) {
+          return matchesStructuredFilters(i, searchQuery)
+        }
+        return false
+      })
     }
   }
   if (filterType) {
@@ -175,6 +187,9 @@ let searchIndex = createClipboardSearchIndex([])
 interface ClipboardStore {
   history: ClipboardItem[]
   filteredHistory: ClipboardItem[]
+  itemDetails: Record<string, ClipboardItem>
+  backendSearchIds: Set<string> | null
+  _searchReqSeq: number
   searchQuery: string
   selectedId: string | null
   settings: Settings
@@ -216,6 +231,8 @@ interface ClipboardStore {
   _copiedTimer: ReturnType<typeof setTimeout> | null
 
   setHistory: (history: ClipboardItem[]) => void
+  applyHistoryDelta: (delta: HistoryDelta) => void
+  ensureItemDetail: (id: string) => Promise<ClipboardItem | null>
   setSearchQuery: (query: string) => void
   rememberSearch: (query: string) => void
   setSelectedId: (id: string | null) => void
@@ -307,6 +324,9 @@ function mergeSettings(base: Settings, incoming: Partial<Settings>): Settings {
 export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   history: [],
   filteredHistory: [],
+  itemDetails: {},
+  backendSearchIds: null,
+  _searchReqSeq: 0,
   searchQuery: '',
   selectedId: null,
   settings: defaultSettings,
@@ -326,7 +346,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   contextBypassOnce: false,
   ocrStatus: null,
   pasteQueue: { active: false, autoAdvance: false, currentIndex: 0, total: 0, entries: [] },
-  appVersion: '2.1.2',
+  appVersion: '2.2.0',
   updateInfo: null,
   updateChecking: false,
   updateError: null,
@@ -358,6 +378,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       selectedIds,
       stackIds,
       activeTarget,
+      backendSearchIds,
     } = get()
     const valid = new Set(history.map((i) => i.id))
     searchIndex = createClipboardSearchIndex(history)
@@ -371,20 +392,125 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
       timeFilter,
       searchIndex,
       activeTarget,
+      backendSearchIds,
     )
     set({
       history,
+      itemDetails: {},
       filteredHistory,
       selectedIds: selectedIds.filter((id) => valid.has(id)),
       stackIds: stackIds.filter((id) => valid.has(id)),
     })
   },
 
+  applyHistoryDelta: (delta) => {
+    if (delta.kind === 'reset') {
+      get().setHistory(delta.upserted)
+      return
+    }
+    const {
+      history,
+      itemDetails,
+      activeTab,
+      searchQuery,
+      filterType,
+      workspaceFilter,
+      sortMode,
+      timeFilter,
+      selectedIds,
+      stackIds,
+      activeTarget,
+      backendSearchIds,
+    } = get()
+
+    const deletedSet = new Set(delta.deletedIds || [])
+    const upsertMap = new Map((delta.upserted || []).map((item) => [item.id, item]))
+    let nextHistory: ClipboardItem[]
+
+    if (delta.kind === 'remove') {
+      nextHistory = history.filter((item) => !deletedSet.has(item.id))
+    } else {
+      nextHistory = history.filter((item) => !deletedSet.has(item.id) && !upsertMap.has(item.id))
+      if (delta.upserted.length > 0) {
+        nextHistory = [...delta.upserted, ...nextHistory]
+      }
+    }
+
+    const nextDetails = { ...itemDetails }
+    for (const id of deletedSet) {
+      removeSearchDocument(searchIndex, id)
+      delete nextDetails[id]
+    }
+    for (const item of delta.upserted || []) {
+      upsertSearchDocument(searchIndex, item)
+      delete nextDetails[item.id]
+    }
+
+    const valid = new Set(nextHistory.map((i) => i.id))
+    const filteredHistory = filterHistory(
+      nextHistory,
+      activeTab,
+      searchQuery,
+      filterType,
+      workspaceFilter,
+      sortMode,
+      timeFilter,
+      searchIndex,
+      activeTarget,
+      backendSearchIds,
+    )
+    set({
+      history: nextHistory,
+      itemDetails: nextDetails,
+      filteredHistory,
+      selectedIds: selectedIds.filter((id) => valid.has(id)),
+      stackIds: stackIds.filter((id) => valid.has(id)),
+    })
+  },
+
+  ensureItemDetail: async (id) => {
+    const cached = get().itemDetails[id]
+    if (cached) return cached
+    const summary = get().history.find((i) => i.id === id)
+    if (!summary) return null
+    if (
+      !isTauriRuntime() ||
+      (!summary.contentTruncated && !summary.ocrTruncated && !summary.hasHtml && !summary.hasRtf)
+    ) {
+      return summary
+    }
+    const snapTs = summary.timestamp
+    const snapCopies = summary.copyCount
+    try {
+      const full = await clipmasterAPI.getItemDetail(id)
+      if (!full) return null
+      const latest = get().history.find((i) => i.id === id)
+      if (!latest || latest.timestamp !== snapTs || latest.copyCount !== snapCopies) {
+        return full
+      }
+      set((state) => ({ itemDetails: { ...state.itemDetails, [id]: full } }))
+      return full
+    } catch {
+      return summary
+    }
+  },
+
   setSearchQuery: (searchQuery) => {
-    const { history, activeTab, filterType, workspaceFilter, sortMode, timeFilter, activeTarget } =
-      get()
+    const {
+      history,
+      activeTab,
+      filterType,
+      workspaceFilter,
+      sortMode,
+      timeFilter,
+      activeTarget,
+      _searchReqSeq,
+    } = get()
+    const nextSeq = _searchReqSeq + 1
     set({
       searchQuery,
+      _searchReqSeq: nextSeq,
+      backendSearchIds: null,
       filteredHistory: filterHistory(
         history,
         activeTab,
@@ -395,8 +521,39 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
         timeFilter,
         searchIndex,
         activeTarget,
+        null,
       ),
     })
+
+    const shouldBackendSearch =
+      isTauriRuntime() &&
+      hasFreeTextTokens(searchQuery) &&
+      (history.length > 500 || history.some((i) => i.contentTruncated || i.ocrTruncated))
+    if (!shouldBackendSearch) return
+
+    void clipmasterAPI
+      .searchHistoryIds(searchQuery, 500)
+      .then((ids) => {
+        const cur = get()
+        if (cur._searchReqSeq !== nextSeq) return
+        const extra = new Set(ids)
+        set({
+          backendSearchIds: extra,
+          filteredHistory: filterHistory(
+            cur.history,
+            cur.activeTab,
+            cur.searchQuery,
+            cur.filterType,
+            cur.workspaceFilter,
+            cur.sortMode,
+            cur.timeFilter,
+            searchIndex,
+            cur.activeTarget,
+            extra,
+          ),
+        })
+      })
+      .catch(() => {})
   },
 
   rememberSearch: (query) => {
@@ -693,13 +850,19 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return false
     if (!options?.rawTemplate && !options?.templateInputs) {
       const targetItem = history.find((i) => i.id === id)
-      if (
-        targetItem &&
-        targetItem.type !== 'image' &&
-        extractInteractiveTemplateFields(targetItem.content).length > 0
-      ) {
-        set({ pendingTemplatePrompt: { itemId: id, options } })
-        return false
+      if (targetItem && targetItem.type !== 'image') {
+        const needsPrompt = targetItem.hasInteractiveTemplate
+          ? true
+          : targetItem.contentTruncated
+            ? false
+            : extractInteractiveTemplateFields(targetItem.content).length > 0
+        if (needsPrompt) {
+          if (targetItem.contentTruncated) {
+            await get().ensureItemDetail(id)
+          }
+          set({ pendingTemplatePrompt: { itemId: id, options } })
+          return false
+        }
       }
     }
     try {
@@ -708,9 +871,9 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
         contextBypassOnce && options?.applyContextTransform === undefined
           ? { ...options, applyContextTransform: false }
           : options
-      const updated = await clipmasterAPI.copyToClipboard(id, undefined, effectiveOptions)
+      const delta = await clipmasterAPI.copyToClipboard(id, undefined, effectiveOptions)
       if (contextBypassOnce) set({ contextBypassOnce: false })
-      get().setHistory(updated)
+      get().applyHistoryDelta(delta)
       if (settings.soundEnabled) {
         try {
           const audio = new Audio(
@@ -746,89 +909,89 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
     if (!isTauriRuntime()) return { itemId: null, created: false }
     const res = await clipmasterAPI.createItem({ ...draft, tags: normalizeTags(draft.tags) })
     set({ activeTab: 'history', searchQuery: '', filterType: null, workspaceFilter: null })
-    get().setHistory(res.history)
+    get().applyHistoryDelta(res.delta)
     set({ quickAddOpen: false, selectedId: res.itemId })
     return { itemId: res.itemId, created: res.created }
   },
 
   updateItem: async (id, content, tags) => {
     if (!isTauriRuntime()) return
-    const updated = await clipmasterAPI.updateItem(id, { content, tags: normalizeTags(tags) })
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.updateItem(id, { content, tags: normalizeTags(tags) })
+    get().applyHistoryDelta(delta)
   },
 
   updateItemTitle: async (id, title) => {
     if (!isTauriRuntime()) return
-    const updated = await clipmasterAPI.updateItem(id, { title })
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.updateItem(id, { title })
+    get().applyHistoryDelta(delta)
   },
 
   updateItemTags: async (id, tags) => {
     if (!isTauriRuntime()) return
-    const updated = await clipmasterAPI.updateItemTags(id, normalizeTags(tags))
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.updateItemTags(id, normalizeTags(tags))
+    get().applyHistoryDelta(delta)
   },
 
   updateItemWorkspace: async (id, workspace) => {
     if (!isTauriRuntime()) return
-    const updated = await clipmasterAPI.updateItem(id, { workspace })
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.updateItem(id, { workspace })
+    get().applyHistoryDelta(delta)
   },
 
   togglePin: async (id) => {
     if (!isTauriRuntime()) return
-    const updated = await clipmasterAPI.togglePin(id)
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.togglePin(id)
+    get().applyHistoryDelta(delta)
   },
 
   toggleFavorite: async (id) => {
     if (!isTauriRuntime()) return
-    const updated = await clipmasterAPI.toggleFavorite(id)
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.toggleFavorite(id)
+    get().applyHistoryDelta(delta)
   },
 
   batchUpdateItems: async (ids, patch) => {
     if (!isTauriRuntime() || ids.length === 0) return
-    const updated = await clipmasterAPI.batchUpdateItems(ids, {
+    const delta = await clipmasterAPI.batchUpdateItems(ids, {
       ...patch,
       addTags: patch.addTags ? normalizeTags(patch.addTags) : undefined,
     })
-    get().setHistory(updated)
+    get().applyHistoryDelta(delta)
   },
 
   deleteItems: async (ids) => {
     if (!isTauriRuntime() || ids.length === 0) return 0
     const res = await clipmasterAPI.deleteItems(ids)
     set({ lastDeleted: res.deleted, selectedIds: [], selectionMode: false })
-    get().setHistory(res.history)
+    get().applyHistoryDelta(res.delta)
     return res.deleted.length
   },
 
   restoreLastDeleted: async () => {
     const deleted = get().lastDeleted
     if (!isTauriRuntime() || deleted.length === 0) return 0
-    const updated = await clipmasterAPI.restoreItems(deleted)
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.restoreItems(deleted)
+    get().applyHistoryDelta(delta)
     set({ lastDeleted: [] })
     return deleted.length
   },
 
   clearHistory: async () => {
     if (!isTauriRuntime()) return
-    const updated = await clipmasterAPI.clearHistory()
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.clearHistory()
+    get().applyHistoryDelta(delta)
   },
 
   clearAllHistory: async () => {
     if (!isTauriRuntime()) return
-    const updated = await clipmasterAPI.clearAllHistory()
-    get().setHistory(updated)
+    const delta = await clipmasterAPI.clearAllHistory()
+    get().applyHistoryDelta(delta)
   },
 
   importHistory: async (payload, mode = 'merge') => {
     if (!isTauriRuntime()) return 0
     const res = await clipmasterAPI.importHistory(payload, mode)
-    get().setHistory(res.history)
+    get().applyHistoryDelta(res.delta)
     return res.imported
   },
 
@@ -858,7 +1021,7 @@ export const useClipboardStore = create<ClipboardStore>((set, get) => ({
   runLegacyMigration: async (options) => {
     if (!isTauriRuntime()) return null
     const res = await clipmasterAPI.importLegacyElectronData(options)
-    get().setHistory(res.history)
+    get().applyHistoryDelta(res.delta)
     set({
       settings: { ...defaultSettings, ...res.settings, legacyBannerDismissed: true },
       legacyWizardOpen: false,

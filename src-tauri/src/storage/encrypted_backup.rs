@@ -384,6 +384,11 @@ mod tests {
                 files: None,
                 tags: vec!["ai".to_string()],
                 ocr_text: None,
+                content_truncated: false,
+                content_length: 0,
+                ocr_truncated: false,
+                has_template: false,
+                has_interactive_template: false,
             },
             ClipboardItem {
                 id: "i1".to_string(),
@@ -407,6 +412,11 @@ mod tests {
                 files: None,
                 tags: Vec::new(),
                 ocr_text: Some("OCR text".to_string()),
+                content_truncated: false,
+                content_length: 0,
+                ocr_truncated: false,
+                has_template: false,
+                has_interactive_template: false,
             },
         ];
 

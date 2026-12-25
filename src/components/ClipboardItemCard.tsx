@@ -114,8 +114,9 @@ const ClipboardItemCard: React.FC<Props> = memo(
     // URL parsing and regex work on each keystroke when the item itself is static.
     const isOtp = useMemo(() => isVerificationCodeText(item.content), [item.content])
     const isTemplate = useMemo(
-      () => item.type !== 'image' && hasTemplateVariables(item.content),
-      [item.type, item.content],
+      () =>
+        item.type !== 'image' && Boolean(item.hasTemplate ?? hasTemplateVariables(item.content)),
+      [item.type, item.hasTemplate, item.content],
     )
     const colorInfo = useMemo(
       () => (item.type === 'color' ? parseColorFormats(item.content) : null),

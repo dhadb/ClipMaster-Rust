@@ -71,16 +71,25 @@ const RedactorDiffModal: React.FC = () => {
   const itemId = useClipboardStore((s) => s.redactorModalItemId)
   const setRedactorModalItemId = useClipboardStore((s) => s.setRedactorModalItemId)
   const history = useClipboardStore((s) => s.history)
+  const itemDetails = useClipboardStore((s) => s.itemDetails)
+  const ensureItemDetail = useClipboardStore((s) => s.ensureItemDetail)
   const defaultRules = useClipboardStore((s) => s.settings.redactorRules)
   const redactHotkey = useClipboardStore((s) => s.settings.redactHotkey)
   const notify = useClipboardStore((s) => s.notify)
   const tx = useTx()
 
-  const item = useMemo(
+  const summaryItem = useMemo(
     () => (itemId ? (history.find((i) => i.id === itemId) ?? null) : null),
     [history, itemId],
   )
+  const item = summaryItem ? (itemDetails[summaryItem.id] ?? summaryItem) : null
   const sourceText = item ? (item.type === 'image' ? item.ocrText || '' : item.content) : ''
+
+  useEffect(() => {
+    if (summaryItem && (summaryItem.contentTruncated || summaryItem.ocrTruncated)) {
+      void ensureItemDetail(summaryItem.id)
+    }
+  }, [summaryItem, ensureItemDetail])
 
   const [rules, setRules] = useState<RedactorRules>(defaultRules)
   const [result, setResult] = useState<RedactionResult | null>(null)
