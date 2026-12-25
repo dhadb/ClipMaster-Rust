@@ -36,7 +36,7 @@ regex = "1"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 parking_lot = "0.13"
-dirs = "5"
+dirs = "7"
 # Minimal blocking HTTPS client (rustls) for the GitHub Releases update check.
 ureq = "2"
 # Structured logging facade used by tauri-plugin-log (file + stdout sinks).
