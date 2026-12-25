@@ -41,14 +41,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use clipmaster_rust_lib::win32::clipboard_monitor::{
-    read_clipboard_snapshot, write_clipboard_text,
+    read_clipboard_snapshot, write_clipboard_files, write_clipboard_text,
 };
 use clipmaster_rust_lib::win32::dpapi::{dpapi_protect, dpapi_unprotect};
 
+use windows::core::w;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    SetClipboardData,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -221,4 +222,101 @@ fn dpapi_rejects_invalid_ciphertext() {
         result.is_err(),
         "dpapi_unprotect must reject ciphertext it cannot decrypt"
     );
+}
+
+fn external_set_text_with_marker(text: &str, marker_name: &str, dword_value: Option<u32>) {
+    let _guard = ClipboardGuard::acquire().expect("open clipboard");
+    unsafe {
+        EmptyClipboard().expect("EmptyClipboard");
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        wide.push(0);
+        let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+        let hglobal = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).expect("GlobalAlloc text");
+        let ptr = GlobalLock(hglobal);
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+        let _ = GlobalUnlock(hglobal);
+        SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(hglobal.0))
+            .expect("SetClipboardData text");
+
+        let fmt = match marker_name {
+            "exclude" => {
+                RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))
+            }
+            "ignore" => RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")),
+            "can_include" => RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
+            _ => panic!("unknown marker"),
+        };
+        let payload = dword_value
+            .map(|v| v.to_le_bytes().to_vec())
+            .unwrap_or_else(|| vec![1u8, 0, 0, 0]);
+        let hm = GlobalAlloc(GMEM_MOVEABLE, payload.len()).expect("GlobalAlloc marker");
+        let mp = GlobalLock(hm);
+        std::ptr::copy_nonoverlapping(payload.as_ptr(), mp as *mut u8, payload.len());
+        let _ = GlobalUnlock(hm);
+        SetClipboardData(fmt, HANDLE(hm.0)).expect("SetClipboardData marker");
+    }
+}
+
+#[test]
+fn privacy_clipboard_markers_exclude_secrets_before_reading() {
+    let _serial = CLIPBOARD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !clipboard_available() {
+        eprintln!(
+            "SKIP privacy_clipboard_markers_exclude_secrets_before_reading: clipboard unavailable"
+        );
+        return;
+    }
+
+    external_set_text_with_marker("top-secret-password-1", "exclude", None);
+    let snap1 = read_clipboard_snapshot(false).expect("read excluded");
+    assert!(snap1.excluded_from_history);
+    assert!(snap1.text.is_empty());
+
+    external_set_text_with_marker("top-secret-password-2", "ignore", None);
+    let snap2 = read_clipboard_snapshot(false).expect("read viewer ignore");
+    assert!(snap2.excluded_from_history);
+    assert!(snap2.text.is_empty());
+
+    external_set_text_with_marker("top-secret-password-3", "can_include", Some(0));
+    let snap3 = read_clipboard_snapshot(false).expect("read can_include=0");
+    assert!(snap3.excluded_from_history);
+    assert!(snap3.text.is_empty());
+
+    external_set_text_with_marker("normal-allowed-text", "can_include", Some(1));
+    let snap4 = read_clipboard_snapshot(false).expect("read can_include=1");
+    assert!(!snap4.excluded_from_history);
+    assert_eq!(snap4.text, "normal-allowed-text");
+}
+
+#[test]
+fn write_clipboard_files_roundtrips_via_cf_hdrop() {
+    let _serial = CLIPBOARD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !clipboard_available() {
+        eprintln!("SKIP write_clipboard_files_roundtrips_via_cf_hdrop: clipboard unavailable");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("cm-hdrop-e2e-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let f1 = dir.join("alpha.txt");
+    let f2 = dir.join("beta 中文.txt");
+    std::fs::write(&f1, b"a").expect("write f1");
+    std::fs::write(&f2, b"b").expect("write f2");
+
+    let paths = vec![
+        f1.to_string_lossy().into_owned(),
+        f2.to_string_lossy().into_owned(),
+    ];
+    write_clipboard_files(&paths).expect("write_clipboard_files");
+
+    let snap = read_clipboard_snapshot(false).expect("read_clipboard_snapshot");
+    assert_eq!(snap.files.len(), 2);
+    assert_eq!(snap.files[0], paths[0]);
+    assert_eq!(snap.files[1], paths[1]);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
