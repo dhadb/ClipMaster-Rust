@@ -1100,4 +1100,123 @@ mod tests {
         assert_eq!(imported[0].timestamp, 5001);
         assert_eq!(imported[1].timestamp, 1000);
     }
+
+    #[test]
+    fn locked_state_blocks_bypass_and_clear_history_preserves_vault() {
+        let dir = std::env::temp_dir().join(format!("cm-lock-guard-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::storage::db::Database::open(
+            &dir.join("clip.db"),
+            crate::storage::crypto::AppCipher::from_raw_key([5u8; 32]),
+        )
+        .unwrap();
+        let images = crate::core::image_pipeline::ImagePipeline::new(
+            dir.join("images"),
+            crate::storage::crypto::AppCipher::from_raw_key([5u8; 32]),
+        )
+        .unwrap();
+        let state = super::AppState {
+            data_dir: dir.clone(),
+            db: parking_lot::Mutex::new(db),
+            images,
+            foreground: crate::win32::foreground::ForegroundTracker::start(None),
+            paste_queue: crate::core::paste_queue::PasteQueueManager::new(),
+            ocr_worker: parking_lot::RwLock::new(None),
+            history: parking_lot::RwLock::new(Vec::new()),
+            settings: parking_lot::RwLock::new(crate::models::Settings::default()),
+            ignored_regexes: parking_lot::RwLock::new(Vec::new()),
+            privacy: parking_lot::RwLock::new(super::PrivacyRuntime::default()),
+            lock_runtime: parking_lot::RwLock::new(super::AppLockRuntime::default()),
+            folder_watcher: parking_lot::Mutex::new(None),
+            sync_wake: std::sync::Arc::new((
+                std::sync::Mutex::new(false),
+                std::sync::Condvar::new(),
+            )),
+            hotkey_status: parking_lot::RwLock::new(crate::models::HotkeyStatus {
+                hotkey: String::new(),
+                hotkey_active: false,
+                search_hotkey: String::new(),
+                search_hotkey_active: false,
+                clear_hotkey: String::new(),
+                clear_hotkey_active: false,
+                redact_hotkey: String::new(),
+                redact_hotkey_active: false,
+                plain_paste_hotkey: String::new(),
+                plain_paste_hotkey_active: false,
+                pause_toggle_hotkey: String::new(),
+                pause_toggle_hotkey_active: false,
+                capture_ocr_hotkey: String::new(),
+                capture_ocr_hotkey_active: false,
+                is_coexistence_mode: false,
+                conflict_message: None,
+            }),
+            view_mode: parking_lot::RwLock::new("library".to_string()),
+            last_quick_pos: parking_lot::Mutex::new(None),
+            capture_snapshot: parking_lot::Mutex::new(None),
+            capture_restore_main: std::sync::atomic::AtomicBool::new(false),
+            last_error: parking_lot::RwLock::new(None),
+            sync_runtime: parking_lot::Mutex::new(super::FolderSyncRuntime::default()),
+            restored_during_sync: parking_lot::Mutex::new(std::collections::HashSet::new()),
+            sync_in_progress: std::sync::atomic::AtomicBool::new(false),
+            suppress_move_record: std::sync::atomic::AtomicBool::new(false),
+            persist_dirty: std::sync::atomic::AtomicBool::new(false),
+            dpapi_active: false,
+            portable_mode: false,
+            last_self_seq: std::sync::atomic::AtomicU32::new(0),
+            last_clipboard_seq: std::sync::atomic::AtomicU32::new(0),
+            last_format_hash: parking_lot::Mutex::new(String::new()),
+            last_image_hash: parking_lot::Mutex::new(String::new()),
+        };
+
+        state
+            .create_item(crate::models::ClipboardItemDraft {
+                title: None,
+                trigger_keyword: None,
+                content: "secret vault note".to_string(),
+                tags: Vec::new(),
+                pinned: false,
+                favorited: false,
+                vault: true,
+            })
+            .unwrap();
+        state
+            .create_item(crate::models::ClipboardItemDraft {
+                title: None,
+                trigger_keyword: None,
+                content: "public note".to_string(),
+                tags: Vec::new(),
+                pinned: false,
+                favorited: false,
+                vault: false,
+            })
+            .unwrap();
+
+        // Clearing all history while unlocked must never delete vault items.
+        state.clear_history(true);
+        assert_eq!(state.get_public_history().len(), 0);
+        assert_eq!(state.get_vault_items_summaries().unwrap().len(), 1);
+
+        // Enable PIN lock, verify update_settings cannot flip app_lock_enabled even when unlocked.
+        state
+            .configure_app_lock(true, Some("1357".to_string()), false, 0, true, false)
+            .unwrap();
+        let (updated, _) = state
+            .update_settings(serde_json::json!({ "appLockEnabled": false }))
+            .unwrap();
+        assert!(updated.app_lock_enabled);
+
+        // Lock app; both configure_app_lock and update_settings must refuse.
+        state.lock_app_now();
+        assert!(state.is_full_app_locked());
+        assert!(state
+            .configure_app_lock(false, None, false, 0, true, false)
+            .is_err());
+        assert!(state
+            .update_settings(serde_json::json!({ "theme": "light" }))
+            .is_err());
+        assert!(state.get_history_summaries().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -244,6 +244,11 @@ impl AppState {
         lock_on_session_lock: bool,
         vault_only: bool,
     ) -> Result<AppLockStatus, String> {
+        if self.is_full_app_locked()
+            || (self.settings.read().app_lock_enabled && !self.is_vault_accessible())
+        {
+            return Err("Unlock app/vault before changing lock settings".to_string());
+        }
         let new_pin_hash = match pin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => Some(hash_pin(raw)?),
             None => None,

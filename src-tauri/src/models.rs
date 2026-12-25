@@ -29,6 +29,10 @@ pub const MAX_TITLE_LENGTH: usize = 80;
 pub const MAX_TRIGGER_LENGTH: usize = 32;
 pub const MAX_CUSTOM_REDACTOR_RULES: usize = 32;
 pub const MAX_APP_PASTE_RULES: usize = 32;
+pub const MAX_COPY_RULES: usize = 32;
+pub const MAX_CUSTOM_CHAINS: usize = 24;
+pub const MAX_CHAIN_STEPS: usize = 12;
+pub const MAX_LOCAL_SCRIPTS: usize = 16;
 pub const MAX_COPY_TIMESTAMPS: usize = 20;
 
 pub fn normalize_trigger_keyword(raw: Option<&str>) -> Option<String> {
@@ -403,6 +407,77 @@ pub struct ScreenCaptureResult {
     pub delta: Option<HistoryDelta>,
 }
 
+fn default_script_timeout_ms() -> u32 {
+    5000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub app_pattern: String,
+    #[serde(default)]
+    pub item_type: String,
+    #[serde(default)]
+    pub content_regex: String,
+    #[serde(default)]
+    pub add_tags: Vec<String>,
+    #[serde(default)]
+    pub set_workspace: String,
+    #[serde(default)]
+    pub auto_pin: bool,
+    #[serde(default)]
+    pub auto_favorite: bool,
+    #[serde(default)]
+    pub move_to_vault: bool,
+    #[serde(default)]
+    pub auto_clear_seconds: u32,
+    #[serde(default)]
+    pub transform_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomTransformStep {
+    /// "regex" | "builtin"
+    pub kind: String,
+    #[serde(default)]
+    pub pattern: String,
+    #[serde(default)]
+    pub replacement: String,
+    #[serde(default)]
+    pub builtin_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomTransformChain {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub steps: Vec<CustomTransformStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalScriptAction {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default = "default_script_timeout_ms")]
+    pub timeout_ms: u32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextPasteSettings {
@@ -629,6 +704,14 @@ pub struct Settings {
     pub legacy_banner_dismissed: bool,
     #[serde(default)]
     pub folder_sync: FolderSyncSettings,
+    #[serde(default)]
+    pub copy_rules: Vec<CopyRule>,
+    #[serde(default)]
+    pub custom_scripts_enabled: bool,
+    #[serde(default)]
+    pub custom_transform_chains: Vec<CustomTransformChain>,
+    #[serde(default)]
+    pub local_script_actions: Vec<LocalScriptAction>,
 }
 
 impl Default for Settings {
@@ -688,6 +771,10 @@ impl Default for Settings {
             auto_clean_urls: false,
             legacy_banner_dismissed: false,
             folder_sync: FolderSyncSettings::default(),
+            copy_rules: Vec::new(),
+            custom_scripts_enabled: false,
+            custom_transform_chains: Vec::new(),
+            local_script_actions: Vec::new(),
         }
     }
 }
@@ -771,6 +858,9 @@ impl Settings {
         }
         self.redactor_rules.custom_rules =
             sanitize_custom_redactor_rules(self.redactor_rules.custom_rules);
+        self.copy_rules = sanitize_copy_rules(self.copy_rules);
+        self.custom_transform_chains = sanitize_custom_chains(self.custom_transform_chains);
+        self.local_script_actions = sanitize_local_scripts(self.local_script_actions);
         self.folder_sync.sync_dir = self.folder_sync.sync_dir.trim().to_string();
         self.folder_sync.device_id = self
             .folder_sync
@@ -990,6 +1080,142 @@ pub fn sanitize_custom_redactor_rules(input: Vec<CustomRedactorRule>) -> Vec<Cus
         }
         out.push(r);
         if out.len() >= MAX_CUSTOM_REDACTOR_RULES {
+            break;
+        }
+    }
+    out
+}
+
+pub fn sanitize_copy_rules(input: Vec<CopyRule>) -> Vec<CopyRule> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for mut r in input {
+        r.id = r.id.trim().chars().take(64).collect();
+        if r.id.is_empty() {
+            r.id = uuid::Uuid::new_v4().to_string();
+        }
+        if !seen.insert(r.id.clone()) {
+            continue;
+        }
+        r.name = r.name.trim().chars().take(48).collect();
+        r.app_pattern = r
+            .app_pattern
+            .trim()
+            .to_lowercase()
+            .chars()
+            .take(64)
+            .collect();
+        r.item_type = r.item_type.trim().to_lowercase();
+        if !r.item_type.is_empty() && !CLIPBOARD_TYPES.contains(&r.item_type.as_str()) {
+            r.item_type.clear();
+        }
+        r.content_regex = r.content_regex.trim().chars().take(240).collect();
+        if !r.content_regex.is_empty() && regex::Regex::new(&r.content_regex).is_err() {
+            continue;
+        }
+        r.add_tags = normalize_tags(&r.add_tags);
+        r.set_workspace = r.set_workspace.trim().chars().take(64).collect();
+        r.auto_clear_seconds = r.auto_clear_seconds.min(600);
+        r.transform_id = match r.transform_id.trim() {
+            "url_clean" | "redact" | "pdf_clean" | "pangu" | "trim_lines" | "json_pretty"
+            | "json_minify" => r.transform_id.trim().to_string(),
+            _ => String::new(),
+        };
+        if r.name.is_empty() {
+            continue;
+        }
+        if r.app_pattern.is_empty() && r.item_type.is_empty() && r.content_regex.is_empty() {
+            continue;
+        }
+        out.push(r);
+        if out.len() >= MAX_COPY_RULES {
+            break;
+        }
+    }
+    out
+}
+
+pub fn sanitize_custom_chains(input: Vec<CustomTransformChain>) -> Vec<CustomTransformChain> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for mut c in input {
+        c.id = c.id.trim().chars().take(64).collect();
+        if c.id.is_empty() {
+            c.id = uuid::Uuid::new_v4().to_string();
+        }
+        if !seen.insert(c.id.clone()) {
+            continue;
+        }
+        c.name = c.name.trim().chars().take(48).collect();
+        if c.name.is_empty() {
+            continue;
+        }
+        c.steps = c
+            .steps
+            .into_iter()
+            .filter_map(|mut s| {
+                if s.kind == "regex" {
+                    s.pattern = s.pattern.trim().chars().take(240).collect();
+                    s.replacement = s.replacement.chars().take(128).collect();
+                    if s.pattern.is_empty() || regex::Regex::new(&s.pattern).is_err() {
+                        return None;
+                    }
+                    s.builtin_id.clear();
+                    Some(s)
+                } else if s.kind == "builtin" {
+                    s.builtin_id = match s.builtin_id.trim() {
+                        "url_clean" | "redact" | "pdf_clean" | "pangu" | "trim_lines"
+                        | "json_pretty" | "json_minify" | "url_encode" | "url_decode"
+                        | "base64_encode" | "base64_decode" | "path_posix" | "path_quote" => {
+                            s.builtin_id.trim().to_string()
+                        }
+                        _ => return None,
+                    };
+                    s.pattern.clear();
+                    s.replacement.clear();
+                    Some(s)
+                } else {
+                    None
+                }
+            })
+            .take(MAX_CHAIN_STEPS)
+            .collect();
+        if c.steps.is_empty() {
+            continue;
+        }
+        out.push(c);
+        if out.len() >= MAX_CUSTOM_CHAINS {
+            break;
+        }
+    }
+    out
+}
+
+pub fn sanitize_local_scripts(input: Vec<LocalScriptAction>) -> Vec<LocalScriptAction> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for mut s in input {
+        s.id = s.id.trim().chars().take(64).collect();
+        if s.id.is_empty() {
+            s.id = uuid::Uuid::new_v4().to_string();
+        }
+        if !seen.insert(s.id.clone()) {
+            continue;
+        }
+        s.name = s.name.trim().chars().take(48).collect();
+        s.command = s.command.trim().chars().take(512).collect();
+        s.args = s
+            .args
+            .into_iter()
+            .map(|a| a.chars().take(256).collect())
+            .take(32)
+            .collect();
+        s.timeout_ms = s.timeout_ms.clamp(500, 15_000);
+        if s.name.is_empty() || s.command.is_empty() {
+            continue;
+        }
+        out.push(s);
+        if out.len() >= MAX_LOCAL_SCRIPTS {
             break;
         }
     }

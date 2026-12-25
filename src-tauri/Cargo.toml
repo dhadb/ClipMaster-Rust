@@ -5,10 +5,19 @@ description = "Lightweight Rust + Tauri v2 Windows local-first privacy clipboard
 authors = ["ClipMaster Team"]
 license = "MIT"
 edition = "2021"
+default-run = "clipmaster-rust"
 
 [lib]
 name = "clipmaster_rust_lib"
 crate-type = ["rlib"]
+
+[[bin]]
+name = "clipmaster-rust"
+path = "src/main.rs"
+
+[[bin]]
+name = "clipmaster-cli"
+path = "src/bin/clipmaster-cli.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
