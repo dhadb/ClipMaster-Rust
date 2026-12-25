@@ -8,7 +8,7 @@ use std::io::Cursor;
 #[cfg(windows)]
 use windows::core::w;
 #[cfg(windows)]
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
@@ -24,7 +24,7 @@ use windows::Win32::System::Memory::{
 #[cfg(windows)]
 use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 #[cfg(windows)]
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
@@ -40,6 +40,7 @@ pub struct ClipboardSnapshot {
     pub files: Vec<String>,
     pub image_png: Option<Vec<u8>>,
     pub sequence_number: u32,
+    pub excluded_from_history: bool,
 }
 
 #[cfg(windows)]
@@ -86,6 +87,50 @@ fn cf_rtf() -> u32 {
 fn cf_png() -> u32 {
     static FORMAT: OnceLock<u32> = OnceLock::new();
     *FORMAT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("PNG")) })
+}
+
+#[cfg(windows)]
+fn cf_exclude_monitor() -> u32 {
+    static FORMAT: OnceLock<u32> = OnceLock::new();
+    *FORMAT.get_or_init(|| unsafe {
+        RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))
+    })
+}
+
+#[cfg(windows)]
+fn cf_viewer_ignore() -> u32 {
+    static FORMAT: OnceLock<u32> = OnceLock::new();
+    *FORMAT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")) })
+}
+
+#[cfg(windows)]
+fn cf_can_include_history() -> u32 {
+    static FORMAT: OnceLock<u32> = OnceLock::new();
+    *FORMAT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) })
+}
+
+/// Honour standard Windows password-manager privacy clipboard markers before
+/// reading any payload bytes so secrets never enter our heap memory.
+#[cfg(windows)]
+fn is_clipboard_excluded() -> bool {
+    unsafe {
+        if IsClipboardFormatAvailable(cf_exclude_monitor()).is_ok()
+            || IsClipboardFormatAvailable(cf_viewer_ignore()).is_ok()
+        {
+            return true;
+        }
+        let can_include_fmt = cf_can_include_history();
+        if IsClipboardFormatAvailable(can_include_fmt).is_ok() {
+            if let Some(bytes) = read_clipboard_bytes(can_include_fmt) {
+                if bytes.len() >= 4
+                    && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -272,6 +317,14 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
     let _guard = ClipboardGuard::open()?;
     let seq = unsafe { GetClipboardSequenceNumber() };
 
+    if is_clipboard_excluded() {
+        return Ok(ClipboardSnapshot {
+            excluded_from_history: true,
+            sequence_number: seq,
+            ..Default::default()
+        });
+    }
+
     let files = read_hdrop_files();
     if !files.is_empty() {
         return Ok(ClipboardSnapshot {
@@ -281,6 +334,7 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
             files,
             image_png: None,
             sequence_number: seq,
+            excluded_from_history: false,
         });
     }
 
@@ -306,6 +360,7 @@ pub fn read_clipboard_snapshot(record_images: bool) -> Result<ClipboardSnapshot,
         files: Vec::new(),
         image_png,
         sequence_number: seq,
+        excluded_from_history: false,
     })
 }
 
@@ -435,6 +490,58 @@ pub fn write_clipboard_image(png_bytes: &[u8]) -> Result<u32, String> {
     }
 }
 
+/// Write a list of existing local file paths as `CF_HDROP` (`DROPFILES` with
+/// wide UTF-16 paths) so Explorer/WeChat/Feishu can paste the actual files,
+/// plus a `CF_UNICODETEXT` fallback containing the newline-joined paths.
+#[cfg(windows)]
+pub fn write_clipboard_files(paths: &[String]) -> Result<u32, String> {
+    let existing: Vec<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !p.trim().is_empty() && std::path::Path::new(p).exists())
+        .collect();
+    if existing.is_empty() {
+        return Err("No existing files to copy".to_string());
+    }
+
+    let header = DROPFILES {
+        pFiles: std::mem::size_of::<DROPFILES>() as u32,
+        pt: POINT { x: 0, y: 0 },
+        fNC: BOOL(0),
+        fWide: BOOL(1),
+    };
+    let mut payload = Vec::with_capacity(std::mem::size_of::<DROPFILES>() + 256);
+    unsafe {
+        let header_bytes = std::slice::from_raw_parts(
+            (&header as *const DROPFILES) as *const u8,
+            std::mem::size_of::<DROPFILES>(),
+        );
+        payload.extend_from_slice(header_bytes);
+    }
+    for path in &existing {
+        for unit in path.encode_utf16() {
+            payload.extend_from_slice(&unit.to_le_bytes());
+        }
+        payload.extend_from_slice(&0u16.to_le_bytes());
+    }
+    // Double-NUL terminator required by DROPFILES.
+    payload.extend_from_slice(&0u16.to_le_bytes());
+
+    let fallback_text = existing.join("\n");
+    let mut wide_text: Vec<u16> = fallback_text.encode_utf16().collect();
+    wide_text.push(0);
+
+    let _guard = ClipboardGuard::open()?;
+    unsafe {
+        EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+        set_clipboard_bytes(CF_HDROP.0 as u32, &payload)?;
+        let wide_bytes =
+            std::slice::from_raw_parts(wide_text.as_ptr() as *const u8, wide_text.len() * 2);
+        let _ = set_clipboard_bytes(CF_UNICODETEXT.0 as u32, wide_bytes);
+        Ok(GetClipboardSequenceNumber())
+    }
+}
+
 #[cfg(windows)]
 pub fn current_sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
@@ -461,6 +568,11 @@ pub fn write_clipboard_text(
 
 #[cfg(not(windows))]
 pub fn write_clipboard_image(_png_bytes: &[u8]) -> Result<u32, String> {
+    Ok(0)
+}
+
+#[cfg(not(windows))]
+pub fn write_clipboard_files(_paths: &[String]) -> Result<u32, String> {
     Ok(0)
 }
 
