@@ -45,16 +45,20 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
     lockOnSessionLock?: boolean
     vaultOnly?: boolean
     vaultAllowWindowsHello?: boolean
+    includePin?: boolean
   }) => {
     if (!isTauriRuntime()) {
       notify(tx('仅在桌面端运行时可用', 'Available in desktop app only'), 'warning')
       return
     }
+    const nextPin = overrides?.includePin ? pinDraft.trim() || undefined : undefined
+    const nextEnabled =
+      overrides?.enabled ?? (nextPin ? true : (appLockStatus?.enabled ?? settings.appLockEnabled))
     setLockBusy(true)
     try {
       const next = await clipmasterAPI.configureAppLock({
-        enabled: overrides?.enabled ?? appLockStatus?.enabled ?? settings.appLockEnabled,
-        pin: pinDraft.trim() || undefined,
+        enabled: nextEnabled,
+        pin: nextPin,
         useWindowsHello:
           overrides?.useWindowsHello ??
           appLockStatus?.useWindowsHello ??
@@ -609,7 +613,7 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
           <Switch
             checked={appLockStatus?.enabled ?? settings.appLockEnabled}
             disabled={lockBusy}
-            onCheckedChange={(v) => void saveAppLock({ enabled: v })}
+            onCheckedChange={(v) => void saveAppLock({ enabled: v, includePin: v })}
           />
         </SettingRow>
         <SettingRow
@@ -701,9 +705,11 @@ const PrivacySettingsTab: React.FC<Props> = ({ patch }) => {
             variant="secondary"
             size="sm"
             disabled={lockBusy || !pinDraft.trim()}
-            onClick={() => void saveAppLock()}
+            onClick={() => void saveAppLock({ includePin: true })}
           >
-            {tx('保存 PIN', 'Save PIN')}
+            {appLockStatus?.enabled
+              ? tx('保存 PIN', 'Save PIN')
+              : tx('保存 PIN 并启用', 'Save PIN & Enable')}
           </Button>
         </div>
       </SectionBlock>
