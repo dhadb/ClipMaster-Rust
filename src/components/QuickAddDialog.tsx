@@ -22,9 +22,12 @@ const TEMPLATE_VARS = [
   { token: '{{input:主题}}', zh: '粘贴前弹窗输入', en: 'Prompt input' },
   { token: '{{choice:语言|中文|英文}}', zh: '粘贴前下拉/选项选择', en: 'Prompt choice' },
   { token: '{{date}}', zh: '日期', en: 'Date' },
+  { token: '{{date+7d}}', zh: '日期偏移（如 7 天后）', en: 'Date offset (+7d)' },
   { token: '{{datetime}}', zh: '日期时间', en: 'DateTime' },
   { token: '{{uuid}}', zh: 'UUID', en: 'UUID' },
   { token: '{{app}}', zh: '目标应用', en: 'App' },
+  { token: '{{cursor}}', zh: '展开后光标定位', en: 'Cursor position' },
+  { token: '{{snippet:sig}}', zh: '嵌套引用片段', en: 'Nested snippet' },
 ]
 
 const STARTER_PROMPTS = [

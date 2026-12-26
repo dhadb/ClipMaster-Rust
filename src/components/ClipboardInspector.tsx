@@ -15,6 +15,7 @@ import {
   ListPlus,
   Lock,
   Maximize2,
+  PictureInPicture2,
   Pin,
   PinOff,
   QrCode,
@@ -341,7 +342,7 @@ const ClipboardInspector: React.FC = memo(() => {
   return (
     <aside className="w-[380px] shrink-0 flex flex-col min-h-0 border-l border-border bg-surface/45">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 shrink-0">
+      <div className="border-b border-border px-4 py-2.5 shrink-0 space-y-2">
         <div className="flex items-center gap-2.5 min-w-0">
           {colorInfo ? (
             <div
@@ -359,13 +360,15 @@ const ClipboardInspector: React.FC = memo(() => {
               <meta.Icon className="h-4 w-4" strokeWidth={1.75} />
             </div>
           )}
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <h2 className="text-[13px] font-semibold text-foreground truncate">
                 {item.title || (isOtp ? t('item.verification') : typeLabel(item.type))}
               </h2>
               {(item.html || item.hasHtml || item.rtf || item.hasRtf) && (
-                <Badge variant="accent">{t('item.richBadge')}</Badge>
+                <Badge variant="accent" className="shrink-0">
+                  {t('item.richBadge')}
+                </Badge>
               )}
             </div>
             <p className="text-[11px] text-muted-foreground truncate">
@@ -374,182 +377,188 @@ const ClipboardInspector: React.FC = memo(() => {
           </div>
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
-          {item.type !== 'file-list' && (
-            <ActionTooltip label={tx('贴图置顶到屏幕', 'Pin to Screen')}>
+        <div className="flex items-center justify-between gap-1 pt-0.5">
+          <div className="flex items-center gap-0.5 flex-wrap">
+            {item.type !== 'file-list' && (
+              <ActionTooltip label={tx('贴图置顶到屏幕', 'Pin to Screen')}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => {
+                    if (!isTauriRuntime()) return
+                    void clipmasterAPI
+                      .pinItemToScreen(item.id)
+                      .then(() => notify(tx('已贴图置顶到屏幕', 'Pinned to screen'), 'success'))
+                      .catch((err) => notify(String(err), 'danger'))
+                  }}
+                >
+                  <PictureInPicture2 className="h-3.5 w-3.5 text-primary" />
+                </Button>
+              </ActionTooltip>
+            )}
+            <ActionTooltip label={tx('智能转换', 'Smart Actions')} shortcut="Tab">
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                onClick={() => {
-                  if (!isTauriRuntime()) return
-                  void clipmasterAPI
-                    .pinItemToScreen(item.id)
-                    .then(() => notify(tx('已贴图置顶到屏幕', 'Pinned to screen'), 'success'))
-                    .catch((err) => notify(String(err), 'danger'))
-                }}
+                onClick={() => setSmartActionItemId(item.id)}
               >
-                <Maximize2 className="h-3.5 w-3.5 text-primary" />
+                <Wand2 className="h-3.5 w-3.5 text-primary" />
               </Button>
             </ActionTooltip>
-          )}
-          <ActionTooltip label={tx('智能转换', 'Smart Actions')} shortcut="Tab">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => setSmartActionItemId(item.id)}
-            >
-              <Wand2 className="h-3.5 w-3.5 text-primary" />
-            </Button>
-          </ActionTooltip>
-          <ActionTooltip
-            label={
-              item.type === 'image' ? tx('截图打码', 'Redact Image') : tx('脱敏对比', 'Redact Diff')
-            }
-          >
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() =>
-                item.type === 'image'
-                  ? setImageRedactorItemId(item.id)
-                  : setRedactorModalItemId(item.id)
-              }
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-success" />
-            </Button>
-          </ActionTooltip>
-          {item.type !== 'image' && item.type !== 'file-list' && (
             <ActionTooltip
               label={
-                needsDetailLoad
-                  ? tx('正在加载全文…', 'Loading full text…')
-                  : t('inspector.editContent')
+                item.type === 'image'
+                  ? tx('截图打码', 'Redact Image')
+                  : tx('脱敏对比', 'Redact Diff')
               }
             >
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                disabled={needsDetailLoad}
-                onClick={() => {
-                  if (needsDetailLoad) return
-                  setDraftContent(item.content)
-                  setEditing((v) => !v)
-                }}
-                className={editing ? 'bg-primary/15 text-primary' : undefined}
+                onClick={() =>
+                  item.type === 'image'
+                    ? setImageRedactorItemId(item.id)
+                    : setRedactorModalItemId(item.id)
+                }
               >
-                <Edit3 className="h-3.5 w-3.5" />
+                <ShieldCheck className="h-3.5 w-3.5 text-success" />
               </Button>
             </ActionTooltip>
-          )}
-          <ActionTooltip label={item.pinned ? t('item.unpin') : t('item.pin')}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => void togglePin(item.id)}
-              className={item.pinned ? 'bg-primary/15 text-primary' : undefined}
-            >
-              {item.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-            </Button>
-          </ActionTooltip>
-          <ActionTooltip label={item.favorited ? t('item.unfavorite') : t('item.favorite')}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => void toggleFavorite(item.id)}
-              className={item.favorited ? 'text-favorite' : undefined}
-            >
-              <Heart className="h-3.5 w-3.5" fill={item.favorited ? 'currentColor' : 'none'} />
-            </Button>
-          </ActionTooltip>
-          <ActionTooltip label={inStack ? t('item.inStack') : t('item.addToStack')}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => addToStack(item.id)}
-              className={inStack ? 'bg-primary/15 text-primary' : undefined}
-            >
-              <ListPlus className="h-3.5 w-3.5" />
-            </Button>
-          </ActionTooltip>
-          <ActionTooltip
-            label={
-              item.vault
-                ? tx('移出隐私保险箱', 'Remove from Vault')
-                : tx('移入隐私保险箱', 'Move to Vault')
-            }
-          >
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => {
-                void toggleItemVault(item.id)
-                  .then((nowVault) => {
-                    notify(
-                      nowVault
-                        ? tx('已移入隐私保险箱', 'Moved to Vault')
-                        : tx('已移出隐私保险箱', 'Removed from Vault'),
-                      'success',
-                    )
-                  })
-                  .catch((err) => notify(String(err), 'danger'))
-              }}
-              className={item.vault ? 'text-warning bg-warning/15' : undefined}
-            >
-              {item.vault ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-            </Button>
-          </ActionTooltip>
-          <ActionTooltip label={tx('阅后即焚复制 (30s 清空剪贴板)', 'Burn-after-read copy (30s)')}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => {
-                void copyItem(item.id, { clearClipboardAfterSeconds: 30 }).then((ok) => {
-                  if (ok) {
-                    notify(
-                      tx(
-                        '已复制，30 秒后自动清空系统剪贴板',
-                        'Copied — clipboard auto-clears in 30s',
-                      ),
-                      'warning',
-                    )
-                  }
-                })
-              }}
-            >
-              <Flame className="h-3.5 w-3.5 text-warning" />
-            </Button>
-          </ActionTooltip>
-          <ActionTooltip label={tx('放大速览', 'Quick Look')} shortcut="Space">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => setQuickLookId(item.id)}
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </Button>
-          </ActionTooltip>
-          {item.type !== 'image' && item.type !== 'file-list' && (
-            <ActionTooltip label={tx('生成二维码', 'Show QR Code')}>
+            {item.type !== 'image' && item.type !== 'file-list' && (
+              <ActionTooltip
+                label={
+                  needsDetailLoad
+                    ? tx('正在加载全文…', 'Loading full text…')
+                    : t('inspector.editContent')
+                }
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={needsDetailLoad}
+                  onClick={() => {
+                    if (needsDetailLoad) return
+                    setDraftContent(item.content)
+                    setEditing((v) => !v)
+                  }}
+                  className={editing ? 'bg-primary/15 text-primary' : undefined}
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </Button>
+              </ActionTooltip>
+            )}
+            <ActionTooltip label={item.pinned ? t('item.unpin') : t('item.pin')}>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                onClick={() => setQrModalText(item.content)}
+                onClick={() => void togglePin(item.id)}
+                className={item.pinned ? 'bg-primary/15 text-primary' : undefined}
               >
-                <QrCode className="h-3.5 w-3.5" />
+                {item.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
               </Button>
             </ActionTooltip>
-          )}
+            <ActionTooltip label={item.favorited ? t('item.unfavorite') : t('item.favorite')}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => void toggleFavorite(item.id)}
+                className={item.favorited ? 'text-favorite' : undefined}
+              >
+                <Heart className="h-3.5 w-3.5" fill={item.favorited ? 'currentColor' : 'none'} />
+              </Button>
+            </ActionTooltip>
+            <ActionTooltip label={inStack ? t('item.inStack') : t('item.addToStack')}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => addToStack(item.id)}
+                className={inStack ? 'bg-primary/15 text-primary' : undefined}
+              >
+                <ListPlus className="h-3.5 w-3.5" />
+              </Button>
+            </ActionTooltip>
+            <ActionTooltip
+              label={
+                item.vault
+                  ? tx('移出隐私保险箱', 'Remove from Vault')
+                  : tx('移入隐私保险箱', 'Move to Vault')
+              }
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => {
+                  void toggleItemVault(item.id)
+                    .then((nowVault) => {
+                      notify(
+                        nowVault
+                          ? tx('已移入隐私保险箱', 'Moved to Vault')
+                          : tx('已移出隐私保险箱', 'Removed from Vault'),
+                        'success',
+                      )
+                    })
+                    .catch((err) => notify(String(err), 'danger'))
+                }}
+                className={item.vault ? 'text-warning bg-warning/15' : undefined}
+              >
+                {item.vault ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+              </Button>
+            </ActionTooltip>
+            <ActionTooltip
+              label={tx('阅后即焚复制 (30s 清空剪贴板)', 'Burn-after-read copy (30s)')}
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => {
+                  void copyItem(item.id, { clearClipboardAfterSeconds: 30 }).then((ok) => {
+                    if (ok) {
+                      notify(
+                        tx(
+                          '已复制，30 秒后自动清空系统剪贴板',
+                          'Copied — clipboard auto-clears in 30s',
+                        ),
+                        'warning',
+                      )
+                    }
+                  })
+                }}
+              >
+                <Flame className="h-3.5 w-3.5 text-warning" />
+              </Button>
+            </ActionTooltip>
+            <ActionTooltip label={tx('放大速览', 'Quick Look')} shortcut="Space">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setQuickLookId(item.id)}
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </Button>
+            </ActionTooltip>
+            {item.type !== 'image' && item.type !== 'file-list' && (
+              <ActionTooltip label={tx('生成二维码', 'Show QR Code')}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => setQrModalText(item.content)}
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                </Button>
+              </ActionTooltip>
+            )}
+          </div>
           <ActionTooltip label={t('item.delete')} shortcut="Del">
             <Button
               type="button"
@@ -560,7 +569,7 @@ const ClipboardInspector: React.FC = memo(() => {
                   if (count > 0) notify(t('toast.deleted', { count }), 'success', 'undo-delete')
                 })
               }}
-              className="hover:bg-destructive/15 hover:text-destructive"
+              className="shrink-0 hover:bg-destructive/15 hover:text-destructive"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>

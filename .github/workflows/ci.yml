@@ -295,4 +295,9 @@ jobs:
         run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin clipmaster-rust
 
       - name: Run WebView2 E2E smoke suite
+        env:
+          # Keep tauri-driver / msedgedriver and the app's --portable hook on the
+          # exact same user-data folder so DevToolsActivePort is visible to both.
+          WEBVIEW2_USER_DATA_FOLDER: ${{ runner.temp }}\cm-wv2
+          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: --disable-gpu --no-sandbox
         run: pnpm run test:e2e:webview2 -- --app src-tauri/target/release/clipmaster-rust.exe

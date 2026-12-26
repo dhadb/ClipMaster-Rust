@@ -319,6 +319,12 @@ impl AppState {
         }
 
         if !enabled {
+            if clean_pin.is_some() {
+                return Err(
+                    "Enable app lock when setting a PIN so the independent Vault key can be encrypted"
+                        .to_string(),
+                );
+            }
             // Disabling app lock: downgrade CMVT1 vault rows & images back to CMRS1 so user never loses Vault access.
             if self.has_vault_crypto() {
                 let Some(vc) = self.current_vault_cipher() else {
