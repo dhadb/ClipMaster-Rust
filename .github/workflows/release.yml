@@ -6,7 +6,7 @@ on:
       version:
         description: 'Version being built (x.y.z), used for artifact names and verification'
         required: true
-        default: '2.4.0'
+        default: '2.4.1'
       create_release:
         description: 'Create/refresh a draft GitHub release after the build (disable to test the build without a release)'
         type: boolean

@@ -9,6 +9,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-26
+
+### Fixed / 修复
+- 修复未启用应用锁时设置 PIN 被后端静默丢弃且误报成功的问题：后端改为 fail-closed 返回错误，设置页在未启用时将按钮显示为「保存 PIN 并启用」并自动启用锁与 `CMVT1` 独立密钥加密，其它开关切换不再误消费未保存的 PIN 草稿。
+  Fixed silent PIN drop when saving a PIN while app lock is disabled: backend now fails closed with an explicit error, the Settings button reads "Save PIN & Enable" to enable app lock and initialize `CMVT1` Vault encryption atomically, and toggling unrelated lock switches no longer consumes an unsaved PIN draft.
+- `vaultOnly` 模式下保险箱已锁定时自动隐藏侧栏「立即锁定」入口。
+  Hidden the sidebar "Lock now" action when the Vault is already locked in `vaultOnly` mode.
+- 优化右侧检查器顶栏为双行布局避免来源应用名截断，并将「贴图置顶到屏幕」图标改为 `PictureInPicture2` 以区分「放大速览」；QuickAdd 补齐 `{{date+7d}}`、`{{cursor}}`、`{{snippet:sig}}` 快捷插入芯片。
+  Refactored the Inspector header into two rows to prevent source application truncation and switched Pin-to-Screen to `PictureInPicture2` (distinguished from Quick Look); added `{{date+7d}}`, `{{cursor}}`, and `{{snippet:sig}}` quick-insert chips to QuickAddDialog.
+- 为 CI `WebView2 E2E smoke` 显式配置 `WEBVIEW2_USER_DATA_FOLDER` 与 `--disable-gpu --no-sandbox`，避免 `--portable` 钩子覆盖用户数据目录导致 `msedgedriver` 无法发现 `DevToolsActivePort`。
+  Explicitly configured `WEBVIEW2_USER_DATA_FOLDER` and `--disable-gpu --no-sandbox` for the CI `WebView2 E2E smoke` job so the `--portable` override does not diverge from `msedgedriver`'s `DevToolsActivePort` directory.
+
 ## [2.4.0] - 2026-12-26
 
 ### Added / 新增
